@@ -50,17 +50,13 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'"#
 }
 #[tokio::test]
 async fn cli_arguments_are_literal_and_native_session_stream_is_preserved() {
-    for kind in [ExternalCliKind::Codex, ExternalCliKind::OpenCode] {
+    for kind in [ExternalCliKind::Codex] {
         let dir = tempfile::tempdir().unwrap();
         let event = match kind {
-            ExternalCliKind::Dsh => unreachable!(),
+            ExternalCliKind::Dsh | ExternalCliKind::OpenCode => unreachable!(),
             ExternalCliKind::Codex => {
                 r#"echo '{"type":"thread.started","thread_id":"session-2"}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"中文回复"}}'"#
-            }
-            ExternalCliKind::OpenCode => {
-                r#"echo '{"type":"step_start","sessionID":"session-2"}'
-echo '{"type":"text","part":{"text":"中文回复"}}'"#
             }
         };
         let command = script(&dir, &format!("printf '%s\\n' \"$@\" > argv\n{event}"));
@@ -146,7 +142,7 @@ async fn cancelling_invocation_terminates_descendants() {
 #[tokio::test]
 async fn only_failures_before_process_spawn_are_known_unspent() {
     let dir = tempfile::tempdir().unwrap();
-    for kind in [ExternalCliKind::Codex, ExternalCliKind::OpenCode] {
+    for kind in [ExternalCliKind::Codex] {
         let missing = dir
             .path()
             .join("no-such-command")

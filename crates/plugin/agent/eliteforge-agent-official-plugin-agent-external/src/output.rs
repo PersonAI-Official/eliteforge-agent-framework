@@ -29,9 +29,8 @@ pub(super) fn parse_stream_line(
 ) -> Vec<ModelStreamEvent> {
     let previous_session = parsed.system_agent_session_id.clone();
     let mut events = match kind {
-        SystemAgentCliKind::Dsh => Vec::new(),
+        SystemAgentCliKind::Dsh | SystemAgentCliKind::OpenCode => Vec::new(),
         SystemAgentCliKind::Codex => parse_codex_stdout_line(line, parsed),
-        SystemAgentCliKind::OpenCode => parse_opencode_stdout_line(line, parsed),
     };
     if previous_session.is_none()
         && let Some(session_id) = parsed.system_agent_session_id.as_ref()
@@ -178,86 +177,6 @@ fn parse_codex_stdout_line(
     Vec::new()
 }
 
-fn parse_opencode_stdout_line(
-    line: &str,
-    parsed: &mut ParsedSystemAgentOutput,
-) -> Vec<ModelStreamEvent> {
-    let Some(value) = parse_json_line(line) else {
-        return Vec::new();
-    };
-    if parsed.system_agent_session_id.is_none() {
-        parsed.system_agent_session_id = opencode_session_id(&value);
-    }
-    let event_type = value
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if event_type.starts_with("permission.") || event_type.starts_with("approval.") {
-        return vec![ModelStreamEvent::approval_observed(observation_detail(
-            &value,
-        ))];
-    }
-    let mut events = Vec::new();
-    if matches!(event_type, "step_start" | "step_finish" | "error") {
-        events.push(ModelStreamEvent::status(event_type));
-    }
-    if value.get("type").and_then(Value::as_str) == Some("text")
-        && let Some(text) = value
-            .get("part")
-            .and_then(|part| part.get("text"))
-            .and_then(Value::as_str)
-    {
-        append_text_fragment(&mut parsed.final_output, text);
-        events.push(ModelStreamEvent::text_delta(text.to_string()));
-    }
-    if value.get("type").and_then(Value::as_str) == Some("reasoning")
-        && let Some(text) = value
-            .get("part")
-            .and_then(|part| part.get("text"))
-            .and_then(Value::as_str)
-    {
-        events.push(ModelStreamEvent::reasoning_summary_delta(text.to_string()));
-    }
-    if value.get("type").and_then(Value::as_str) == Some("tool_use")
-        && let Some(name) = value
-            .get("part")
-            .and_then(|part| part.get("tool"))
-            .and_then(Value::as_str)
-    {
-        events.push(ModelStreamEvent::tool_observed(
-            name,
-            observation_detail(&value),
-        ));
-    }
-    if value.get("type").and_then(Value::as_str) == Some("step_finish")
-        && let Some(tokens) = value.get("part").and_then(|part| part.get("tokens"))
-    {
-        let input_tokens = tokens
-            .get("input")
-            .and_then(Value::as_u64)
-            .and_then(to_u32)
-            .unwrap_or(0);
-        let output_tokens = tokens
-            .get("output")
-            .and_then(Value::as_u64)
-            .and_then(to_u32)
-            .unwrap_or(0);
-        let total_tokens = tokens
-            .get("total")
-            .and_then(Value::as_u64)
-            .and_then(to_u32)
-            .unwrap_or_else(|| input_tokens.saturating_add(output_tokens));
-        parsed.token_usage = Some(ModelTokenUsage {
-            input_tokens,
-            output_tokens,
-            total_tokens,
-            cached_input_tokens: None,
-            reasoning_tokens: None,
-        });
-    }
-    events
-}
-
 fn observation_detail(value: &Value) -> Value {
     let item = value.get("item").or_else(|| value.get("part"));
     let mut detail = serde_json::Map::new();
@@ -293,16 +212,6 @@ fn parse_json_line(line: &str) -> Option<Value> {
     serde_json::from_str::<Value>(line).ok()
 }
 
-fn append_text_fragment(buffer: &mut Option<String>, fragment: &str) {
-    if fragment.is_empty() {
-        return;
-    }
-    match buffer {
-        Some(current) => current.push_str(fragment),
-        None => *buffer = Some(fragment.to_string()),
-    }
-}
-
 fn codex_session_id(value: &Value) -> Option<String> {
     let event_type = value
         .get("type")
@@ -328,21 +237,6 @@ fn codex_session_id(value: &Value) -> Option<String> {
             &["threadId"],
             &["session_id"],
             &["sessionId"],
-        ],
-    )
-}
-
-fn opencode_session_id(value: &Value) -> Option<String> {
-    first_non_empty_string(
-        value,
-        &[
-            &["sessionID"],
-            &["sessionId"],
-            &["session_id"],
-            &["session", "id"],
-            &["part", "sessionID"],
-            &["part", "sessionId"],
-            &["part", "session_id"],
         ],
     )
 }
@@ -375,41 +269,6 @@ mod tests {
     use crate::ExternalAgentEventKind as ModelStreamEventKind;
 
     #[test]
-    fn opencode_line_emits_reasoning_and_text_stream_events() {
-        let mut parsed = ParsedSystemAgentOutput::default();
-        let reasoning = parse_stream_line(
-            SystemAgentCliKind::OpenCode,
-            r#"{"type":"reasoning","sessionID":"ses-123","part":{"text":"Thinking..."}}"#,
-            &mut parsed,
-        );
-        assert_eq!(parsed.system_agent_session_id.as_deref(), Some("ses-123"));
-        assert_eq!(reasoning.len(), 2);
-        assert_eq!(reasoning[0].kind, ModelStreamEventKind::SessionObserved);
-        assert_eq!(reasoning[1].kind, ModelStreamEventKind::ReasoningSummary);
-        assert_eq!(reasoning[1].delta, "Thinking...");
-
-        let text = parse_stream_line(
-            SystemAgentCliKind::OpenCode,
-            r#"{"type":"text","part":{"text":"hello"}}"#,
-            &mut parsed,
-        );
-        assert_eq!(text.len(), 1);
-        assert_eq!(text[0].kind, ModelStreamEventKind::Text);
-        assert_eq!(text[0].delta, "hello");
-        assert_eq!(parsed.final_output.as_deref(), Some("hello"));
-
-        let tool_use = parse_stream_line(
-            SystemAgentCliKind::OpenCode,
-            r#"{"type":"tool_use","part":{"tool":"glob","state":{"status":"completed"}}}"#,
-            &mut parsed,
-        );
-        assert_eq!(tool_use.len(), 1);
-        assert_eq!(tool_use[0].kind, ModelStreamEventKind::ToolObserved);
-        assert_eq!(tool_use[0].delta, "glob");
-        assert_eq!(tool_use[0].detail.as_ref().unwrap()["status"], "completed");
-    }
-
-    #[test]
     fn codex_line_records_usage_and_final_output() {
         let parsed = parse_complete_stdout(
             SystemAgentCliKind::Codex,
@@ -436,13 +295,5 @@ mod tests {
         assert_eq!(tool[0].kind, ModelStreamEventKind::ToolObserved);
         assert_eq!(tool[0].detail.as_ref().unwrap()["id"], "tool-1");
         assert!(tool[0].detail.as_ref().unwrap().get("command").is_none());
-
-        let approval = parse_stream_line(
-            SystemAgentCliKind::OpenCode,
-            r#"{"type":"permission.asked","part":{"id":"approval-1","prompt":"secret"}}"#,
-            &mut parsed,
-        );
-        assert_eq!(approval[0].kind, ModelStreamEventKind::ApprovalObserved);
-        assert!(approval[0].detail.as_ref().unwrap().get("prompt").is_none());
     }
 }

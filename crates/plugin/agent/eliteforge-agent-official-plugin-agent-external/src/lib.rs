@@ -8,7 +8,9 @@ mod adapter;
 pub use adapter::*;
 mod output;
 mod dsh;
+mod opencode;
 pub use dsh::{DshCliOptions, DshModelProbe, DshModelRecord, DshWorkspaceOptions};
+pub use opencode::OpenCodeOptions;
 pub use cli::ExternalCli;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -93,6 +95,13 @@ impl ExternalAgentEvent {
             detail: None,
         }
     }
+    pub fn status_with_detail(status: impl Into<String>, detail: serde_json::Value) -> Self {
+        Self {
+            kind: ExternalAgentEventKind::Status,
+            delta: status.into(),
+            detail: Some(detail),
+        }
+    }
     pub fn session_observed(session_id: impl Into<String>) -> Self {
         Self {
             kind: ExternalAgentEventKind::SessionObserved,
@@ -109,12 +118,20 @@ pub enum TransportError {
     /// Validation or process spawn failed before the CLI could execute.
     NotStarted(String),
     Failed(String),
+    /// Structured failure explicitly reported by the external runtime.
+    Rejected {
+        kind: String,
+        message: String,
+        status: Option<u16>,
+        retryable: bool,
+    },
 }
 impl std::fmt::Display for TransportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::PromptRequired => f.write_str("prompt is required"),
             Self::NotStarted(message) | Self::Failed(message) => f.write_str(message),
+            Self::Rejected { kind, message, .. } => write!(f, "[{kind}] {message}"),
         }
     }
 }

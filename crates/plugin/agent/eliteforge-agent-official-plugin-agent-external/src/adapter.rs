@@ -100,7 +100,17 @@ async fn forward_event(event: TransportEvent, sink: &dyn fw::ExternalAgentEventS
     let event = match event.kind {
         TransportEventKind::Text => fw::ExternalAgentEvent::TextDelta(event.delta),
         TransportEventKind::ReasoningSummary => fw::ExternalAgentEvent::ReasoningDelta(event.delta),
-        TransportEventKind::Status => fw::ExternalAgentEvent::Status(event.delta),
+        TransportEventKind::Status => {
+            let text = match event.detail {
+                Some(detail) if !detail.is_null() => serde_json::json!({
+                    "status": event.delta,
+                    "detail": detail,
+                })
+                .to_string(),
+                _ => event.delta,
+            };
+            fw::ExternalAgentEvent::Status(text)
+        }
         TransportEventKind::SessionObserved => {
             fw::ExternalAgentEvent::Session(fw::ExternalSessionRef {
                 session_id: event.delta,
@@ -129,6 +139,9 @@ fn transport_error(error: TransportError) -> fw::AgentError {
     match error {
         TransportError::PromptRequired => fw::AgentError::ExternalNotStarted(error.to_string()),
         TransportError::NotStarted(message) => fw::AgentError::ExternalNotStarted(message),
+        TransportError::Rejected { kind, message, .. } => {
+            fw::AgentError::Run(format!("external agent rejected ({kind}): {message}"))
+        }
         error => fw::AgentError::Run(format!("external agent transport failed: {error}")),
     }
 }

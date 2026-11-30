@@ -22,6 +22,7 @@ pub struct ExternalCli {
     reasoning_effort: Option<String>,
     fast_mode: Option<bool>,
     dsh_options: crate::DshCliOptions,
+    opencode_options: crate::OpenCodeOptions,
 }
 
 impl ExternalCli {
@@ -37,6 +38,7 @@ impl ExternalCli {
             reasoning_effort: None,
             fast_mode: None,
             dsh_options: crate::DshCliOptions::default(),
+            opencode_options: crate::OpenCodeOptions::default(),
         }
     }
 
@@ -56,6 +58,11 @@ impl ExternalCli {
 
     pub fn with_dsh_options(mut self, options: crate::DshCliOptions) -> Self { self.dsh_options = options; self }
 
+    pub fn with_opencode_options(mut self, options: crate::OpenCodeOptions) -> Self {
+        self.opencode_options = options;
+        self
+    }
+
     pub fn with_fast_mode(mut self, enabled: bool) -> Self {
         self.fast_mode = Some(enabled);
         self
@@ -68,6 +75,17 @@ impl ExternalCli {
     ) -> Result<ExternalAgentResult, TransportError> {
         if self.kind == SystemAgentCliKind::Dsh {
             return crate::dsh::invoke(&self.command_name, self.working_directory.as_deref(), &self.dsh_options, self.reasoning_effort.as_deref(), context, sink.unwrap_or_else(|| std::sync::Arc::new(|_| {}))).await;
+        }
+        if self.kind == SystemAgentCliKind::OpenCode {
+            return crate::opencode::invoke(
+                &self.command_name,
+                self.working_directory.as_deref(),
+                &self.opencode_options,
+                self.reasoning_effort.as_deref(),
+                context,
+                sink.unwrap_or_else(|| std::sync::Arc::new(|_| {})),
+            )
+            .await;
         }
         self.invoke_stream(context, sink.unwrap_or_else(|| std::sync::Arc::new(|_| {})))
             .await
@@ -139,32 +157,7 @@ impl ExternalCli {
                 command.arg(prompt);
             }
             SystemAgentCliKind::OpenCode => {
-                command.arg("run");
-                command.arg("--format");
-                command.arg("json");
-                command.arg("--thinking");
-                command.arg("--auto");
-                if let Some(session_id) = resume_session_id {
-                    command.arg("--session");
-                    command.arg(session_id);
-                }
-                if let Some(model) = context
-                    .model
-                    .as_deref()
-                    .filter(|model| model.contains('/'))
-                {
-                    command.arg("--model");
-                    if let Some(effort) = self
-                        .reasoning_effort
-                        .as_deref()
-                        .filter(|_| !model.contains('#'))
-                    {
-                        command.arg(format!("{model}#{effort}"));
-                    } else {
-                        command.arg(model);
-                    }
-                }
-                command.arg(prompt);
+                unreachable!("opencode uses its own server protocol")
             }
         }
 
