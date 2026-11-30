@@ -9,6 +9,12 @@ async function existingDirectory(path) {
   return realpath(path);
 }
 
+function isRootAgent(ctx, agent) {
+  if (typeof ctx.agents.roots === "function") return ctx.agents.roots().includes(agent);
+  const header = agent?.session?.header;
+  return ctx.agents.get(agent?.id) === agent && header?.origin !== "subagent" && header?.parentSession === undefined;
+}
+
 export function apply(ctx, config) {
   let bound = false;
   async function assertTaskDirectory(agent) {
@@ -21,7 +27,7 @@ export function apply(ctx, config) {
   // agent/created is awaited by the native headless factory, unlike session/created.
   // No user task or model request is submitted until this hook succeeds.
   ctx.on("agent/created", async ({ agent, signal }) => {
-    if (bound || !ctx.agents.roots().includes(agent)) return;
+    if (bound || !isRootAgent(ctx, agent)) return;
     if (config.sessionId && agent.session.id !== config.sessionId) return;
     const session = agent.session;
     if (session.header.cwd !== config.root) throw new Error("dsh workspace initial directory does not match");
