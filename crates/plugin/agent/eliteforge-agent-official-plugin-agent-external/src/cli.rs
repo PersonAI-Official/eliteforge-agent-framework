@@ -143,25 +143,26 @@ impl ExternalCli {
                 command.arg("--format");
                 command.arg("json");
                 command.arg("--thinking");
-                if let Some(effort) = &self.reasoning_effort {
-                    command.arg("--variant");
-                    command.arg(effort);
-                }
+                command.arg("--auto");
                 if let Some(session_id) = resume_session_id {
                     command.arg("--session");
                     command.arg(session_id);
                 }
-                if let Some(working_directory) = self.working_directory.as_deref() {
-                    command.arg("--dir");
-                    command.arg(working_directory);
-                }
-                if context
+                if let Some(model) = context
                     .model
-                    .as_ref()
-                    .is_some_and(|model| model.contains('/'))
+                    .as_deref()
+                    .filter(|model| model.contains('/'))
                 {
                     command.arg("--model");
-                    command.arg(context.model.as_deref().expect("selected model"));
+                    if let Some(effort) = self
+                        .reasoning_effort
+                        .as_deref()
+                        .filter(|_| !model.contains('#'))
+                    {
+                        command.arg(format!("{model}#{effort}"));
+                    } else {
+                        command.arg(model);
+                    }
                 }
                 command.arg(prompt);
             }
