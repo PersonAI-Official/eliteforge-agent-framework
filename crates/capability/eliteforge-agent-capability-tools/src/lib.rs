@@ -212,7 +212,7 @@ fn command_tools(config: &SystemCommandConfig) -> SystemCommandPlugin {
 }
 
 pub use eliteforge_agent_official_plugin_tools_local::{
-    PtyCommand,
+    CommandTaskService, PtyCommand, RunningCommandRecord,
     pty::{PtyEvent, PtyService, PtySnapshot, PtyStart},
 };
 pub const PTY_PACK: &str = "framework.pty";
@@ -241,5 +241,22 @@ pub fn scoped_local_tools_pack(
         .plugin(
             eliteforge_agent_official_plugin_tools_local::ScopedLocalToolsPlugin::new(provider)
                 .with_pty(service),
+        )
+}
+
+/// Scoped local tools, PTY, and shared command task inspection/stop handles.
+pub fn scoped_local_tools_pack_with_commands(
+    provider: std::sync::Arc<
+        dyn eliteforge_agent_official_plugin_tools_local::LocalToolScopeProvider,
+    >,
+    service: PtyService,
+    commands: CommandTaskService,
+) -> CapabilityPackBuilder<()> {
+    CapabilityPackBuilder::new("framework.local.scoped", ())
+        .include(pty_pack(service.clone()))
+        .plugin(
+            eliteforge_agent_official_plugin_tools_local::ScopedLocalToolsPlugin::new(provider)
+                .with_pty(service)
+                .with_command_tasks(commands),
         )
 }

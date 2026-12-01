@@ -6,6 +6,7 @@ fn retention() -> TelemetryRetention {
         trace_max_age: std::time::Duration::from_secs(15 * 86400),
         metric_max_age: std::time::Duration::from_secs(5 * 86400),
         max_completed_traces: Some(50_000),
+        max_bytes: None,
     }
 }
 
@@ -148,5 +149,32 @@ async fn opening_a_legacy_database_does_not_implicitly_rebuild_it() {
         })
         .await
         .unwrap();
+    database.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn set_retention_enforces_max_bytes_and_reclaims_oldest_records() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("capped.sqlite3");
+    let database = SqliteDatabase::open(&path).await.unwrap();
+    let store = SqliteTelemetryStore::with_database(database.clone(), retention())
+        .await
+        .unwrap();
+    seed(&database, i64::MAX / 2).await;
+    let before = std::fs::metadata(&path).unwrap().len();
+    assert!(before > 4 * 1024 * 1024);
+
+    store
+        .set_retention(TelemetryRetention {
+            max_bytes: Some(1024 * 1024),
+            ..retention()
+        })
+        .await
+        .unwrap();
+
+    let after = std::fs::metadata(&path).unwrap().len();
+    assert!(after <= 1024 * 1024, "before={before}, after={after}");
+    assert_eq!(pages(&database).await.1, 0);
+    assert_host_row(&database).await;
     database.close().await.unwrap();
 }

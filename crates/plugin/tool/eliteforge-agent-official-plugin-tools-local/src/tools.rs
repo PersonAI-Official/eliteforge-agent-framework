@@ -72,13 +72,6 @@ pub(crate) fn system_command_bindings(
         )
         .parallel_safe(),
         ToolBinding::new(
-            system_command_task_read_descriptor(),
-            SystemCommandTaskReadTool {
-                config: config.clone(),
-                tasks: tasks.clone(),
-            },
-        ),
-        ToolBinding::new(
             system_command_task_stop_descriptor(),
             SystemCommandTaskStopTool {
                 config: config.clone(),
@@ -195,7 +188,7 @@ fn system_command_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "system.command.exec",
         "command_exec",
-        "Run a complete command string in the authorized working directory. The host shell interprets chaining, pipes, redirections, quoting and paths with spaces. Returns taskId and a 16 KiB preview per stream, including for completed commands. stdout/stderr are objects with content, pageStartCursor, nextCursor, endCursor, hasMore, droppedBytes, captureStatus and captureError. Follow nextCursor using command_exec_read until both streams have hasMore=false and captureStatus=eof; all pages from zero must have droppedBytes=0 to establish complete output. Ring buffers can discard older bytes. Set captureToFile=true to save output independently of the ring buffer; fileCapture reports status, capturedBytes, maxBytes, fileRef and error. saved means file publication succeeded, not that capture reached EOF: require captureStatus=eof and capturedBytes=endCursor too. Empty streams have no fileRef. File limits and failures are explicit. Use command_exec_stop to stop a task. A nonzero exit code is a command result, not a tool failure. This is not a sandbox. For sudo=true supply the command without sudo; never put a password in tool arguments. args is not accepted.",
+        "Run a complete command string in the authorized working directory. The host shell interprets chaining, pipes, redirections, quoting and paths with spaces. Returns taskId and up to a 16 KiB preview per stream. Commands running past 10 seconds automatically move to the background and return taskId, status=\"running\", and completionNotification=\"registered\" so you can run other tools in parallel; when you have no more independent work, briefly report progress and end your turn with no tool calls (do NOT poll with sleep/ps or status loops) and the runtime will automatically resume you with the exit result. Streams exceeding 16 KiB or with captureToFile=true save session attachments; inspect fileCapture.fileRef with fs_read_text when full logs are needed. Use command_exec_stop to terminate a running task. A nonzero exit code is a command result, not a tool failure. This is not a sandbox. For sudo=true supply the command without sudo; never put a password in tool arguments. args is not accepted.",
         input_schema.clone(),
     )
     .with_model_input_schema(command_model_schema(input_schema))
@@ -210,29 +203,11 @@ fn command_model_schema(mut schema: Value) -> Value {
     schema
 }
 
-fn system_command_task_read_descriptor() -> ToolDescriptor {
-    ToolDescriptor::new(
-        "system.command.task.read",
-        "command_exec_read",
-        "Read a command task preview, including after process completion. Pass stdout.nextCursor/stderr.nextCursor as stdoutCursor/stderrCursor. hasMore means more captured bytes remain; captureStatus=eof means that stream reached EOF, not that the page contains everything. droppedBytes reports a gap from the requested cursor; discarded bytes cannot be recovered from memory. maxBytes is per stream (a UTF-8 scalar may exceed it by up to 3 bytes). Omit waitMs or pass 0 for an immediate snapshot. A positive waitMs collects output until the command exits or the wait window elapses. Tasks are available only in the session that started them.",
-        json!({
-            "type":"object", "additionalProperties":false, "required":["taskId"],
-            "properties": {
-                "taskId":{"type":"string", "minLength":1},
-                "stdoutCursor":{"type":"integer", "minimum":0},
-                "stderrCursor":{"type":"integer", "minimum":0},
-                "waitMs":{"type":"integer", "minimum":0, "maximum":10000},
-                "maxBytes":{"type":"integer", "minimum":1, "maximum":65536}
-            }
-        }),
-    ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
-}
-
 fn system_command_task_stop_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "system.command.task.stop",
         "command_exec_stop",
-        "Stop a running command task from this session and return its status and the next stdout/stderr bytes. Pass the cursors returned by the last read to continue from there.",
+        "Stop a running command task from this session and return its status and the next stdout/stderr bytes.",
         json!({
             "type":"object", "additionalProperties":false, "required":["taskId"],
             "properties": {
@@ -249,7 +224,7 @@ fn system_command_task_write_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "system.command.task.write",
         "command_exec_write",
-        "Write stdin to an interactive command from this session. closeStdin sends EOF after the data. Input may be partially delivered on failure; read command output before retrying.",
+        "Write stdin to an interactive command from this session. closeStdin sends EOF after the data. Input may be partially delivered on failure; inspect the returned output before retrying.",
         json!({"type":"object", "additionalProperties":false, "required":["taskId"], "properties":{
             "taskId":{"type":"string", "minLength":1}, "data":{"type":"string", "maxLength":65536},
             "closeStdin":{"type":"boolean"}, "stdoutCursor":{"type":"integer", "minimum":0},
@@ -637,6 +612,11 @@ impl Tool for SystemCommandTool {
                 "command_exec no longer accepts args; pass the complete command string in command and retry without args".into(),
             ));
         }
+        let display_command = if input.sudo {
+            format!("sudo {command}")
+        } else {
+            command.clone()
+        };
         let (command, args) =
             self.config
                 .invocation(command, None, input.interactive || input.tty)?;
@@ -685,7 +665,7 @@ impl Tool for SystemCommandTool {
                 "PTY rows and cols must be between 1 and 1000".into(),
             ));
         }
-        let capture = if input.capture_to_file {
+        let (capture, capture_only_if_overflow) = if input.capture_to_file {
             let provider = context
                 .extensions
                 .get::<crate::CommandOutputCaptureService>()
@@ -694,19 +674,34 @@ impl Tool for SystemCommandTool {
                         "this host does not provide command output file capture".into(),
                     )
                 })?;
-            Some((
-                provider.0.create("stdout", context).await?,
-                provider.0.create("stderr", context).await?,
-            ))
+            (
+                Some((
+                    provider.0.create("stdout", context).await?,
+                    provider.0.create("stderr", context).await?,
+                )),
+                false,
+            )
+        } else if self.config.auto_capture_overflow()
+            && let Some(provider) = context.extensions.get::<crate::CommandOutputCaptureService>()
+        {
+            match (
+                provider.0.create("stdout", context).await,
+                provider.0.create("stderr", context).await,
+            ) {
+                (Ok(stdout), Ok(stderr)) => (Some((stdout, stderr)), true),
+                _ => (None, false),
+            }
         } else {
-            None
+            (None, false)
         };
         let task = self.tasks.start(
             CommandRequest {
                 capture,
+                capture_only_if_overflow,
                 env_remove: Vec::new(),
                 session_id: context.session_id.clone(),
                 command,
+                display_command: Some(display_command),
                 args,
                 cwd,
                 stdin: input.stdin,
@@ -779,17 +774,19 @@ impl Tool for SystemCommandTool {
         let completions = context.extensions.get::<crate::CommandCompletions>()
             .filter(|service| {
                 running && service.session_id == context.session_id
-                    && !input.interactive && !input.tty && !input.sudo
+                    && !input.interactive && !input.tty && (!input.sudo || !task.stdin_open())
             });
         let mut output = serde_json::to_value(output)
             .map_err(|error| ToolError::Failed(error.to_string()))?;
         if completions.is_some() {
             output["completionNotification"] = json!("registered");
-            output["followUp"] = json!("The runtime will deliver the exit result. Continue independent work or return control to the runtime. Read this task only if you need its logs now.");
+            output["followUp"] = json!("Automatic completion notification is registered. Continue independent work in parallel, or briefly report progress and end your turn with no tool calls (do NOT poll with sleep/ps) — the runtime will automatically resume you when the command exits.");
         }
         if let Some(completions) = completions {
             let mut run = context.clone();
             run.extensions.remove::<crate::CommandCompletions>();
+            let completions_guard = completions.clone();
+            let task_id = task.task_id().to_owned();
             completions.tasks.lock().await.spawn(async move {
                 let progress = run.extensions.get::<crate::CommandProgressSinkService>();
                 loop {
@@ -806,6 +803,9 @@ impl Tool for SystemCommandTool {
                     stdout_cursor = next_stdout;
                     stderr_cursor = next_stderr;
                     if terminal {
+                        if completions_guard.is_suppressed(&task_id) {
+                            return None;
+                        }
                         return task.completion_summary();
                     }
                     tokio::select! {
@@ -816,52 +816,6 @@ impl Tool for SystemCommandTool {
             });
         }
         pending.accepted = true;
-        json_output(output)
-    }
-}
-
-struct SystemCommandTaskReadTool {
-    config: SystemCommandConfig,
-    tasks: CommandTaskManager,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SystemCommandTaskReadInput {
-    task_id: String,
-    stdout_cursor: Option<u64>,
-    stderr_cursor: Option<u64>,
-    wait_ms: Option<u64>,
-    max_bytes: Option<usize>,
-}
-
-#[async_trait]
-impl Tool for SystemCommandTaskReadTool {
-    async fn call(&self, arguments: Value, context: &RunContext) -> Result<ToolOutput, ToolError> {
-        let input = parse::<SystemCommandTaskReadInput>(arguments)?;
-        let task = self.tasks.get(&context.session_id, &input.task_id)?;
-        self.config
-            .authorize_existing_cwd(task.cwd().and_then(|cwd| cwd.to_str()))?;
-        task.supply_sudo_password(context).await?;
-        let stdout_cursor = input.stdout_cursor.unwrap_or(0);
-        let stderr_cursor = input.stderr_cursor.unwrap_or(0);
-        let wait_ms = input
-            .wait_ms
-            .unwrap_or(0)
-            .min(MAX_READ_WAIT.as_millis() as u64);
-        if wait_ms != 0 {
-            task.wait_for_terminal(std::time::Duration::from_millis(wait_ms))
-                .await;
-        }
-        task.supply_sudo_password(context).await?;
-        let output = task.view(
-            stdout_cursor,
-            stderr_cursor,
-            input
-                .max_bytes
-                .unwrap_or(INITIAL_READ_BYTES)
-                .min(MAX_READ_BYTES),
-        );
         json_output(output)
     }
 }
@@ -884,6 +838,9 @@ struct SystemCommandTaskStopInput {
 impl Tool for SystemCommandTaskStopTool {
     async fn call(&self, arguments: Value, context: &RunContext) -> Result<ToolOutput, ToolError> {
         let input = parse::<SystemCommandTaskStopInput>(arguments)?;
+        if let Some(completions) = context.extensions.get::<crate::CommandCompletions>() {
+            completions.suppress(&input.task_id);
+        }
         let task = self.tasks.get(&context.session_id, &input.task_id)?;
         let stop_requested = task.request_stop();
         if stop_requested {

@@ -23,6 +23,7 @@ async fn managed_runtime_flushes_before_receiver_and_store_close() {
                 trace_max_age: Duration::from_secs(86400),
                 metric_max_age: Duration::from_secs(86400),
                 max_completed_traces: Some(100),
+                max_bytes: None,
             },
         )),
         Arc::new(CollectorPlugin {
@@ -32,6 +33,8 @@ async fn managed_runtime_flushes_before_receiver_and_store_close() {
                 authorization: "Bearer runtime-test".into(),
                 max_concurrent_requests: 2,
                 cleanup_interval: Duration::from_secs(3600),
+                traces_enabled: None,
+                metrics_enabled: None,
             },
         }),
         Arc::new(OtelRuntimePlugin {
@@ -103,6 +106,7 @@ async fn managed_runtime_flushes_before_receiver_and_store_close() {
             trace_max_age: Duration::from_secs(86400),
             metric_max_age: Duration::from_secs(86400),
             max_completed_traces: Some(100),
+            max_bytes: None,
         },
     )
     .await

@@ -306,7 +306,7 @@ async fn command_task_survives_runs_and_supports_cursor_reads_session_checks_and
     let denied = harness
         .call(
             "foreign",
-            "command_exec_read",
+            "command_exec_stop",
             json!({
                 "taskId": task_id
             }),
@@ -314,40 +314,27 @@ async fn command_task_survives_runs_and_supports_cursor_reads_session_checks_and
         .await
         .unwrap_err();
     assert!(denied.to_string().contains("was not found"));
-    let next = harness
-        .call(
-            "owner",
-            "command_exec_read",
-            json!({
-                "taskId": task_id,
-                "stdoutCursor": started["stdout"]["nextCursor"],
-                "stderrCursor": started["stderr"]["nextCursor"],
-                "waitMs": 1000
-            }),
-        )
-        .await
-        .unwrap();
-    let all_output = format!(
-        "{}{}",
-        started["stdout"]["content"].as_str().unwrap(),
-        next["stdout"]["content"].as_str().unwrap(),
-    );
-    assert!(all_output.contains("first\nsecond\n"));
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let stopped = harness
         .call(
             "owner",
             "command_exec_stop",
             json!({
                 "taskId": task_id,
-                "stdoutCursor": next["stdout"]["nextCursor"],
-                "stderrCursor": next["stderr"]["nextCursor"]
+                "stdoutCursor": started["stdout"]["nextCursor"],
+                "stderrCursor": started["stderr"]["nextCursor"]
             }),
         )
         .await
         .unwrap();
     assert_eq!(stopped["status"], "cancelled");
     assert_eq!(stopped["stopRequested"], true);
-    assert_eq!(stopped["stdout"]["content"], "");
+    let all_output = format!(
+        "{}{}",
+        started["stdout"]["content"].as_str().unwrap(),
+        stopped["stdout"]["content"].as_str().unwrap(),
+    );
+    assert!(all_output.contains("first\nsecond\n"));
     assert!(harness.agent.framework().close().await.is_success());
 }
 
@@ -691,16 +678,22 @@ async fn system_command_pack_accepts_an_arbitrary_working_directory() {
 async fn command_until_terminal(harness: &ToolHarness, task: &Value) -> Value {
     tokio::time::timeout(Duration::from_secs(4), async {
         loop {
-            let result = harness
+            let list = harness
                 .call(
                     "owner",
-                    "command_exec_read",
-                    json!({"taskId":task,"waitMs":100}),
+                    "command_exec_list",
+                    json!({"includeCompleted": true}),
                 )
                 .await
                 .unwrap();
-            if result["status"] != "running" {
-                return result;
+            let items = list.as_array().or_else(|| list["commands"].as_array());
+            if let Some(item) = items.and_then(|items| items.iter().find(|item| &item["taskId"] == task))
+                && item["status"] != "running"
+            {
+                return harness
+                    .call("owner", "command_exec_stop", json!({"taskId": task}))
+                    .await
+                    .unwrap();
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

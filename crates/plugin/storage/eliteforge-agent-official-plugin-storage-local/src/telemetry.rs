@@ -15,7 +15,7 @@ use std::{
 #[derive(Clone)]
 pub struct SqliteTelemetryStore {
     pub(super) database: SqliteDatabase,
-    pub(super) retention: TelemetryRetention,
+    pub(super) retention: Arc<std::sync::RwLock<TelemetryRetention>>,
 }
 fn error(e: impl std::fmt::Display) -> TelemetryError {
     TelemetryError::Storage(e.to_string())
@@ -60,10 +60,17 @@ impl SqliteTelemetryStore {
         database.call(rollups::backfill).await.map_err(error)?;
         let store = Self {
             database,
-            retention,
+            retention: Arc::new(std::sync::RwLock::new(retention)),
         };
         store.cleanup().await?;
         Ok(store)
+    }
+
+    fn current_retention(&self) -> TelemetryRetention {
+        self.retention
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// Host-neutral schema, indexes and triggers. Idempotent; safe to replay
     /// after a destructive clear. Host-specific indexes are added by the host.
@@ -109,6 +116,75 @@ impl SqliteTelemetryStore {
         // Bounded work on normal writes; incremental vacuum preserves live
         // rowids and is a no-op for legacy databases without pointer maps.
         Self::reclaim_free_pages(c, 1024)?;
+        if let Some(max_bytes) = retention.max_bytes {
+            Self::enforce_max_bytes(c, max_bytes)?;
+        }
+        Ok(())
+    }
+
+    fn sqlite_size(c: &Connection) -> rusqlite::Result<(u64, u64, u64)> {
+        let page_size: u64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let page_count: u64 = c.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let freelist: u64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        Ok((page_size, page_count, freelist))
+    }
+
+    fn enforce_max_bytes(c: &Connection, max_bytes: u64) -> rusqlite::Result<()> {
+        let (page_size, mut page_count, mut freelist) = Self::sqlite_size(c)?;
+        if page_count.saturating_mul(page_size) <= max_bytes {
+            return Ok(());
+        }
+        while freelist > 0 && page_count.saturating_mul(page_size) > max_bytes {
+            Self::reclaim_free_pages(c, freelist.min(65_536) as usize)?;
+            (_, page_count, freelist) = Self::sqlite_size(c)?;
+        }
+        for _ in 0..128 {
+            if page_count.saturating_mul(page_size) <= max_bytes {
+                break;
+            }
+            let oldest_trace: Option<i64> = c.query_row(
+                "SELECT COALESCE(ended_at,started_at) FROM ef_telemetry_traces WHERE ended_at IS NOT NULL ORDER BY COALESCE(ended_at,started_at) ASC,trace_id ASC LIMIT 1",
+                [],
+                |r| r.get(0),
+            ).ok();
+            let oldest_metric: Option<i64> = c.query_row(
+                "SELECT timestamp FROM ef_telemetry_metric_points ORDER BY timestamp ASC,point_id ASC LIMIT 1",
+                [],
+                |r| r.get(0),
+            ).ok();
+            let deleted = match (oldest_trace, oldest_metric) {
+                (Some(t), Some(m)) if t <= m => c.execute(
+                    "DELETE FROM ef_telemetry_traces WHERE trace_id IN (SELECT trace_id FROM ef_telemetry_traces WHERE ended_at IS NOT NULL ORDER BY COALESCE(ended_at,started_at) ASC,trace_id ASC LIMIT 200)",
+                    [],
+                )?,
+                (_, Some(_)) => c.execute(
+                    "DELETE FROM ef_telemetry_metric_points WHERE point_id IN (SELECT point_id FROM ef_telemetry_metric_points ORDER BY timestamp ASC,point_id ASC LIMIT 1000)",
+                    [],
+                )?,
+                (Some(_), None) => c.execute(
+                    "DELETE FROM ef_telemetry_traces WHERE trace_id IN (SELECT trace_id FROM ef_telemetry_traces WHERE ended_at IS NOT NULL ORDER BY COALESCE(ended_at,started_at) ASC,trace_id ASC LIMIT 200)",
+                    [],
+                )?,
+                (None, None) => 0,
+            };
+            if deleted == 0 {
+                break;
+            }
+            let before_pages = page_count;
+            let before_live = page_count.saturating_sub(freelist);
+            (_, _, freelist) = Self::sqlite_size(c)?;
+            if freelist > 0 {
+                Self::reclaim_free_pages(c, freelist.min(65_536) as usize)?;
+            }
+            (_, page_count, freelist) = Self::sqlite_size(c)?;
+            let after_live = page_count.saturating_sub(freelist);
+            if page_count == before_pages && after_live >= before_live {
+                // Legacy DB without incremental auto_vacuum: avoid spinning forever.
+                if after_live.saturating_mul(page_size) <= max_bytes {
+                    break;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -172,7 +248,7 @@ impl TelemetryStore for SqliteTelemetryStore {
             .map_err(error)
     }
     async fn write_spans(&self, spans: Vec<TelemetrySpan>) -> Result<(), TelemetryError> {
-        let policy = self.retention.clone();
+        let policy = self.current_retention();
         self.database.call(move|c|->rusqlite::Result<()> {
             let tx=c.transaction()?;
             for s in spans {
@@ -186,7 +262,7 @@ impl TelemetryStore for SqliteTelemetryStore {
         }).await.map_err(error)
     }
     async fn write_metrics(&self, points: Vec<TelemetryMetricPoint>) -> Result<(), TelemetryError> {
-        let policy = self.retention.clone();
+        let policy = self.current_retention();
         self.database
             .call(move |c| -> rusqlite::Result<()> {
                 let tx = c.transaction()?;
@@ -262,12 +338,32 @@ impl TelemetryStore for SqliteTelemetryStore {
         query::latest(self, name, resource).await
     }
     async fn cleanup(&self) -> Result<(), TelemetryError> {
-        let policy = self.retention.clone();
+        let policy = self.current_retention();
+        let checkpoint = policy.max_bytes.is_some();
         self.database
             .call(move |c| -> rusqlite::Result<()> {
                 let tx = c.transaction()?;
                 Self::clean(&tx, &policy)?;
-                tx.commit()
+                tx.commit()?;
+                if checkpoint {
+                    let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                }
+                Ok(())
+            })
+            .await
+            .map_err(error)
+    }
+
+    async fn set_retention(&self, retention: TelemetryRetention) -> Result<(), TelemetryError> {
+        retention.validate()?;
+        *self.retention.write().unwrap_or_else(|e| e.into_inner()) = retention.clone();
+        self.database
+            .call(move |c| -> rusqlite::Result<()> {
+                let tx = c.transaction()?;
+                Self::clean(&tx, &retention)?;
+                tx.commit()?;
+                let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                Ok(())
             })
             .await
             .map_err(error)

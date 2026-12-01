@@ -9,6 +9,7 @@ fn policy() -> TelemetryRetention {
         trace_max_age: Duration::from_secs(15 * 86400),
         metric_max_age: Duration::from_secs(5 * 86400),
         max_completed_traces: Some(50_000),
+        max_bytes: None,
     }
 }
 fn now() -> i64 {

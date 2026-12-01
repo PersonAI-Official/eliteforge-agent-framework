@@ -68,6 +68,7 @@ pub struct LocalToolScopeRevision(pub String);
 /// This is the same executor/catalog used by the individual official plugins.
 pub struct ScopedLocalToolsPlugin {
     pty: Option<pty::PtyService>,
+    commands: Option<crate::CommandTaskService>,
     provider: std::sync::Arc<dyn LocalToolScopeProvider>,
 }
 
@@ -76,10 +77,15 @@ impl ScopedLocalToolsPlugin {
         Self {
             provider,
             pty: None,
+            commands: None,
         }
     }
     pub fn with_pty(mut self, service: pty::PtyService) -> Self {
         self.pty = Some(service);
+        self
+    }
+    pub fn with_command_tasks(mut self, service: crate::CommandTaskService) -> Self {
+        self.commands = Some(service);
         self
     }
 }
@@ -371,7 +377,11 @@ impl Plugin for ScopedLocalToolsPlugin {
                 .await
                 .map_err(|error| error.to_string())
         });
-        let tasks = tasks::CommandTaskManager::default();
+        let tasks = self
+            .commands
+            .as_ref()
+            .map(|service| service.0.clone())
+            .unwrap_or_default();
         let cleanup = tasks.clone();
         context.on_cleanup(move || cleanup.stop_all());
         let shutdown = tasks.clone();

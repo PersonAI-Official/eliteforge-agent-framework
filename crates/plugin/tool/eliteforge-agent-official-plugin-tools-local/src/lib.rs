@@ -26,6 +26,7 @@ mod sudo;
 mod tasks;
 pub use pty_process::PtyCommand;
 pub use sudo::{SudoPassword, SudoPasswordProvider, SudoPasswordProviderService};
+pub use tasks::RunningCommandRecord;
 pub mod text_patch;
 mod tools;
 
@@ -418,10 +419,33 @@ pub trait CommandProgressSink: Send + Sync {
 }
 pub struct CommandProgressSinkService(pub std::sync::Arc<dyn CommandProgressSink>);
 
+/// Shared host handle for listing and stopping background command tasks.
+#[derive(Clone, Default)]
+pub struct CommandTaskService(tasks::CommandTaskManager);
+
+impl CommandTaskService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn list_running(&self, session_id: &str) -> Vec<RunningCommandRecord> {
+        self.0.list_running(session_id)
+    }
+
+    pub async fn stop(
+        &self,
+        session_id: &str,
+        task_id: &str,
+    ) -> Result<bool, eliteforge_agent_core::ToolError> {
+        self.0.stop(session_id, task_id).await
+    }
+}
+
 /// Command completions pending delivery within one Agent run.
 pub struct CommandCompletions {
     session_id: String,
     tasks: tokio::sync::Mutex<tokio::task::JoinSet<Option<serde_json::Value>>>,
+    suppressed: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl CommandCompletions {
@@ -429,7 +453,22 @@ impl CommandCompletions {
         Self {
             session_id: session_id.into(),
             tasks: Default::default(),
+            suppressed: Default::default(),
         }
+    }
+
+    pub fn suppress(&self, task_id: &str) {
+        self.suppressed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(task_id.to_owned());
+    }
+
+    pub(crate) fn is_suppressed(&self, task_id: &str) -> bool {
+        self.suppressed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(task_id)
     }
 
     /// Collect ready completions, optionally waiting for the first pending task.

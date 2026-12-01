@@ -35,8 +35,10 @@ pub async fn capture_command(spec: CapturedCommand) -> Result<serde_json::Value,
     let task = manager.start(
         CommandRequest {
             capture: None,
+            capture_only_if_overflow: false,
             session_id: "host-capture".into(),
             command: spec.program,
+            display_command: None,
             args: spec.args,
             cwd: Some(spec.cwd),
             env: spec.env,

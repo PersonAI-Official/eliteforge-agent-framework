@@ -28,6 +28,8 @@ pub struct OtelRuntimeConfig {
     pub export_timeout: Duration,
     pub process_metrics: bool,
     pub use_proxy: bool,
+    pub traces_enabled: Option<Arc<AtomicBool>>,
+    pub metrics_enabled: Option<Arc<AtomicBool>>,
 }
 impl Default for OtelRuntimeConfig {
     fn default() -> Self {
@@ -39,6 +41,8 @@ impl Default for OtelRuntimeConfig {
             export_timeout: Duration::from_secs(5),
             process_metrics: false,
             use_proxy: true,
+            traces_enabled: None,
+            metrics_enabled: None,
         }
     }
 }
@@ -187,6 +191,7 @@ impl Plugin for OtelRuntimePlugin {
                 service.metrics.clone(),
                 stop.clone(),
                 self.config.export_interval,
+                self.config.metrics_enabled.clone(),
             )
         });
         let close = service.clone();

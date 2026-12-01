@@ -15,12 +15,17 @@ use opentelemetry_proto::tonic::collector::{
     trace::v1::{ExportTraceServiceRequest, ExportTraceServiceResponse},
 };
 use prost::Message;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 #[derive(Clone)]
 struct CollectorState {
     pub store: Arc<dyn TelemetryStore>,
     pub authorization: String,
     pub permits: Arc<tokio::sync::Semaphore>,
+    pub traces_enabled: Option<Arc<AtomicBool>>,
+    pub metrics_enabled: Option<Arc<AtomicBool>>,
 }
 fn routes(state: CollectorState) -> Router {
     Router::new()
@@ -64,6 +69,13 @@ async fn traces(State(state): State<CollectorState>, headers: HeaderMap, body: B
     if let Err(code) = authorize(&headers, &state) {
         return code.into_response();
     }
+    if state
+        .traces_enabled
+        .as_ref()
+        .is_some_and(|enabled| !enabled.load(Ordering::Acquire))
+    {
+        return protobuf(ExportTraceServiceResponse::default());
+    }
     let Ok(_permit) = state.permits.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
@@ -87,6 +99,13 @@ async fn traces(State(state): State<CollectorState>, headers: HeaderMap, body: B
 async fn metrics(State(state): State<CollectorState>, headers: HeaderMap, body: Bytes) -> Response {
     if let Err(code) = authorize(&headers, &state) {
         return code.into_response();
+    }
+    if state
+        .metrics_enabled
+        .as_ref()
+        .is_some_and(|enabled| !enabled.load(Ordering::Acquire))
+    {
+        return protobuf(ExportMetricsServiceResponse::default());
     }
     let Ok(_permit) = state.permits.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
@@ -135,6 +154,8 @@ pub struct CollectorConfig {
     pub authorization: String,
     pub max_concurrent_requests: usize,
     pub cleanup_interval: std::time::Duration,
+    pub traces_enabled: Option<Arc<AtomicBool>>,
+    pub metrics_enabled: Option<Arc<AtomicBool>>,
 }
 #[derive(Clone)]
 pub struct CollectorService {
@@ -191,6 +212,8 @@ impl eliteforge_agent_core::Plugin for CollectorPlugin {
             permits: Arc::new(tokio::sync::Semaphore::new(
                 self.config.max_concurrent_requests,
             )),
+            traces_enabled: self.config.traces_enabled.clone(),
+            metrics_enabled: self.config.metrics_enabled.clone(),
         });
         let server = tokio::spawn(async move {
             axum::serve(listener, router)
@@ -239,6 +262,7 @@ mod tests {
                 trace_max_age: Duration::from_secs(86400),
                 metric_max_age: Duration::from_secs(86400),
                 max_completed_traces: None,
+                max_bytes: None,
             },
         )
         .await
@@ -250,6 +274,8 @@ mod tests {
             store: Arc::new(store),
             authorization: "Bearer test".into(),
             permits: Arc::new(tokio::sync::Semaphore::new(1)),
+            traces_enabled: None,
+            metrics_enabled: None,
         });
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();

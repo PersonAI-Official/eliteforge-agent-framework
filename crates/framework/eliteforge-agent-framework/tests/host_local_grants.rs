@@ -126,7 +126,6 @@ fn grant(cwd: PathBuf, roots: Vec<PathBuf>) -> Grant {
         ids: [
             "filesystem.read_text",
             "system.command.exec",
-            "system.command.task.read",
             "system.command.task.stop",
             "filesystem.apply_patch",
         ]
@@ -289,7 +288,7 @@ async fn host_grants_confine_multiple_directories_and_commands_survive_turns() {
         &agent,
         "other",
         scope.clone(),
-        "command_exec_read",
+        "command_exec_stop",
         json!({"taskId":id}),
     )
     .await;

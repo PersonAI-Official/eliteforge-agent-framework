@@ -1,13 +1,20 @@
 //! Process-only sampling: CPU fraction of one core (may exceed 1), RSS in bytes.
 use opentelemetry::metrics::MeterProvider;
 use opentelemetry_sdk::metrics::SdkMeterProvider;
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio_util::sync::CancellationToken;
 pub(super) fn start(
     provider: SdkMeterProvider,
     stop: CancellationToken,
     sample_interval: Duration,
+    metrics_enabled: Option<Arc<AtomicBool>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let meter = provider.meter("eliteforge.process");
@@ -30,6 +37,9 @@ pub(super) fn start(
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! { _=stop.cancelled()=>break,_=interval.tick()=>{
+                if metrics_enabled.as_ref().is_some_and(|enabled| !enabled.load(Ordering::Acquire)) {
+                    continue;
+                }
                 system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]),true,refresh);
                 if let Some(process)=system.process(pid) {cpu.record(process.cpu_usage() as f64/100.,&[]);memory.record(process.memory(),&[]);}
             }}

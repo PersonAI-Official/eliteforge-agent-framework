@@ -109,6 +109,7 @@ pub struct SystemCommandConfig {
     timeout: Duration,
     async_after: Duration,
     max_output_bytes: usize,
+    auto_capture_overflow: bool,
 }
 
 impl SystemCommandConfig {
@@ -120,7 +121,15 @@ impl SystemCommandConfig {
             timeout: DEFAULT_COMMAND_TIMEOUT,
             async_after: DEFAULT_ASYNC_AFTER,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            auto_capture_overflow: false,
         }
+    }
+
+    /// Automatically persist streams larger than the initial preview to host
+    /// session attachments when `CommandOutputCaptureService` is available.
+    pub fn with_auto_capture_overflow(mut self, enabled: bool) -> Self {
+        self.auto_capture_overflow = enabled;
+        self
     }
 
     /// Set the maximum command lifetime. The default is 30 minutes.
@@ -260,6 +269,10 @@ impl SystemCommandConfig {
 
     pub(crate) fn max_output_bytes(&self) -> usize {
         self.max_output_bytes
+    }
+
+    pub(crate) fn auto_capture_overflow(&self) -> bool {
+        self.auto_capture_overflow
     }
 }
 

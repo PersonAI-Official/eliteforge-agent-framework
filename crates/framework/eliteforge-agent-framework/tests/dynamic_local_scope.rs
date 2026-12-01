@@ -33,7 +33,6 @@ fn snapshot(rev: &str, cwd: &std::path::Path, roots: Vec<PathBuf>) -> LocalToolS
             tool_ids: [
                 "filesystem.read_text",
                 "filesystem.search.glob",
-                "system.command.task.read",
                 "framework.terminal.write",
                 "system.command.exec",
                 "system.command.task.stop",
@@ -101,7 +100,7 @@ impl ChatModel for Model {
                             json!({"terminalId":out[0]["terminalId"],"data":"input"}),
                         )
                     } else {
-                        ("command_exec_read", json!({"taskId":out[0]["taskId"]}))
+                        ("command_exec_stop", json!({"taskId":out[0]["taskId"]}))
                     })
                 }
                 2 => {

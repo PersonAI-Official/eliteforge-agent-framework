@@ -115,6 +115,7 @@ pub struct TelemetryRetention {
     pub trace_max_age: Duration,
     pub metric_max_age: Duration,
     pub max_completed_traces: Option<usize>,
+    pub max_bytes: Option<u64>,
 }
 impl TelemetryRetention {
     pub fn validate(&self) -> Result<(), TelemetryError> {
@@ -123,6 +124,7 @@ impl TelemetryRetention {
             || self.trace_max_age.as_millis() > i64::MAX as u128
             || self.metric_max_age.as_millis() > i64::MAX as u128
             || self.max_completed_traces == Some(0)
+            || self.max_bytes == Some(0)
         {
             return Err(TelemetryError::Invalid("invalid retention policy".into()));
         }
@@ -190,6 +192,9 @@ pub trait TelemetryStore: Send + Sync {
         resource: BTreeMap<String, String>,
     ) -> Result<Option<TelemetryMetricPoint>, TelemetryError>;
     async fn cleanup(&self) -> Result<(), TelemetryError>;
+    async fn set_retention(&self, _retention: TelemetryRetention) -> Result<(), TelemetryError> {
+        Ok(())
+    }
 }
 #[derive(Clone)]
 pub struct TelemetryStoreService(pub Arc<dyn TelemetryStore>);

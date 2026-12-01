@@ -31,8 +31,10 @@ type InputControl = Arc<Mutex<Option<mpsc::Sender<InputMessage>>>>;
 
 pub(crate) struct CommandRequest {
     pub capture: Option<(crate::CommandOutputFile, crate::CommandOutputFile)>,
+    pub capture_only_if_overflow: bool,
     pub session_id: String,
     pub command: String,
+    pub display_command: Option<String>,
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub env: BTreeMap<String, String>,
@@ -43,6 +45,17 @@ pub(crate) struct CommandRequest {
     pub tty: bool,
     pub rows: u16,
     pub cols: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningCommandRecord {
+    pub task_id: String,
+    pub command: String,
+    pub cwd: Option<String>,
+    pub pid: u32,
+    pub age_ms: u64,
+    pub tty: bool,
 }
 
 #[derive(Serialize)]
@@ -403,8 +416,14 @@ impl CommandTaskManager {
             Some((stdout, stderr)) => (Some(stdout), Some(stderr)),
             None => (None, None),
         };
-        let stdout_buffer = Arc::new(Mutex::new(BoundedOutput::new(stdout_capture)));
-        let stderr_buffer = Arc::new(Mutex::new(BoundedOutput::new(stderr_capture)));
+        let stdout_buffer = Arc::new(Mutex::new(BoundedOutput::new(
+            stdout_capture,
+            request.capture_only_if_overflow,
+        )));
+        let stderr_buffer = Arc::new(Mutex::new(BoundedOutput::new(
+            stderr_capture,
+            request.capture_only_if_overflow,
+        )));
         if request.tty {
             lock(&stderr_buffer).finish(CaptureStatus::Eof, None);
         }
@@ -416,10 +435,14 @@ impl CommandTaskManager {
             changes_tx.clone(),
         )?;
         let task_id = format!("cmd-{}", Uuid::new_v4());
+        let display_command = request
+            .display_command
+            .unwrap_or_else(|| request.command.clone());
         let task = Arc::new(CommandTask {
             task_id: task_id.clone(),
             session_id: request.session_id,
             command: request.command,
+            display_command,
             args: request.args,
             cwd: request.cwd,
             tty: request.tty,
@@ -457,6 +480,36 @@ impl CommandTaskManager {
             .collect();
         tasks.sort_by_key(|task| task.created_at);
         tasks.iter().map(|task| task.summary()).collect()
+    }
+
+    pub(crate) fn list_running(&self, session_id: &str) -> Vec<RunningCommandRecord> {
+        let mut tasks: Vec<_> = lock(&self.tasks)
+            .values()
+            .filter(|task| task.session_id == session_id)
+            .filter(|task| !task.state_tx.borrow().status.is_terminal())
+            .cloned()
+            .collect();
+        tasks.sort_by_key(|task| task.created_at);
+        tasks
+            .iter()
+            .map(|task| RunningCommandRecord {
+                task_id: task.task_id.clone(),
+                command: task.display_command.clone(),
+                cwd: task.cwd.as_ref().map(|p| p.display().to_string()),
+                pid: task.pid,
+                age_ms: task.created_at.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                tty: task.tty,
+            })
+            .collect()
+    }
+
+    pub(crate) async fn stop(&self, session_id: &str, task_id: &str) -> Result<bool, ToolError> {
+        let task = self.get(session_id, task_id)?;
+        let requested = task.request_stop();
+        if requested {
+            task.wait_for_terminal(Duration::from_secs(3)).await;
+        }
+        Ok(requested)
     }
 
     pub(crate) fn get(
@@ -517,6 +570,7 @@ pub(crate) struct CommandTask {
     task_id: String,
     session_id: String,
     command: String,
+    display_command: String,
     args: Vec<String>,
     cwd: Option<PathBuf>,
     tty: bool,
@@ -533,6 +587,9 @@ pub(crate) struct CommandTask {
 }
 
 impl CommandTask {
+    pub(crate) fn task_id(&self) -> &str {
+        &self.task_id
+    }
     pub(crate) fn is_sudo(&self) -> bool {
         self.sudo.is_some()
     }
@@ -565,7 +622,7 @@ impl CommandTask {
         }
     }
 
-    fn stdin_open(&self) -> bool {
+    pub(crate) fn stdin_open(&self) -> bool {
         lock(&self.input)
             .as_ref()
             .is_some_and(|sender| !sender.is_closed())
@@ -697,17 +754,27 @@ impl CommandTask {
     }
 
     pub(crate) fn completion_summary(&self) -> Option<serde_json::Value> {
-        let tail_bytes = 2048;
-        let stdout = lock(&self.stdout).end_cursor.saturating_sub(tail_bytes);
-        let stderr = lock(&self.stderr).end_cursor.saturating_sub(tail_bytes);
-        let output = self.view(stdout, stderr, tail_bytes as usize);
+        let tail_bytes = INITIAL_READ_BYTES as u64;
+        let stdout_end = lock(&self.stdout).end_cursor;
+        let stderr_end = lock(&self.stderr).end_cursor;
+        let stdout_start = stdout_end.saturating_sub(tail_bytes);
+        let stderr_start = stderr_end.saturating_sub(tail_bytes);
+        let output = self.view(stdout_start, stderr_start, INITIAL_READ_BYTES);
         Some(serde_json::json!({
             "taskId": output.task_id,
             "status": output.status,
             "exitCode": output.exit_code,
             "error": output.error,
+            "stdoutBytes": output.stdout.end_cursor,
+            "stderrBytes": output.stderr.end_cursor,
+            "stdoutTruncated": stdout_start > 0,
+            "stderrTruncated": stderr_start > 0,
+            "stdoutCaptureStatus": output.stdout.capture_status,
+            "stderrCaptureStatus": output.stderr.capture_status,
             "stdoutTail": output.stdout.content,
             "stderrTail": output.stderr.content,
+            "stdoutFileCapture": output.stdout.file_capture,
+            "stderrFileCapture": output.stderr.file_capture,
         }))
     }
 }
@@ -843,6 +910,7 @@ struct BoundedOutput {
     capture_error: Option<String>,
     file: Option<crate::CommandOutputFile>,
     file_capture: Option<FileCaptureMetadata>,
+    publish_only_if_overflow: bool,
 }
 
 #[derive(Serialize)]
@@ -861,7 +929,7 @@ struct OutputPage {
 }
 
 impl BoundedOutput {
-    fn new(file: Option<crate::CommandOutputFile>) -> Self {
+    fn new(file: Option<crate::CommandOutputFile>, publish_only_if_overflow: bool) -> Self {
         let file_capture = file.as_ref().map(|file| FileCaptureMetadata {
             status: "writing",
             captured_bytes: 0,
@@ -876,6 +944,7 @@ impl BoundedOutput {
             capture_error: None,
             file,
             file_capture,
+            publish_only_if_overflow,
         }
     }
 
@@ -991,7 +1060,10 @@ impl BoundedOutput {
 }
 
 async fn publish_capture(output: Arc<Mutex<BoundedOutput>>) {
-    let file = lock(&output).file.take();
+    let (file, publish_only_if_overflow) = {
+        let mut guard = lock(&output);
+        (guard.file.take(), guard.publish_only_if_overflow)
+    };
     let Some(mut file) = file else {
         return;
     };
@@ -999,6 +1071,14 @@ async fn publish_capture(output: Arc<Mutex<BoundedOutput>>) {
         .file_capture
         .clone()
         .expect("capture metadata");
+    if publish_only_if_overflow
+        && meta.captured_bytes <= INITIAL_READ_BYTES as u64
+        && meta.status == "writing"
+    {
+        drop(file);
+        lock(&output).file_capture = None;
+        return;
+    }
     let result = tokio::task::spawn_blocking(move || {
         use std::io::Write;
         file.writer.flush().map_err(|error| error.to_string())?;

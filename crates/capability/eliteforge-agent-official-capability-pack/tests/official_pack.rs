@@ -230,7 +230,6 @@ impl ChatModel for LocalToolCatalog {
             "fs_read_text",
             "fs_write_text",
             "command_exec",
-            "command_exec_read",
             "command_exec_stop",
         ] {
             assert_eq!(
