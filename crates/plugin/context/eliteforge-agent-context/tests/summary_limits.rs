@@ -194,14 +194,14 @@ async fn chinese_byte_overflow_recompresses_with_measured_feedback() {
 }
 #[tokio::test]
 async fn chinese_token_overflow_recompresses_even_when_utf8_bytes_fit() {
-    let requests = execute(vec!["项".repeat(100), "青松".into()], 4000, 16, true).await;
+    let requests = execute(vec!["项".repeat(140), "青松".into()], 4000, 16, true).await;
     assert_eq!(requests.len(), 2);
     let retry = parameters(&requests[1]);
     assert!(
         retry["overlong_draft"]["actual_tokens"].as_u64().unwrap()
             > retry["summary_max_tokens"].as_u64().unwrap()
     );
-    assert_eq!(retry["overlong_draft"]["actual_utf8_bytes"], 300);
+    assert_eq!(retry["overlong_draft"]["actual_utf8_bytes"], 420);
 }
 #[tokio::test]
 async fn overlong_chinese_retries_are_bounded_and_respect_total_call_budget() {

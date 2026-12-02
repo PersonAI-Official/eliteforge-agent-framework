@@ -227,6 +227,5 @@ Rust workspace 通过 Git tag 发布，统一版本升级与引用方式见[发�
 | cppjieba | sqlite-simple 的分词实现及词典 | [MIT](crates/plugin/storage/eliteforge-agent-official-plugin-storage-local/resources/sqlite-simple/v0.7.1/LICENSE-CPPJIEBA)；[上游固定版本](https://github.com/yanyiwu/cppjieba/tree/194c144d8b5ed1baf3190d07c5226e804454ab47) |
 | pinyin-data | sqlite-simple 拼音数据 | [MIT](crates/plugin/storage/eliteforge-agent-official-plugin-storage-local/resources/sqlite-simple/v0.7.1/LICENSE-PINYIN-DATA)；[上游](https://github.com/mozillazg/pinyin-data) |
 | sqlite-vec v0.1.9 | SQLite 向量扩展、预编译库 | [MIT 或 Apache-2.0](crates/plugin/storage/eliteforge-agent-official-plugin-storage-local/resources/sqlite-vec/v0.1.9/README.md) |
-| DeepSeek、GLM、Qwen、Kimi 和 Anthropic tokenizer | 模型 token 计数词表 | [来源、版本、哈希和许可证](crates/plugin/model/eliteforge-agent-official-plugin-model-http/resources/tokenizers/README.md)；其中 Kimi 使用带附加商业条件的修改版 MIT 许可证 |
 
-Kimi 的附加条件针对达到许可证规定规模的商业产品或服务；即使本项目是开源项目，下游使用者仍应阅读[完整条款](crates/plugin/model/eliteforge-agent-official-plugin-model-http/resources/tokenizers/kimi-k2.5.LICENSE)。SQLite 扩展的资源来源和核对范围见 [SQLite 第三方资源说明](crates/plugin/storage/eliteforge-agent-official-plugin-storage-local/resources/sqlite-simple/v0.7.1/THIRD-PARTY.md)。
+SQLite 扩展的资源来源和核对范围见 [SQLite 第三方资源说明](crates/plugin/storage/eliteforge-agent-official-plugin-storage-local/resources/sqlite-simple/v0.7.1/THIRD-PARTY.md)。

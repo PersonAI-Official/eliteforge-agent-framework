@@ -81,10 +81,12 @@ pub fn prepare_inline_image_evidence(
                 continue;
             }
             let data = base64::engine::general_purpose::STANDARD.encode(encoded);
-            let estimate = data
-                .len()
-                .saturating_add("image/jpeg".len())
-                .saturating_add(2048);
+            let estimate = ((u128::from(rgb.width()).div_ceil(32)
+                * u128::from(rgb.height()).div_ceil(32)
+                * 12)
+                .div_ceil(10))
+            .min(4096)
+            .max(1) as usize;
             let name = name.as_ref().map(|source| {
                 format!(
                     "{source} [SDK resized evidence {}x{} from {width}x{height}]",

@@ -15,11 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 hex = "0.4"
-flate2 = "1"
-tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
-tiktoken-rs = "0.12.1"
 base64 = "0.22"
-unicode-normalization = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
 crab-serverapi = { git = "https://gitee.com/person-ai/person-ai-index-rust-sdk.git", rev = "d29d8ad" }
 

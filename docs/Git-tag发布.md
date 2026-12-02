@@ -44,4 +44,4 @@ eliteforge-agent-official-plugin-storage-local = { git = "https://gitee.com/pers
 
 同一项目引用的框架和插件应使用完全相同的仓库 URL 和 tag，避免不同 Git 来源导致重复类型。主仓库及使用到的 Git 依赖必须允许使用者访问；`model-http` 和 PersonAI 能力包使用的 `crab-serverapi` 仍从固定 Git 提交获取。
 
-SQLite 扩展与 tokenizer 资源保持内置，不需要拆分资源包或在运行时下载。直接克隆本仓库开发时，`make` 会在检测到本机 `sccache` 时启用编译缓存，未安装时直接使用 `rustc`；作为其他项目的 Git 依赖时，由调用方的 Cargo 配置控制构建。
+SQLite 扩展资源保持内置，不需要拆分资源包或在运行时下载。直接克隆本仓库开发时，`make` 会在检测到本机 `sccache` 时启用编译缓存，未安装时直接使用 `rustc`；作为其他项目的 Git 依赖时，由调用方的 Cargo 配置控制构建。

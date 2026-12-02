@@ -427,6 +427,12 @@ fn image_preparation_is_bounded_preserves_identity_and_composites_transparency()
     assert!(image.width() <= 768);
     assert_eq!(image.width(), image.height() * 4);
     assert!(image.get_pixel(0, 0)[0] > 250);
+    let expected_tokens =
+        ((u128::from(image.width()).div_ceil(32) * u128::from(image.height()).div_ceil(32) * 12)
+            .div_ceil(10))
+        .min(4096)
+        .max(1) as usize;
+    assert_eq!(media.estimated_tokens, Some(expected_tokens));
     assert!(
         prepare_inline_image_evidence(b"not an image", None, ImageEvidenceOptions::default())
             .is_err()
