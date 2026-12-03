@@ -215,7 +215,7 @@ fn is_bare_shell_invocation(command: &str, args: Option<&[String]>) -> bool {
 }
 pub fn terminal_tool_catalog() -> Vec<ToolDescriptor> {
     [
-        ("start", "Start an interactive shell or a long-running command in a host-authorized directory. Choose exactly one mode: interactive:true with no command or args starts the host-configured shell; command with interactive omitted or false runs a command. In command mode, omit args for a shell string or supply args for literal argv. Returns a terminal ID for later reads, input and stop.", json!({
+        ("start", "Start a persistent, interactive, human-agent shared PTY session in a host-authorized directory. ONLY use terminal_* when the user explicitly asks for an interactive or human-agent shared PTY terminal; for regular commands, builds, tests, or scripts, use command_exec instead. Choose exactly one mode: interactive:true with no command or args starts the host-configured shell; command with interactive omitted or false runs a command. In command mode, omit args for a shell string or supply args for literal argv. Returns a terminal ID for later reads, input and stop.", json!({
             "type":"object", "properties":{
                 "command":{"type":"string","minLength":1}, "args":{"type":"array","items":{"type":"string"}},
                 "interactive":{"type":"boolean","description":"Start the host-configured shell. When true, omit both command and args."}, "cwd":{"type":"string"}, "env":{"type":"object","additionalProperties":{"type":"string"}}
