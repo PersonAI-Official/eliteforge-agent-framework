@@ -89,7 +89,8 @@ impl GoalPolicy for ModelGoalPolicy {
                     parent,
                     "agent.goal-judge",
                     DEFAULT_GOAL_JUDGE_PROMPT.trim(),
-                )?).with_instruction_origin(InstructionOrigin::Plugin),
+                )?)
+                .with_instruction_origin(InstructionOrigin::Plugin),
                 Message::user(
                     serde_json::to_string(evidence).map_err(|e| AgentError::Run(e.to_string()))?,
                 ),
@@ -266,11 +267,6 @@ impl Agent {
         goal_id: &str,
         policy: Arc<dyn GoalPolicy>,
     ) -> Result<RunResult, AgentError> {
-        if request.limits.max_model_calls_per_step.is_none() {
-            return Err(AgentError::InvalidConfiguration(
-                "goal continuation requires an explicit model call ceiling".into(),
-            ));
-        }
         let framework = self.framework();
         let goals = framework.goals()?;
         let goal = goals.get(goal_id).await?;

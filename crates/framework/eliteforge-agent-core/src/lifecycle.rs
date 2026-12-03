@@ -69,6 +69,7 @@ pub struct GoalRecord {
     pub status: GoalStatus,
     pub revision: u64,
     pub runs_used: u32,
+    /// Maximum judged runs; zero means unlimited.
     pub max_runs: u32,
     pub criteria: Vec<GoalCriterion>,
     pub progress: Value,
@@ -89,7 +90,7 @@ impl GoalRecord {
             status: GoalStatus::Active,
             revision: 0,
             runs_used: 0,
-            max_runs: 20,
+            max_runs: 0,
             criteria: vec![],
             progress: Value::Null,
             last_run_id: None,
@@ -106,9 +107,10 @@ impl GoalRecord {
             || self.session_id.trim().is_empty()
             || self.objective.trim().is_empty()
             || self.objective.chars().count() > 8000
-            || self.max_runs == 0
         {
-            return Err(StateError::Invalid("goal requires an identity, objective of at most 8000 characters and a positive run limit".into()));
+            return Err(StateError::Invalid(
+                "goal requires an identity and objective of at most 8000 characters".into(),
+            ));
         }
         Ok(())
     }
@@ -403,7 +405,10 @@ impl GoalService {
         prior.objective = goal.objective;
         prior.max_runs = goal.max_runs;
         prior.criteria = goal.criteria;
-        if prior.status == GoalStatus::Active && prior.runs_used >= prior.max_runs {
+        if prior.status == GoalStatus::Active
+            && prior.max_runs != 0
+            && prior.runs_used >= prior.max_runs
+        {
             prior.status = GoalStatus::Paused;
             prior.reason = Some("run_limit".into());
         }
@@ -436,7 +441,7 @@ impl GoalService {
         {
             return Err(StateError::Conflict);
         }
-        if status == GoalStatus::Active && goal.runs_used >= goal.max_runs {
+        if status == GoalStatus::Active && goal.max_runs != 0 && goal.runs_used >= goal.max_runs {
             return Err(StateError::Conflict);
         }
         if status == GoalStatus::Active {
@@ -481,11 +486,13 @@ impl GoalService {
         let no_progress = goal.last_decision.as_ref().is_some_and(|last| {
             last.next_input == decision.next_input && last.progress == decision.progress
         });
-        goal.runs_used = goal.runs_used.checked_add(1).ok_or(StateError::Conflict)?;
+        goal.runs_used = goal.runs_used.saturating_add(1);
         goal.status = match decision.verdict {
             GoalVerdict::Completed => GoalStatus::Completed,
             GoalVerdict::Blocked | GoalVerdict::NeedsUserInput => GoalStatus::Blocked,
-            GoalVerdict::Continue if no_progress || goal.runs_used >= goal.max_runs => {
+            GoalVerdict::Continue
+                if no_progress || (goal.max_runs != 0 && goal.runs_used >= goal.max_runs) =>
+            {
                 GoalStatus::Paused
             }
             GoalVerdict::Continue => GoalStatus::Active,

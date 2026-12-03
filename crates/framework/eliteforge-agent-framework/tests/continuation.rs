@@ -549,18 +549,6 @@ fn continuation_does_not_reset_expired_deadline_or_remove_explicit_call_ceiling(
         .attach(&mut run)
         .is_err()
     );
-    let mut initial = snapshot();
-    initial.limits.max_model_calls_per_step = None;
-    assert!(
-        ContinuationRequest {
-            policy: Arc::new(Never),
-            initial_state: Value::Null,
-            initial_execution: initial,
-            max_rounds: 1
-        }
-        .attach(&mut run)
-        .is_err()
-    );
 }
 
 struct InitialDelegator {

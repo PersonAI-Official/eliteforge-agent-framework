@@ -58,18 +58,16 @@ pub struct ContinuationRequest {
 }
 impl ContinuationRequest {
     /// Preserve the initial execution's total policy; never multiply it by the
-    /// number of rounds. A missing per-step call ceiling is not made unbounded.
+    /// number of rounds. A missing per-step call ceiling means unlimited.
     pub fn attach(self, request: &mut RunRequest) -> Result<(), AgentError> {
-        if self.max_rounds == 0 {
-            return Err(AgentError::InvalidConfiguration(
-                "continuation rounds must be positive".into(),
-            ));
-        }
         if self.initial_execution.incomplete
             && self.initial_execution.historical_calls_bound.is_none()
             && self.initial_execution.limits.max_steps != RunLimits::UNLIMITED_COUNT
-            && self.initial_execution.limits.max_model_calls_per_step
-                != Some(RunLimits::UNLIMITED_COUNT)
+            && self
+                .initial_execution
+                .limits
+                .max_model_calls_per_step
+                .is_some_and(|limit| limit != RunLimits::UNLIMITED_COUNT)
         {
             return Err(AgentError::InvalidConfiguration("historical execution admission cannot be proven; explicit reconciliation is required".into()));
         }
@@ -90,11 +88,10 @@ impl ContinuationRequest {
             .limits
             .run_timeout
             .min(Duration::from_millis(remaining));
-        let per_step = request.limits.max_model_calls_per_step.ok_or_else(|| {
-            AgentError::InvalidConfiguration(
-                "continuation requires an explicit model call ceiling".into(),
-            )
-        })?;
+        let per_step = request
+            .limits
+            .max_model_calls_per_step
+            .unwrap_or(RunLimits::UNLIMITED_COUNT);
         let max_calls = if request.limits.max_steps == RunLimits::UNLIMITED_COUNT
             || per_step == RunLimits::UNLIMITED_COUNT
         {
@@ -303,7 +300,11 @@ async fn drive(
 ) -> Result<RunResult, AgentError> {
     let mut state = input.initial_state.clone();
     let mut content = Content::default();
-    for round in 0..input.max_rounds {
+    let mut round: usize = 0;
+    loop {
+        if input.max_rounds != 0 && round >= input.max_rounds {
+            break;
+        }
         context.check_cancelled()?;
         if exhausted(context, budget) {
             input.policy.budget_exhausted(&state, context).await?;
@@ -424,7 +425,7 @@ async fn drive(
                 |journal| {
                     journal.state = state.clone();
                     journal.pending = None;
-                    journal.rounds = round + 1;
+                    journal.rounds = round.saturating_add(1);
                     journal.phase = if step.status == RunStatus::AwaitingInput {
                         ContinuationPhase::AwaitingInput
                     } else if stopped {
@@ -452,6 +453,7 @@ async fn drive(
                 step.status,
             ));
         }
+        round = round.saturating_add(1);
     }
     input.policy.budget_exhausted(&state, context).await?;
     journal
