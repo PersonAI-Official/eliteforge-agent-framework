@@ -253,6 +253,28 @@ impl Agent {
         child.handle.as_mut().expect("child handle").occupancy = Some(lease);
         Ok(child)
     }
+    pub async fn start_continuation_owned(
+        &self,
+        request: RunRequest,
+        parent: &RunContext,
+    ) -> Result<ChildRunHandle, AgentError> {
+        let (generation, lease) = self.admit("task", &request.session_id)?;
+        let mut child = generation.start_continuation_owned(request, parent).await?;
+        child.handle.as_mut().expect("child handle").occupancy = Some(lease);
+        Ok(child)
+    }
+    pub async fn start_continuation_with_output_owned<T: Send + 'static>(
+        &self,
+        request: RunRequest,
+        parent: &RunContext,
+    ) -> Result<(ChildRunHandle, T), AgentError> {
+        let (generation, lease) = self.admit("task", &request.session_id)?;
+        let (mut child, output) = generation
+            .start_continuation_with_output_owned(request, parent)
+            .await?;
+        child.handle.as_mut().expect("child handle").occupancy = Some(lease);
+        Ok((child, output))
+    }
     pub async fn start_child_with_output_owned<T: Send + 'static>(
         &self,
         request: RunRequest,

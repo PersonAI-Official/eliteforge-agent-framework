@@ -1845,7 +1845,26 @@ impl AgentGeneration {
         request: RunRequest,
         parent: &RunContext,
     ) -> Result<ChildRunHandle, AgentError> {
-        self.start_child_mode(request, parent, false).await
+        self.start_child_mode(request, parent, false, false).await
+    }
+    /// Continue the same goal without consuming a delegated-agent slot.
+    /// The continuation still inherits the parent's budget, deadline,
+    /// cancellation, lineage and resource ownership.
+    pub async fn start_continuation_owned(
+        &self,
+        request: RunRequest,
+        parent: &RunContext,
+    ) -> Result<ChildRunHandle, AgentError> {
+        if !parent
+            .extensions
+            .get::<crate::continuation::GoalContinuationAdmission>()
+            .is_some_and(|admission| admission.0 == parent.run_id)
+        {
+            return Err(AgentError::InvalidConfiguration(
+                "goal continuation parent required".into(),
+            ));
+        }
+        self.start_child_mode(request, parent, false, true).await
     }
     /// Native owned detached child admission. Obtain outputs/events/control
     /// before wait. The child inherits lineage, delegation depth and budget
@@ -1860,13 +1879,14 @@ impl AgentGeneration {
         request: RunRequest,
         parent: &RunContext,
     ) -> Result<ChildRunHandle, AgentError> {
-        self.start_child_mode(request, parent, true).await
+        self.start_child_mode(request, parent, true, false).await
     }
     async fn start_child_mode(
         &self,
         mut request: RunRequest,
         parent: &RunContext,
         detached: bool,
+        continuation: bool,
     ) -> Result<ChildRunHandle, AgentError> {
         parent.check_cancelled()?;
         if request.resume.is_some() {
@@ -1901,7 +1921,7 @@ impl AgentGeneration {
             ChildAdmission::detached(parent)?
         } else {
             let (admission, allowance) =
-                ChildAdmission::reserve(parent, request.limits.max_total_tokens)?;
+                ChildAdmission::reserve(parent, request.limits.max_total_tokens, !continuation)?;
             request.limits.max_total_tokens = allowance;
             parent.persist_budget().await?;
             admission
@@ -2008,6 +2028,25 @@ impl AgentGeneration {
         Ok((child, output))
     }
 
+    /// Start a goal continuation and attach the requested output stream.
+    pub async fn start_continuation_with_output_owned<T: Send + 'static>(
+        &self,
+        request: RunRequest,
+        parent: &RunContext,
+    ) -> Result<(ChildRunHandle, T), AgentError> {
+        if !self
+            .inner
+            .outputs
+            .iter()
+            .any(|output| output.output_type() == std::any::TypeId::of::<T>())
+        {
+            return Err(AgentError::MissingService(std::any::type_name::<T>()));
+        }
+        let mut child = self.start_continuation_owned(request, parent).await?;
+        let output = self.output(child.handle.as_mut().expect("child handle"))?;
+        Ok((child, output))
+    }
+
     /// Reject new runs, cancel existing runs, await their RAII cleanup, and close
     /// plugins. This is shared across every clone of the AgentGeneration handle.
     pub async fn close(&self) -> eliteforge_agent_plugin_core::ShutdownReport {
@@ -2097,6 +2136,7 @@ impl AgentGeneration {
 /// the normal usage permit conservatively charges unknown provider outcomes.
 struct ChildAdmission {
     child_runs: Arc<std::sync::atomic::AtomicUsize>,
+    counted: bool,
     permit: Option<crate::budget::UsagePermit>,
     dispatched: bool,
 }
@@ -2137,17 +2177,24 @@ impl Drop for ChildEventGuard {
     }
 }
 impl ChildAdmission {
-    fn reserve(parent: &RunContext, requested: u64) -> Result<(Self, u64), AgentError> {
-        parent
-            .child_runs
-            .fetch_update(
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Acquire,
-                |count| (count < parent.max_child_runs).then(|| count + 1),
-            )
-            .map_err(|_| AgentError::Run("child run count limit reached".into()))?;
+    fn reserve(
+        parent: &RunContext,
+        requested: u64,
+        counted: bool,
+    ) -> Result<(Self, u64), AgentError> {
+        if counted {
+            parent
+                .child_runs
+                .fetch_update(
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                    |count| (count < parent.max_child_runs).then(|| count + 1),
+                )
+                .map_err(|_| AgentError::Run("child run count limit reached".into()))?;
+        }
         let mut admission = Self {
             child_runs: parent.child_runs.clone(),
+            counted,
             permit: None,
             dispatched: false,
         };
@@ -2174,6 +2221,7 @@ impl ChildAdmission {
             .map_err(|_| AgentError::Run("child run count limit reached".into()))?;
         Ok(Self {
             child_runs: parent.child_runs.clone(),
+            counted: true,
             permit: None,
             dispatched: false,
         })
@@ -2189,8 +2237,10 @@ impl Drop for ChildAdmission {
             if let Some(permit) = &mut self.permit {
                 permit.release_unspent();
             }
-            self.child_runs
-                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            if self.counted {
+                self.child_runs
+                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
         }
     }
 }
@@ -2767,7 +2817,10 @@ impl CollaborationRuntime {
             request.model = parent.model.clone();
         }
         request.limits.max_steps = request.limits.max_steps.min(parent.limits.max_steps);
-        request.limits.max_phase_continuations = request.limits.max_phase_continuations.min(parent.limits.max_phase_continuations);
+        request.limits.max_phase_continuations = request
+            .limits
+            .max_phase_continuations
+            .min(parent.limits.max_phase_continuations);
         request.limits.max_total_tokens = request.limits.max_total_tokens.min(parent.token_ceiling);
         request
     }

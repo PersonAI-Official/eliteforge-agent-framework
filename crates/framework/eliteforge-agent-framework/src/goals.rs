@@ -131,6 +131,9 @@ struct ManagedGoalPolicy {
 }
 #[async_trait]
 impl ContinuationPolicy for ManagedGoalPolicy {
+    fn is_goal_continuation(&self) -> bool {
+        true
+    }
     async fn evaluate(
         &self,
         _: &Value,
@@ -217,7 +220,10 @@ impl ContinuationPolicy for ManagedGoalPolicy {
         if let Some(session) = self.last.lock().await.result.external_session.clone() {
             request.extensions.insert(session);
         }
-        let handle = self.worker.start_child_owned(request, parent).await?;
+        let handle = self
+            .worker
+            .start_continuation_owned(request, parent)
+            .await?;
         let id = handle.run_id();
         let result = handle.wait().await?;
         let step = ContinuationStep {

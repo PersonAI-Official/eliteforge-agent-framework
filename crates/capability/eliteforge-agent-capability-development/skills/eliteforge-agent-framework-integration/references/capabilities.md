@@ -31,7 +31,7 @@ let goal = framework.goals()?.get(&goal.id).await?;
 println!("goal={:?}, last_run={:?}", goal.status, last_run.status);
 ```
 
-目标默认不限制轮次（`max_runs = 0`）；正数设置显式上限。`max_model_calls_per_step = None` 表示模型调用次数不设上限。目标是否完成看持久化 Goal 状态，不只看最后一轮输出。多轮共享原始预算和截止时间；等待用户、失败或预算耗尽会暂停。宿主如需自定义完成条件，实现 `GoalPolicy`，不要用看到某个关键词就无限重跑的外层循环。
+目标续跑不占用子代理运行次数；自定义 Goal `ContinuationPolicy` 须返回 `is_goal_continuation() = true`，并通过 `start_continuation_owned` 或带输出版本启动续跑。目标默认不限制轮次（`max_runs = 0`）；正数设置显式上限。`max_model_calls_per_step = None` 表示模型调用次数不设上限。目标是否完成看持久化 Goal 状态，不只看最后一轮输出。多轮共享原始预算和截止时间；等待用户、失败或预算耗尽会暂停。宿主如需自定义完成条件，实现 `GoalPolicy`，不要用看到某个关键词就无限重跑的外层循环。
 
 ## 2. 固定流程与自定义 Loop
 

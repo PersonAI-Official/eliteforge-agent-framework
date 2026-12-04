@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::{future::Future, sync::Arc, time::Duration};
 
 tokio::task_local! { static CONTINUATION_PARENT: RunContext; }
+pub(crate) struct GoalContinuationAdmission(pub RunId);
 
 /// Explicit native-parent propagation across an adapter future. Spawned tasks do
 /// not inherit this scope: capture the parent before spawning, then pass it to
@@ -25,6 +26,11 @@ pub fn current_continuation_parent() -> Option<RunContext> {
 /// bounded iteration, deadlines, cancellation and durable intent boundaries.
 #[async_trait]
 pub trait ContinuationPolicy: Send + Sync {
+    /// A goal continuation can still evaluate and run when its separate
+    /// subagent allowance is exhausted. Delegated children remain bounded.
+    fn is_goal_continuation(&self) -> bool {
+        false
+    }
     async fn evaluate(
         &self,
         state: &Value,
@@ -204,6 +210,11 @@ impl AgentLoop for ContinuationLoop {
             return Err(AgentError::Run("this continuation identity was already admitted; inspect its journal rather than replay callbacks".into()));
         }
         let mut context = original.clone();
+        if input.policy.is_goal_continuation() {
+            context
+                .extensions
+                .insert(GoalContinuationAdmission(context.run_id));
+        }
         context.execution_counters = Some(budget.execution_counters());
         context.child_runs.fetch_max(
             input.initial_execution.child_runs,
@@ -306,7 +317,7 @@ async fn drive(
             break;
         }
         context.check_cancelled()?;
-        if exhausted(context, budget) {
+        if exhausted(context, budget, input.policy.is_goal_continuation()) {
             input.policy.budget_exhausted(&state, context).await?;
             journal
                 .change(
@@ -335,7 +346,10 @@ async fn drive(
             )
             .await?;
         let decision = input.policy.evaluate(&state, context).await;
-        if decision.is_err() && exhausted(context, budget) && !context.cancellation.is_cancelled() {
+        if decision.is_err()
+            && exhausted(context, budget, input.policy.is_goal_continuation())
+            && !context.cancellation.is_cancelled()
+        {
             input.policy.budget_exhausted(&state, context).await?;
             journal
                 .change(
@@ -370,7 +384,7 @@ async fn drive(
             ));
         };
         context.check_cancelled()?;
-        if exhausted(context, budget) {
+        if exhausted(context, budget, input.policy.is_goal_continuation()) {
             input.policy.budget_exhausted(&state, context).await?;
             journal
                 .change(
@@ -398,7 +412,10 @@ async fn drive(
             )
             .await?;
         let outcome = input.policy.execute(next, context).await;
-        if outcome.is_err() && exhausted(context, budget) && !context.cancellation.is_cancelled() {
+        if outcome.is_err()
+            && exhausted(context, budget, input.policy.is_goal_continuation())
+            && !context.cancellation.is_cancelled()
+        {
             input.policy.budget_exhausted(&state, context).await?;
             journal
                 .change(
@@ -471,14 +488,15 @@ async fn drive(
         RunStatus::StepLimit,
     ))
 }
-fn exhausted(context: &RunContext, budget: &ContinuationBudget) -> bool {
+fn exhausted(context: &RunContext, budget: &ContinuationBudget, is_goal: bool) -> bool {
     let usage = charged(context);
     budget.exhausted()
         || usage.input_tokens.saturating_add(usage.output_tokens) >= context.token_ceiling
-        || context
-            .child_runs
-            .load(std::sync::atomic::Ordering::Acquire)
-            >= context.max_child_runs
+        || (!is_goal
+            && context
+                .child_runs
+                .load(std::sync::atomic::Ordering::Acquire)
+                >= context.max_child_runs)
 }
 fn charged(context: &RunContext) -> Usage {
     context
