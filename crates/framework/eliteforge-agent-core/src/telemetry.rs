@@ -192,6 +192,15 @@ pub trait TelemetryStore: Send + Sync {
         resource: BTreeMap<String, String>,
     ) -> Result<Option<TelemetryMetricPoint>, TelemetryError>;
     async fn cleanup(&self) -> Result<(), TelemetryError>;
+    /// Run a bounded cleanup slice. Returns `true` if more cleanup work remains immediately.
+    async fn cleanup_step(&self) -> Result<bool, TelemetryError> {
+        self.cleanup().await?;
+        Ok(false)
+    }
+    /// Optional notifier triggered when telemetry disk usage exceeds limits or retention changes.
+    fn cleanup_notifier(&self) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
     async fn set_retention(&self, _retention: TelemetryRetention) -> Result<(), TelemetryError> {
         Ok(())
     }

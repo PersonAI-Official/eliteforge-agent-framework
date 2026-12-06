@@ -191,3 +191,10 @@ React `ChatRuntimeWindow` / `ChatPanel` / `ChatWindow` 与 Vue `ChatRuntimeWindo
 ## 工具分组总数
 
 当前源码中，React/Vue 工具分组标题只显示已开始的工具调用总数，使用 `workRailLabels.tool.group(count)`，例如“13 个工具调用”；失败的调用也计入总数，一次批量调用计为一次。分组不再按命令、搜索、读写或其他操作分类统计，旧 `groupSummary` 回调保留类型兼容但不再调用。展开后的工具明细保持原有展示。消费方需安装包含此变更的 npm 版本后生效。
+
+## 工作轨待办步骤（Todo List）
+
+当前源码中，`@personai/agent-ui-chat-core` 新增 `workTodos` 导出（`extractWorkTodosFromTimelineItems` / `extractWorkTodosFromAguiCards` / `extractWorkTodosFromHistoryMessages` / `WorkTodoSummary`），从当前轮次的待办更新工具调用（如 `todo_update`、`assistant_todo_update`、`todo_write`、`update_plan`、`update_steps` 及经 `tool_execute` 包装的调用，忽略失败调用）中提取最新待办快照：
+- 运行执行中：其他 AG-UI 卡片保持原有展示逻辑不变，工作轨最下方始终稳定展示待办列表卡片，对 `in_progress` 步骤展示旋转图标与脉冲动效。
+- 运行结束后：在每轮折叠摘要行中紧邻耗时摘要展示待办进度摘要按钮（圆环进度 + `completed/total`），点击可展开或收起步骤详情卡片。
+- 可选文案字段：`workRailLabels.todoTitle`（无障碍标题）与 `workRailLabels.todoSteps(completed, total)`（进度文案，默认按语言回退为 `X/Y 步` 或 `X/Y steps`）。消费方需安装包含此变更的 npm 版本或本地联调源码后生效。

@@ -224,10 +224,44 @@ impl eliteforge_agent_core::Plugin for CollectorPlugin {
         let clean_stop = stop.clone();
         let period = self.config.cleanup_interval;
         let cleaner = tokio::spawn(async move {
-            let mut timer = tokio::time::interval(period);
+            let initial_delay = period.min(std::time::Duration::from_secs(30));
+            let mut timer = tokio::time::interval_at(
+                tokio::time::Instant::now() + initial_delay,
+                period,
+            );
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let notifier = store.cleanup_notifier();
             loop {
-                tokio::select! {_=clean_stop.cancelled()=>break,_=timer.tick()=>{if let Err(e)=store.cleanup().await {eprintln!("telemetry cleanup failed: {e}");}}}
+                tokio::select! {
+                    _ = clean_stop.cancelled() => break,
+                    _ = timer.tick() => {}
+                    _ = async {
+                        match &notifier {
+                            Some(notify) => notify.notified().await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => {}
+                }
+                let mut burst_slices = 0u32;
+                loop {
+                    if clean_stop.is_cancelled() {
+                        break;
+                    }
+                    match store.cleanup_step().await {
+                        Ok(true) if burst_slices < 8 => {
+                            burst_slices += 1;
+                            tokio::select! {
+                                _ = clean_stop.cancelled() => break,
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+                            }
+                        }
+                        Ok(_) => break,
+                        Err(e) => {
+                            eprintln!("telemetry cleanup failed: {e}");
+                            break;
+                        }
+                    }
+                }
             }
         });
         context.on_shutdown(move || async move {

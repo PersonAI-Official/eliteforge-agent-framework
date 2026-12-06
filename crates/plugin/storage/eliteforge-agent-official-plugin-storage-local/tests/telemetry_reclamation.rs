@@ -171,10 +171,83 @@ async fn set_retention_enforces_max_bytes_and_reclaims_oldest_records() {
         })
         .await
         .unwrap();
+    // set_retention is non-blocking and notifies the background cleaner; drive bounded slices here.
+    while store.cleanup_step().await.unwrap() {}
 
     let after = std::fs::metadata(&path).unwrap().len();
     assert!(after <= 1024 * 1024, "before={before}, after={after}");
     assert_eq!(pages(&database).await.1, 0);
     assert_host_row(&database).await;
     database.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn writes_shed_above_max_bytes_and_resume_after_cleanup() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("shed.sqlite3");
+    let cap = 1024 * 1024;
+    let store = SqliteTelemetryStore::open(
+        &path,
+        TelemetryRetention {
+            max_bytes: Some(cap),
+            ..retention()
+        },
+    )
+    .await
+    .unwrap();
+    seed(store.database(), i64::MAX / 2).await;
+    assert!(std::fs::metadata(&path).unwrap().len() > cap);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    // Next write observes disk >= max_bytes and sheds load immediately.
+    store
+        .write_metrics(vec![eliteforge_agent_core::TelemetryMetricPoint {
+            point_id: "shed-point".into(),
+            name: "shed.metric".into(),
+            timestamp: i64::MAX / 2,
+            ..Default::default()
+        }])
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .metric_points(Some("shed.metric".into()).into(), 0, 10)
+            .await
+            .unwrap()
+            .total,
+        0
+    );
+
+    // Cleanup shrinks disk back under max_bytes, allowing new writes to resume.
+    while store.cleanup_step().await.unwrap() {}
+    let total_disk: u64 = ["", "-wal", "-shm"]
+        .into_iter()
+        .map(|s| {
+            let mut os = path.as_os_str().to_os_string();
+            os.push(s);
+            std::fs::metadata(std::path::PathBuf::from(os))
+                .map(|m| m.len())
+                .unwrap_or(0)
+        })
+        .sum();
+    assert!(total_disk <= cap, "total_disk={total_disk}, cap={cap}");
+
+    store
+        .write_metrics(vec![eliteforge_agent_core::TelemetryMetricPoint {
+            point_id: "resumed-point".into(),
+            name: "resumed.metric".into(),
+            timestamp: i64::MAX / 2,
+            ..Default::default()
+        }])
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .metric_points(Some("resumed.metric".into()).into(), 0, 10)
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+    store.database().clone().close().await.unwrap();
 }

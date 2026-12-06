@@ -4,7 +4,7 @@ use eliteforge_agent_core::{StateError, TransactionManager};
 use std::{
     future::Future,
     ops::Deref,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -18,6 +18,7 @@ const READER_POOL_SIZE: usize = 4;
 #[derive(Clone)]
 pub struct SqliteDatabase(Arc<DatabaseInner>);
 struct DatabaseInner {
+    path: PathBuf,
     connection: Connection,
     gate: Arc<Mutex<()>>,
     readers: std::sync::RwLock<Vec<Connection>>,
@@ -56,11 +57,16 @@ impl SqliteDatabase {
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         let readers = open_readers(path).await;
         Ok(Self(Arc::new(DatabaseInner {
+            path: path.to_path_buf(),
             connection,
             gate: Arc::new(Mutex::new(())),
             readers: std::sync::RwLock::new(readers),
             reader_next: AtomicUsize::new(0),
         })))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0.path
     }
 
     /// WAL allows one writer plus any number of readers. Read-only pool
