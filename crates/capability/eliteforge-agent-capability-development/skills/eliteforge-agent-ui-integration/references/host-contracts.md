@@ -180,7 +180,7 @@ stateDiagram-v2
 
 ## 对话历史定位栏（`1.0.0-preview.12`）
 
-React `ChatRuntimeWindow` / `ChatPanel` / `ChatWindow` 与 Vue `ChatRuntimeWindow` / `ChatPanel` 默认显示左侧历史定位栏；宿主可用 React `showHistoryRail={false}`、Vue `:show-history-rail="false"` 关闭。Vue `ChatWindow` 的类型虽包含 `showHistoryRail`，当前源码未把它传给内部 `ChatPanel`，需要关闭时先核对目标版本或改用 `ChatPanel`。它只影响展示，不改变后端历史读取或 `loadHistory` 契约。
+React `ChatRuntimeWindow` / `ChatPanel` / `ChatWindow` 与 Vue `ChatRuntimeWindow` / `ChatPanel` / `ChatWindow` 默认显示左侧历史定位栏；宿主可用 React `showHistoryRail={false}`、Vue `:show-history-rail="false"` 关闭（Vue `ChatWindow` 自 `1.0.0-preview.38` 起向内部 `ChatPanel` 透传 `showHistoryRail` 与工作轨/历史加载属性）。它只影响展示，不改变后端历史读取或 `loadHistory` 契约。
 
 索引绝对定位在聊天左侧既有留白内，不占用正文和输入框宽度；普通轮次为微点，当前轮次为短竖线。悬停或键盘聚焦显示问题与最多两行纯文本回复摘要；点击、Enter 或空格只滚动正文，方向键、Home/End 选择轮次，Escape 关闭预览。长历史索引在自身范围内滚动，跳转遵循 MotionProvider 与系统减少动效设置。
 
@@ -194,7 +194,14 @@ React `ChatRuntimeWindow` / `ChatPanel` / `ChatWindow` 与 Vue `ChatRuntimeWindo
 
 ## 工作轨待办步骤（Todo List）
 
-当前源码中，`@personai/agent-ui-chat-core` 新增 `workTodos` 导出（`extractWorkTodosFromTimelineItems` / `extractWorkTodosFromAguiCards` / `extractWorkTodosFromHistoryMessages` / `WorkTodoSummary`），从当前轮次的待办更新工具调用（如 `todo_update`、`assistant_todo_update`、`todo_write`、`update_plan`、`update_steps` 及经 `tool_execute` 包装的调用，忽略失败调用）中提取最新待办快照：
+当前源码中，`@personai/agent-ui-chat-core`（含 `@personai/agent-ui-chat-core/headless`）提供 `workTodos` 导出（`extractWorkTodosFromTimelineItems` / `extractWorkTodosFromAguiCards` / `extractWorkTodosFromHistoryMessages` / `WorkTodoSummary`），从当前轮次的待办更新工具调用（如 `todo_update`、`assistant_todo_update`、`todo_write`、`update_plan`、`update_steps` 及经 `tool_execute` 包装的调用，忽略失败调用）中提取最新待办快照：
 - 运行执行中：其他 AG-UI 卡片保持原有展示逻辑不变，工作轨最下方始终稳定展示待办列表卡片，对 `in_progress` 步骤展示旋转图标与脉冲动效。
 - 运行结束后：在每轮折叠摘要行中紧邻耗时摘要展示待办进度摘要按钮（圆环进度 + `completed/total`），点击可展开或收起步骤详情卡片。
-- 可选文案字段：`workRailLabels.todoTitle`（无障碍标题）与 `workRailLabels.todoSteps(completed, total)`（进度文案，默认按语言回退为 `X/Y 步` 或 `X/Y steps`）。消费方需安装包含此变更的 npm 版本或本地联调源码后生效。
+- 可选文案字段：`workRailLabels.todoTitle`（无障碍标题）与 `workRailLabels.todoSteps(completed, total)`（进度文案，默认按语言回退为 `X/Y 步` 或 `X/Y steps`）。React、Vue（`1.0.0-preview.36` 起）与 React Native（`1.0.0-preview.38` 起）均已支持。
+
+## 异步任务通知与三端逻辑对齐（React / Vue / React Native）
+
+- **异步任务通知折叠（`1.0.0-preview.37` 起提供）**：`@personai/agent-ui-chat-core`（含 `chat-core/headless`）统一解析 `command_completion`（含字节数、截断与捕获文件引用）、`ChildRunCompletion`（含 `AwaitingInput` 交互等待）和 `ThreadAwaitingAnswer`（`parseAsyncTaskNotice`）。宿主发送相关 steered 消息或历史 `SYSTEM` 通知时应保留 `provenance.source`（如 `"command_completion"` / `"ChildRunCompletion"` / `"ThreadAwaitingAnswer"`），前端通过 `projectSteeredAsyncNoticeMessage` / `mergeSteeredAsyncNoticeMessage` 在实时 `CUSTOM framework.steered` 事件到达时投影为系统通知并折叠到工作轨卡片（`AsyncTaskNoticeCard` / `AsyncTaskNoticeNativeCard`），与独立消息中的 `historyWorkNoticeIds` 去重。
+- **Vue / React Native 与 React 行为一致性（`1.0.0-preview.38` 起提供）**：
+  - React 为三端公共行为基准。Vue 补齐了 `ChatBubble` `processMessage`（隐藏工作轨内过程消息身份头）、`ToolCard` `labels.tool.completed/running` 与 `.ef-chat__tool-status` 移除、`ReasoningCard` / `StructuredMessageDetails` 的 `workRailLabels` 透传与空节点跳过、`AguiRunWorkRail` `presentationClosedWithoutOutcome` 停用活动状态、`AguiRunNotices` 状态图标与预算提示、`ChatRuntimeWindow` 按当前会话过滤并透传 `locale` 投影 steered 通知，以及 `ChatWindow` 完整透传 `ChatPanel` 属性。
+  - React Native 的 `chat-core/headless` 与 `chat-react-native` 补齐了 `SYSTEM` 通知角色区分、`AsyncTaskNoticeNativeCard`、以及与 React 一致的 `HistoryWorkRail` / `AguiRunWorkRail` / `ToolGroupCard` / `ReasoningCard` / `WorkTodoCard` / `StructuredMessageDetails` / `WaitingRail` / `MessageList` 转录管线与 `ChatPanel` Composer 透传。
