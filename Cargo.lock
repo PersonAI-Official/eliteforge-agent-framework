@@ -1015,15 +1015,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eliteforge-agent-capability-chunking"
-version = "1.0.8"
-dependencies = [
- "eliteforge-agent-core",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "eliteforge-agent-capability-dev-host"
 version = "1.0.8"
 dependencies = [
@@ -1295,7 +1286,6 @@ version = "1.0.8"
 dependencies = [
  "async-trait",
  "eliteforge-agent-capability-auto-routing",
- "eliteforge-agent-capability-chunking",
  "eliteforge-agent-capability-tools",
  "eliteforge-agent-core",
  "eliteforge-agent-framework",

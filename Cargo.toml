@@ -1,7 +1,6 @@
 [workspace]
 members = [
     "crates/capability/eliteforge-agent-capability-development",
-    "crates/capability/eliteforge-agent-capability-chunking",
     "crates/capability/eliteforge-agent-capability-auto-routing",
     "crates/capability/eliteforge-agent-capability-external",
     "crates/capability/eliteforge-agent-capability-personai",
@@ -49,7 +48,7 @@ resolver = "2"
 [workspace.package]
 license = "AGPL-3.0-only"
 repository = "https://gitee.com/person-ai/eliteforge-agent-framework"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2024"
 
 [workspace.dependencies]

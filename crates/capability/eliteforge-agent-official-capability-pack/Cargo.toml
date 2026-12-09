@@ -13,7 +13,6 @@ media = ["dep:eliteforge-agent-official-plugin-tools-media", "eliteforge-agent-c
 discovery = ["dep:eliteforge-agent-official-plugin-tools-discovery", "eliteforge-agent-capability-tools/discovery"]
 
 [dependencies]
-eliteforge-agent-capability-chunking = { path = "../eliteforge-agent-capability-chunking" }
 eliteforge-agent-capability-auto-routing = { path = "../eliteforge-agent-capability-auto-routing" }
 eliteforge-agent-core = { path = "../../framework/eliteforge-agent-core" }
 eliteforge-agent-capability-tools = { path = "../eliteforge-agent-capability-tools" }
