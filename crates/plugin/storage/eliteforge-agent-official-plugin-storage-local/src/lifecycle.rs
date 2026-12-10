@@ -5,6 +5,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+mod goal_recovery;
+
 #[derive(Clone)]
 pub struct SqliteLifecycleStore {
     database: SqliteDatabase,
@@ -337,7 +339,13 @@ fn recover_expired(
 
 impl SqliteLifecycleStore {
     pub async fn with_database(database: SqliteDatabase) -> Result<Self, StateError> {
-        database.call(|c| initialize(c)).await.map_err(worker)?;
+        database
+            .call(|c| {
+                initialize(c)?;
+                goal_recovery::repair_waiting_goals(c)
+            })
+            .await
+            .map_err(worker)?;
         Ok(Self {
             database,
             closed: std::sync::Arc::default(),
@@ -604,12 +612,19 @@ impl SessionLifecycleStore for SqliteLifecycleStore {
         self.execute(move |c| { let tx=begin(c).map_err(sql)?;
             let changed=tx.execute("UPDATE ef_runs SET status=?2,lease_until=0,record=?3 WHERE id=?1 AND status='RUNNING'",params![run.id.to_string(),status(&run.status)?,encode(&run)?]).map_err(sql)?;
             if changed!=1 { return Err(StateError::Conflict); }
-            if !matches!(run.status,ManagedRunStatus::Completed) && let Some(id)=&run.goal_id {
+            // Waiting for input/approval is a resumable execution attempt, not
+            // a failure or a request to pause the owning goal.
+            if !matches!(run.status,ManagedRunStatus::Completed | ManagedRunStatus::AwaitingInput) && let Some(id)=&run.goal_id {
                     let mut g=goal(&tx,id)?;
                     if g.status==GoalStatus::Active {
-                        g.status=GoalStatus::Paused; g.reason=Some("execution_requires_attention".into()); g.revision+=1; g.updated_at_ms=lifecycle_time_ms();
+                        g.status=GoalStatus::Paused; g.reason=Some(match run.status {
+                            ManagedRunStatus::Exhausted => "execution_exhausted",
+                            ManagedRunStatus::Cancelled => "execution_cancelled",
+                            ManagedRunStatus::RecoveryRequired => "recovery_required",
+                            _ => "execution_failed",
+                        }.into()); g.revision+=1; g.updated_at_ms=lifecycle_time_ms();
                         tx.execute("UPDATE ef_goals SET status='PAUSED',revision=?2,record=?3 WHERE id=?1",params![g.id,g.revision,encode(&g)?]).map_err(sql)?;
-                        let mut e=SessionEvent::new(&g.session_id,"GOAL_STATE_CHANGED",json!({"status":"PAUSED","reason":g.reason})); e.goal_id=Some(g.id); append(&tx,e)?;
+                        let mut e=SessionEvent::new(&g.session_id,"GOAL_STATE_CHANGED",json!({"status":"PAUSED","reason":g.reason})); e.run_id=Some(run.id); e.goal_id=Some(g.id); append(&tx,e)?;
                     }
             }
             let mut event=SessionEvent::new(&run.session_id,"RUN_FINISHED",json!({"status":run.status,"error":run.error})); event.run_id=Some(run.id); event.goal_id=run.goal_id.clone(); append(&tx,event)?;

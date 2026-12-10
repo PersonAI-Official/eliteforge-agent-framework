@@ -2,7 +2,7 @@
 name: eliteforge-agent-framework-integration
 description: 使用 EliteForge Agent Framework 构建 Rust Agent 应用、插件、工具与能力包。新建 Tron 能力包时先调用随技能提供的生成器创建完整骨架，再填写业务内容；提供模型、上下文、Skills、MCP、审批、持久化、流式输出教程，以及 Tron 菜单编码与导航校验。
 metadata:
-  version: 1.5.3
+  version: 1.5.4
 ---
 
 # EliteForge Agent Framework 使用手册
@@ -166,7 +166,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 替换官方包中的模型或存储用 `.model(...)` / `.storage(...)`；重复安装同 ID 插件或第二套唯一存储会失败。
 - `tool_providers` 填插件 ID，`tools` 填工具内部 ID，`skills` 填技能名，`context_sources` 填来源插件 ID。`call_name` 是模型调用名，不能替代内部 ID。
 - 宿主从已认证身份绑定会话、工作目录、数据范围和凭据。模型参数不能授予新权限；文件目录限制和工具审批不是 OS 沙箱。
-- `AwaitingInput` 表示等待交互。恢复沿用保存的 run/interaction，不重新执行原始请求；结果不明的写操作先核对外部状态。
+- `AwaitingInput` 表示正常等待问答或审批，不暂停所属目标。恢复沿用保存的 run/interaction，不重新执行原始请求；用户主动暂停的目标不因提交答案而重新激活。结果不明的写操作先核对外部状态。
 - 完成后运行目标项目已有编译检查。真实模型、外部服务调用遵循任务授权；编译通过不能证明供应商运行兼容。是否写测试遵循用户要求。
 
 ## Environment Variables

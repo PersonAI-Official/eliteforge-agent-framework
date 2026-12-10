@@ -91,6 +91,10 @@ let result = agent.wait(handle).await?;
 
 官方包已安装 Human 工具，Agent 在 `tool_providers` 中加入 `tools.human`。模型调用 `ask_user` 后，结果进入 `AwaitingInput`，交互已落库，本次 SSE 结束；等待期间无需保留模型请求。
 
+`AwaitingInput` 也用于写操作审批，是正常的可恢复执行状态。持久化层保留目标原有状态；宿主根据待处理交互显示“等待回答”或“等待审批”，不能将其展示为用户暂停。提交答案只恢复原运行，不覆盖等待期间用户主动暂停或取消目标的决定。异常停止分别记录 `execution_failed`、`execution_cancelled`、`execution_exhausted` 或 `recovery_required`。
+
+本地存储打开时会根据历史事件修正旧版将正常等待写成暂停的记录：必须匹配同一事务中相邻的自动暂停和 `AWAITING_INPUT` 结束事件，且没有后续目标修改或异常运行。修正只恢复目标状态并追加审计事件，不重放工具或自动启动运行。
+
 宿主通过以下流程渲染和回答：
 
 ```rust
