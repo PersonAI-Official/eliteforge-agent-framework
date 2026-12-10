@@ -1,2 +1,8 @@
+# Normalize line endings to LF across platforms (including Windows).
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
 # Keep upstream resource bytes intact for SHA256SUMS verification.
 crates/plugin/storage/eliteforge-agent-sqlite-extensions/resources/** -text

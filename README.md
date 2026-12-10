@@ -4,8 +4,6 @@ EliteForge Agent Framework 是一个可扩展的 Rust Agent 框架。Framework �
 
 自动路由提供对话自动路由、向量自动路由、多模态向量自动路由、重排自动路由四类接口。宿主提供候选并安装路由实现；Framework 原样传递候选，不解释供应商标签或执行供应商筛选规则。供应商规则由对应能力包处理，宿主也可以自行实现路由。Framework 校验选中模型属于候选范围，并在调用时校验模型能力。
 
-切片由 `ChunkStrategy` 抽象与 `ChunkStrategies` 注册表装配。宿主提供标准块、表格行和原文位置；`eliteforge-agent-capability-chunking` 提供自动、结构、标题和固定长度策略，也支持宿主注册自己的策略。`RetrievalEvaluationRunner` 使用稳定的原文范围评测召回效果；评测题、授权、优化预算和索引发布由宿主负责。
-
 能力包可携带 Skills、MCP、新插件、已有插件的扩展、工具等：
 
 ```rust
@@ -19,11 +17,9 @@ let framework = Framework::builder()
 let agent = framework.agent(AgentSelection::default()).build().await?;
 ```
 
-插件全部属于 Framework。存储在同一 Framework 内唯一、自动共享；工具和 Skills 默认不授权，由 Agent 显式选择。关闭 Agent 只停止自己的执行，关闭 Framework 才释放插件。完整规则和多 Agent 示例见[Framework 共享装配](docs/Framework共享装配.md)。
+插件全部属于 Framework。存储在同一 Framework 内唯一、自动共享；工具和 Skills 默认不授权，由 Agent 显式选择。关闭 Agent 只停止自己的执行，关闭 Framework 才释放插件。
 
 运行后可以额外安装能力包。安装包声明 `backend` 且包含扩展实现、插件或页面时，会启动独立进程，通过 RPC 与 Framework 交互。
-
-运行时安装、签名、版本和加载机制见[动态能力包](docs/动态能力包运行时设计.md)；能力声明、配置工厂、共享实例和依赖规则见[能力包与自动装配](docs/能力包与统一装配.md)。
 
 ```mermaid
 flowchart LR
@@ -60,7 +56,7 @@ export OPENAI_API_KEY="your-api-key"
 cargo run -p eliteforge-agent-integration-tests --features live-model --bin default_model
 ```
 
-代理服务可额外设置 `MODEL_ENDPOINT` 和 `MODEL_API_KEY`。完整代码和其他模型协议见[快速上手](docs/快速上手.md)。
+代理服务可额外设置 `MODEL_ENDPOINT` 和 `MODEL_API_KEY`。
 
 ## 支持的特性
 
@@ -101,11 +97,6 @@ cargo run -p eliteforge-agent-integration-tests --features live-model --bin defa
 | 产品接口 | 查看文件改动并撤销 | 🏠 上层应用负责 | 应用可以接入版本管理功能，让用户查看文件变化并恢复到之前的状态。 |
 | 配置 | 管理项目和个人设置 | 🏠 上层应用负责 | 应用负责读取、合并和保护项目设置及个人设置，并将生效配置交给框架。 |
 
-与 Codex CLI、Claude Code、Hermes、Gemini CLI、Qwen Code 的工具清单对照、语义差距和补齐顺序，
-见[主流 Agent 工具对照与补齐清单](docs/主流Agent工具调研.md)和[实现状态与验收证据](docs/实现状态与验收证据.md)。
-命令清单、交互式输入和 PTY 见[本地命令工具](docs/本地命令工具.md)，资源接入见[MCP 资源](docs/MCP资源接入.md)。
-补丁和搜索见[文件工具](docs/本地文件工具.md)，发现、Web 和媒体见[可选工具插件](docs/可选工具插件.md)。
-
 ## Crates 组织
 
 ```text
@@ -115,15 +106,16 @@ crates/
 │   ├── tool/      本地文件与命令、问答、Agent 协作、MCP、工具发现、Web、媒体
 │   ├── model/     模型连接
 │   ├── agent/     外部 Agent 适配
+│   ├── connector/ 第三方平台连接器（GitHub / GitLab / Gitee）
 │   ├── observe/   遥测
-│   ├── protocol/  AG-UI
+│   ├── protocol/  AG-UI / A2UI
 │   ├── skill/     Skills
 │   ├── context/   上下文能力与附件读取
 │   ├── memory/    记忆能力
 │   └── storage/   SQLite 与文件系统组成的本地存储
 ├── capability/    随仓库提供的 Rust 能力包装配入口
-├── testing/       测试支持与跨 crate 样例
-└── tools/         能力包开发宿主
+├── remote/        远程服务协议、RPC 与服务端实现
+└── testing/       测试支持与跨 crate 样例
 ```
 
 完整 Crate 清单、官方能力配置示例和进程边界见 [crates/README.md](crates/README.md)。
@@ -144,7 +136,6 @@ crates/
 | `eliteforge-agent-plugin-core` | 服务注册、依赖排序和资源关闭 |
 | `eliteforge-agent-capability-macros` | 编译时生成能力与扩展点注册代码，嵌入 Skills 资源 |
 | `eliteforge-agent-capability-runtime` | 安装包管理、独立后端进程、RPC、页面会话和后端 SDK |
-| `eliteforge-agent-capability-dev-host` | 开发时主动运行的调试宿主、示例后端和 MCP 服务；应用使用 Framework 无需启动它 |
 | `eliteforge-agent-official-capability-pack` | 官方插件组合，一次配置到 Framework |
 | `eliteforge-agent-official-plugin-*` | Genai、本地存储、MCP、AG-UI、OTel 等官方实现 |
 
@@ -152,49 +143,7 @@ crates/
 
 [Framework 使用手册技能](crates/capability/eliteforge-agent-capability-development/skills/eliteforge-agent-framework-integration/SKILL.md) 提供可运行的入门程序、订单能力包项目模板，以及模型、工具、插件、上下文、Skills、MCP、审批和持久恢复教程。技能已迁入 Framework 的 `eliteforge.agent-development` 能力包统一维护，并随 Tron 默认安装。单独分发时，使用该能力包下完整的 `skills/eliteforge-agent-framework-integration/` 目录，保留其中的 `references/`、`assets/` 和 `agents/`。
 
-技能以 Git tag `1.0.0` 为 API 基线，接入代码和场景说明随技能分发，无需先取得本仓库的 `docs/`。已有项目按需合入代码；新项目可以从 `assets/order-agent/` 开始。
-
-## 文档
-
-**入门与总览**
-
-- [快速上手](docs/快速上手.md)：按场景运行 Agent，并查看 Rust 示例。
-- [框架架构总览](docs/框架架构总览.md)：系统边界、服务装配、执行链和资源生命周期。
-- [插件开发指南](docs/插件开发指南.md)：配置依赖、实现扩展并选择适合的能力包。
-- [插件扩展点参考](docs/插件扩展点参考.md)：按接口查看注册类型、调用时机和多实例规则。
-- [执行契约](docs/执行契约.md)：执行器、插件和应用必须共同遵守的运行约束。
-- [实现状态与验收证据](docs/实现状态与验收证据.md)：当前实现范围、验证依据和适用限制。
-- [主流 Agent 工具调研](docs/主流Agent工具调研.md)：对照主流 CLI 工具并列出支持边界。
-
-**插件与运行时设计**
-
-- [能力包与统一装配](docs/能力包与统一装配.md)：能力声明、选择、工厂配置和生命周期。
-- [插件中间件与生命周期](docs/插件中间件与生命周期.md)：执行拦截、生命周期通知和清理顺序。
-- [模型插件设计](docs/模型插件设计.md)：模型连接、协议适配、选择和多模态能力。
-- [PersonAI 能力包](docs/PersonAI能力包.md)：模型同步、SDK 业务服务和账号边界。
-- [外部 Agent 接入](docs/外部Agent接入.md)：独立执行循环、外部会话和取消边界。
-- [Skills 插件设计](docs/Skills插件设计.md)：技能来源、发现、渐进式加载和资源读取。
-- [上下文与会话设计](docs/上下文与会话设计.md)：会话记录、上下文预算、摘要和附件。
-- [记忆与上下文技术设计](docs/记忆与上下文技术设计.md)：权威数据、派生摘要、长期记忆和信任边界。
-- [本地存储插件设计](docs/存储抽象层Plugin-sqlite实现.md)：SQLite、文件附件、配置项和原生扩展。
-- [可观测性设计](docs/可观测性设计.md)：追踪关联、恢复身份和错误脱敏。
-
-**执行能力与应用接入**
-
-- [用户交互与审批](docs/用户交互与审批.md)：持久化问答、工具审批和恢复执行。
-- [Agent 协作](docs/Agent协作.md)：子 Agent、独立 Thread 和协作边界。
-- [AG-UI 事件协议](docs/AG-UI事件协议.md)：Framework 事件映射及 SSE 输出。
-- [MCP 资源接入](docs/MCP资源接入.md)：资源列表、模板读取和连接生命周期。
-- [本地命令工具](docs/本地命令工具.md)：命令清单、持续输入、PTY 和进程管理。
-- [本地文件工具](docs/本地文件工具.md)：目录授权、补丁编辑和稳定分页搜索。
-- [可选工具插件](docs/可选工具插件.md)：工具发现、Web 搜索抓取及图片/PDF 读取。
-- [宿主运行时接入](docs/宿主运行时接入.md)：PTY、外部 Agent、上下文准备与调用预算。
-
-**动态能力包**
-
-- [动态能力包运行时设计](docs/动态能力包运行时设计.md)：安装、签名、进程隔离、RPC、页面和重配。
-- [动态能力包迁移说明](docs/动态能力包迁移说明.md)：公共 API 与扩展契约的迁移变化。
-- [动态能力包验收](docs/动态能力包验收.md)：端到端覆盖、验证范围和平台边界。
+技能以 Git tag `1.0.0` 为 API 基线，接入代码和场景说明随技能分发。已有项目按需合入代码；新项目可以从 `assets/order-agent/` 开始。
 
 ## 常用命令
 
@@ -215,11 +164,11 @@ Person-AI SDK 使用固定 Git 提交，包含 `transcribe_wav` 与全双工会�
 
 Licensed under the [GNU Affero General Public License, Version 3.0](LICENSE) (`AGPL-3.0-only`).
 
-Rust workspace 通过 Git tag 发布，统一版本升级与引用方式见[发布说明](docs/Git-tag发布.md)。
+Rust workspace 通过 Git tag 发布。
 
 ## 内置的第三方开源组件
 
-下表列出仓库中直接包含或嵌入的主要第三方资源。它们保留各自的许可证；项目的 AGPL-3.0-only 许可不改变这些条款。Cargo 和 npm 的传递依赖不包含在此表中，具体版本见 `Cargo.lock` 和 `sdk/page/pnpm-lock.yaml`。
+下表列出仓库中直接包含或嵌入的主要第三方资源。它们保留各自的许可证；项目的 AGPL-3.0-only 许可不改变这些条款。Cargo 的传递依赖不包含在此表中，具体版本见 `Cargo.lock`。
 
 | 组件 | 用途 | 许可证及来源 |
 | --- | --- | --- |
