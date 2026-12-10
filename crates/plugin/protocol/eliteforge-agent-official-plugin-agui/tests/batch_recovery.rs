@@ -271,7 +271,7 @@ async fn approved_batch_streams_committed_running_and_partial_results() {
     fixtures.insert("progressCompleted".into(), final_value);
     assert!(agent.framework().close().await.is_success());
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../contracts/batch-progress.json");
+        .join("tests/fixtures/batch-progress.json");
     let actual = Value::Object(fixtures);
     if std::env::var_os("UPDATE_BATCH_RECOVERY_FIXTURE").is_some() {
         std::fs::write(
@@ -455,7 +455,7 @@ async fn batch_recovery_context_and_snapshots_match_history() {
         assert!(agent.framework().close().await.is_success());
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../contracts/batch-recovery.json");
+        .join("tests/fixtures/batch-recovery.json");
     let actual = Value::Object(fixtures);
     if std::env::var_os("UPDATE_BATCH_RECOVERY_FIXTURE").is_some() {
         std::fs::write(

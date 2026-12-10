@@ -426,7 +426,7 @@ async fn dynamic_context_changes_leave_the_append_only_history_prefix_intact() {
     }
     let fixture = json!({"messages":first,"contextReport":reports[0]});
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../contracts/context-cache-order.json");
+        .join("tests/fixtures/context-cache-order.json");
     if std::env::var_os("UPDATE_CONTEXT_CACHE_FIXTURE").is_some() {
         std::fs::write(
             &path,

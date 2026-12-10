@@ -65,7 +65,7 @@ fn batch_contract_fixture_matches_framework_serialization() {
     };
     let fixture = json!({"complete":public_output(complete),"interrupted":public_output(interrupted),"approval":approval});
     let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../contracts/tool-batch.json");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tool-batch.json");
     if std::env::var_os("UPDATE_TOOL_BATCH_FIXTURE").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(

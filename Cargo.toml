@@ -40,7 +40,6 @@ members = [
     "crates/capability/eliteforge-agent-official-capability-pack",
     "crates/testing/eliteforge-agent-capability-test-fixture",
     "crates/testing/eliteforge-agent-test-support",
-    "integration-tests",
 ]
 resolver = "2"
 

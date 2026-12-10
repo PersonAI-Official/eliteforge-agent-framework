@@ -1015,31 +1015,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eliteforge-agent-capability-dev-host"
-version = "1.0.10"
-dependencies = [
- "async-trait",
- "axum",
- "ed25519-dalek",
- "eliteforge-agent-context",
- "eliteforge-agent-context-contracts",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-skills",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-official-plugin-tools-mcp",
- "eliteforge-agent-test-support",
- "futures",
- "libc",
- "rmcp",
- "semver",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
 name = "eliteforge-agent-capability-development"
 version = "1.0.10"
 dependencies = [
@@ -1250,15 +1225,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
-]
-
-[[package]]
-name = "eliteforge-agent-integration-tests"
-version = "1.0.10"
-dependencies = [
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-storage-local",
- "tokio",
 ]
 
 [[package]]

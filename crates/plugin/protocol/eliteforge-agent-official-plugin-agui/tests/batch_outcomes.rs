@@ -160,7 +160,7 @@ async fn runtime_batch_outcomes_match_live_history_and_transcript() {
     }
     let fixture = Value::Object(fixtures);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../contracts/batch-outcomes.json");
+        .join("tests/fixtures/batch-outcomes.json");
     if std::env::var_os("UPDATE_BATCH_OUTCOMES_FIXTURE").is_some() {
         std::fs::write(
             &path,

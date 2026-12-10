@@ -55,7 +55,7 @@ async fn two_stage_search_matches_model_stream_and_persistent_history() {
     }
     assert_eq!(fixture.as_object().unwrap().len(), 3);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../contracts/tool-search.json");
+        .join("tests/fixtures/tool-search.json");
     if std::env::var_os("UPDATE_TOOL_SEARCH_FIXTURE").is_some() {
         std::fs::write(
             &path,
