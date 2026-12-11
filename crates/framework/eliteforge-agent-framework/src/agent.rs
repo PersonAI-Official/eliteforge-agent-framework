@@ -1327,6 +1327,9 @@ impl AgentGeneration {
         parent: Option<&RunContext>,
         detach_cancel: bool,
     ) -> Result<RunHandle, AgentError> {
+        if parent.is_some_and(|parent| parent.extensions.get::<NonInteractive>().is_some()) {
+            request.extensions.insert(NonInteractive);
+        }
         if request.host_context.is_none()
             && let Some(parent) = parent
         {

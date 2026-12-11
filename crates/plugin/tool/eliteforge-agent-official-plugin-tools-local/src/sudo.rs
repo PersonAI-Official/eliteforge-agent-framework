@@ -58,6 +58,13 @@ impl SudoInput {
             }
         }
         let mut guard = StopOnDrop(task, false);
+        if run
+            .extensions
+            .get::<eliteforge_agent_core::NonInteractive>()
+            .is_some()
+        {
+            return Err(ToolError::Failed("sudo requires a password; user interaction is disabled for this unattended run. Choose an operation that uses existing permissions.".into()));
+        }
         let provider = run
             .extensions
             .get::<SudoPasswordProviderService>()

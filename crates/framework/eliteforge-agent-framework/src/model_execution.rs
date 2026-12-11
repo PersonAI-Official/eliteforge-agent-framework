@@ -1500,6 +1500,10 @@ impl ModelExecutionRuntime<'_> {
                         break;
                     }
                     Ok(Ok(ToolPolicyDecision::RequireApproval(prompt))) if !approved => {
+                        if self.context.extensions.get::<NonInteractive>().is_some() {
+                            denied = Some("Tool not executed: this unattended run cannot request a new user approval. Choose an alternative within existing permissions, or report the blocker.".into());
+                            break;
+                        }
                         if approval.is_none() {
                             approval = Some(prompt);
                         }
@@ -1622,6 +1626,16 @@ impl ModelExecutionRuntime<'_> {
             }
             Err(error) => ToolOutput::error(error.to_string()),
         };
+        if self.context.extensions.get::<NonInteractive>().is_some()
+            && matches!(
+                output.effect,
+                ToolEffect::AwaitInput | ToolEffect::RequestInput(_)
+            )
+        {
+            output = ToolOutput::error(
+                "User interaction is disabled for this unattended run. Make the decision from available evidence and continue; do not ask a question or create a form. This result supplies no user answer or approval.",
+            );
+        }
         if output.effect == ToolEffect::AwaitInput {
             output = match InteractionRequest::input(
                 &output.content,

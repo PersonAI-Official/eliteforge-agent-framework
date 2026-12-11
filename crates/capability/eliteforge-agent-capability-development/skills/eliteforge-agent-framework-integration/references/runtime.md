@@ -115,6 +115,14 @@ let result = agent.run(resume).await?;
 
 ## 6. 写操作审批
 
+无人值守运行可在首次执行前设置：
+
+```rust
+request.extensions.insert(eliteforge_agent_core::NonInteractive);
+```
+
+此限制按原生执行树继承，子运行不能通过自带 extensions 取消它。需要新审批的工具不会执行；`AwaitInput`、`RequestInput` 变成工具错误交给模型选择替代方案，sudo 密码输入也不会调用宿主密码提供器。已有显式审批不会被伪造或扩展。普通运行不设置此扩展，继续使用问答和审批契约。宿主应隐藏交互工具，并明确指示 Agent 自主选择合理假设；权限或凭据不足时如实报告阻塞，不向用户索取输入。
+
 下面完整策略针对内部工具 ID `shop.orders.update` 要求批准；其他工具正常放行：
 
 ```rust

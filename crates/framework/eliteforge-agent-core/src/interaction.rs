@@ -5,6 +5,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
+/// Trusted host restriction for unattended runs. Input requests become tool
+/// errors; operations needing a new approval are not executed. Child runs
+/// inherit this restriction even when they supply their own extensions.
+/// This never grants permission or fabricates a human response.
+#[derive(Debug, Clone, Copy)]
+pub struct NonInteractive;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InteractionRecord {
     pub session_id: String,
