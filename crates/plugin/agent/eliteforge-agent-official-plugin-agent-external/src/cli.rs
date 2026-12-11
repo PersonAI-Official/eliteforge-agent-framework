@@ -21,6 +21,8 @@ pub struct ExternalCli {
     working_directory: Option<String>,
     reasoning_effort: Option<String>,
     fast_mode: Option<bool>,
+    auto_approve: bool,
+    non_interactive: bool,
     dsh_options: crate::DshCliOptions,
     opencode_options: crate::OpenCodeOptions,
 }
@@ -37,6 +39,8 @@ impl ExternalCli {
             working_directory,
             reasoning_effort: None,
             fast_mode: None,
+            auto_approve: false,
+            non_interactive: false,
             dsh_options: crate::DshCliOptions::default(),
             opencode_options: crate::OpenCodeOptions::default(),
         }
@@ -68,20 +72,49 @@ impl ExternalCli {
         self
     }
 
+    /// Explicit host authorization for unattended CLI tool execution. Codex
+    /// and dsh use their full-access presets; OpenCode approves permission asks.
+    /// This is separate from suppressing user questions.
+    pub fn with_auto_approve(mut self, enabled: bool) -> Self {
+        self.auto_approve = enabled;
+        if enabled {
+            self.opencode_options.auto_approve = true;
+        }
+        self
+    }
+
+    /// Suppress interactive tools and require the agent to make its own decisions.
+    /// Does not itself grant execution permissions.
+    pub fn with_non_interactive(mut self, enabled: bool) -> Self {
+        self.non_interactive = enabled;
+        self
+    }
+
     pub async fn invoke(
         &self,
-        context: ExternalCliRequest,
+        mut context: ExternalCliRequest,
         sink: Option<TransportSink>,
     ) -> Result<ExternalAgentResult, TransportError> {
+        if self.non_interactive && !context.prompt.trim().is_empty() {
+            context.prompt = format!(
+                "Unattended execution: do not ask the user questions, request input or confirmation, or wait for user interaction. Make intermediate decisions yourself using reasonable assumptions. Do not invoke question or ask-user tools. If a required credential or capability is unavailable, try alternatives and report the concrete blocker.\n\n{}",
+                context.prompt
+            );
+        }
         if self.kind == SystemAgentCliKind::Dsh {
-            return crate::dsh::invoke(&self.command_name, self.working_directory.as_deref(), &self.dsh_options, self.reasoning_effort.as_deref(), context, sink.unwrap_or_else(|| std::sync::Arc::new(|_| {}))).await;
+            return crate::dsh::invoke(&self.command_name, self.working_directory.as_deref(), &self.dsh_options, self.reasoning_effort.as_deref(), self.auto_approve, self.non_interactive, context, sink.unwrap_or_else(|| std::sync::Arc::new(|_| {}))).await;
         }
         if self.kind == SystemAgentCliKind::OpenCode {
+            let mut options = self.opencode_options.clone();
+            if self.auto_approve {
+                options.auto_approve = true;
+            }
             return crate::opencode::invoke(
                 &self.command_name,
                 self.working_directory.as_deref(),
-                &self.opencode_options,
+                &options,
                 self.reasoning_effort.as_deref(),
+                self.non_interactive,
                 context,
                 sink.unwrap_or_else(|| std::sync::Arc::new(|_| {})),
             )
@@ -124,6 +157,11 @@ impl ExternalCli {
                 }
                 command.arg("--skip-git-repo-check");
                 command.arg("--json");
+                if self.auto_approve {
+                    command.arg("--dangerously-bypass-approvals-and-sandbox");
+                } else if self.non_interactive {
+                    command.args(["--config", "approval_policy=\"never\""]);
+                }
                 if let Some(fast_mode) = self.fast_mode {
                     command.arg("--config");
                     command.arg(if fast_mode {
@@ -171,6 +209,7 @@ impl ExternalCli {
     ) -> Result<ExternalAgentResult, TransportError> {
         let mut command = self.build_command(&context)?;
         command.kill_on_drop(true);
+        command.stdin(Stdio::null());
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
 

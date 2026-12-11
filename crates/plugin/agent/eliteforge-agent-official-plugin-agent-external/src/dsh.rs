@@ -205,6 +205,8 @@ pub(crate) async fn invoke(
     directory: Option<&str>,
     options: &DshCliOptions,
     effort: Option<&str>,
+    auto_approve: bool,
+    non_interactive: bool,
     request: ExternalCliRequest,
     sink: ExternalAgentSink,
 ) -> Result<ExternalAgentResult, TransportError> {
@@ -217,6 +219,9 @@ pub(crate) async fn invoke(
             TransportError::NotStarted("configured working directory is unavailable".into())
         })?;
     let mut overlay = patches(options);
+    if non_interactive {
+        overlay.push(json!({"id":"tool-ask-user","disabled":true}));
+    }
     if let Some(model) = &request.model {
         let (provider, model) = model
             .split_once('/')
@@ -247,6 +252,11 @@ pub(crate) async fn invoke(
         workspace.command(&mut cmd);
     }
     cmd.arg("--json");
+    if auto_approve {
+        cmd.args(["--permission-mode", "danger-full-access", "--approval-policy", "never"]);
+    } else if non_interactive {
+        cmd.args(["--approval-policy", "never"]);
+    }
     if let Some(session) = &request.session_id {
         cmd.arg("--session-id").arg(session);
     }

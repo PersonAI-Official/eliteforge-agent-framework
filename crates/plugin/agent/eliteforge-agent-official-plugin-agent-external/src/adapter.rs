@@ -56,6 +56,11 @@ impl fw::ExternalAgent for CliExternalAgent {
             Some(directory) => self.cli.clone().with_working_directory(directory.0.clone()),
             None => self.cli.clone(),
         };
+        let cli = if request.extensions.get::<fw::NonInteractive>().is_some() {
+            cli.with_non_interactive(true)
+        } else {
+            cli
+        };
         let invocation = cli.invoke(context, Some(observed));
         tokio::pin!(invocation);
         let result = loop {

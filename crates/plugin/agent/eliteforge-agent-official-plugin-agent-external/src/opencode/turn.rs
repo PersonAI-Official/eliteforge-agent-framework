@@ -77,6 +77,7 @@ pub(crate) async fn run_turn(
     directory: &str,
     options: &OpenCodeOptions,
     model: Option<ModelRef>,
+    non_interactive: bool,
     request: ExternalCliRequest,
     sink: ExternalAgentSink,
 ) -> Result<ExternalAgentResult, TransportError> {
@@ -247,7 +248,10 @@ pub(crate) async fn run_turn(
                                 ));
                             }
                             OcEvent::PermissionAsked { request_id, action, resources, .. } => {
-                                let decision = if options.auto_approve { "once" } else { "reject" };
+                                let interaction = action.to_ascii_lowercase().replace(['_', '-'], "");
+                                let asks_user = non_interactive && matches!(interaction.as_str(),
+                                    "question" | "askuser" | "askuserquestion" | "requestuserinput");
+                                let decision = if options.auto_approve && !asks_user { "once" } else { "reject" };
                                 sink(ExternalAgentEvent::approval_observed(json!({
                                     "event": "permission.asked",
                                     "id": request_id,
@@ -255,9 +259,10 @@ pub(crate) async fn run_turn(
                                     "resources": resources,
                                     "decision": decision,
                                 })));
-                                let _ = client
+                                client
                                     .reply_permission(&session_id, &request_id, decision)
-                                    .await;
+                                    .await
+                                    .map_err(|error| TransportError::Failed(error.to_string()))?;
                             }
                             OcEvent::SessionStepStarted { .. } => {
                                 sink(ExternalAgentEvent::status("step_start"));

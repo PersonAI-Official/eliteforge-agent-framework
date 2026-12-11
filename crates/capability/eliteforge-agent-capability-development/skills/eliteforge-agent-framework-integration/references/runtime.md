@@ -123,6 +123,8 @@ request.extensions.insert(eliteforge_agent_core::NonInteractive);
 
 此限制按原生执行树继承，子运行不能通过自带 extensions 取消它。需要新审批的工具不会执行；`AwaitInput`、`RequestInput` 变成工具错误交给模型选择替代方案，sudo 密码输入也不会调用宿主密码提供器。已有显式审批不会被伪造或扩展。普通运行不设置此扩展，继续使用问答和审批契约。宿主应隐藏交互工具，并明确指示 Agent 自主选择合理假设；权限或凭据不足时如实报告阻塞，不向用户索取输入。
 
+外部 CLI 同样支持无人值守。`CliExternalAgent` 继承 `NonInteractive` 后调用 `ExternalCli::with_non_interactive(true)`；直接使用 transport 的宿主需自行设置该选项。它会注入自主决策约束、关闭 stdin 人工输入（dsh 的 stdin 仅传任务），并禁用 dsh 问答工具。自动授权独立通过 `with_auto_approve(true)` 明确启用：Codex 使用 `--dangerously-bypass-approvals-and-sandbox`，dsh 使用 `--permission-mode danger-full-access --approval-policy never`，OpenCode 自动回复权限请求。前两者包含完整文件访问授权，宿主必须依据用户选择设置，不能仅因 `NonInteractive` 自动授予。OpenCode 权限回复失败会终止并返回错误，避免继续等待无人处理的审批。
+
 下面完整策略针对内部工具 ID `shop.orders.update` 要求批准；其他工具正常放行：
 
 ```rust
