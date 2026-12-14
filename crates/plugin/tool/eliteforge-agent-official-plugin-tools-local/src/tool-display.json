@@ -1,267 +1,117 @@
 {
-  "defaultLocale": "en-US",
   "tools": {
     "filesystem.read_text": {
-      "en-US": {
-        "name": "File Read Text",
-        "description": "Read UTF-8 text from a file below the configured filesystem root."
-      },
-      "zh-CN": {
-        "name": "读取文件",
-        "description": "批量读取授权目录中的文本文件，可指定行范围；宿主记录实际返回内容的版本与读取范围。会话附件不授予工作区编辑凭证。"
-      }
+      "name": "File Read Text",
+      "description": "Read UTF-8 text from a file below the configured filesystem root."
     },
     "filesystem.list": {
-      "en-US": {
-        "name": "File List",
-        "description": "List files and directories below the configured filesystem root without following symlinks."
-      },
-      "zh-CN": {
-        "name": "列出文件",
-        "description": "列出授权目录中的文件和子目录，可按层级浏览。"
-      }
+      "name": "File List",
+      "description": "List files and directories below the configured filesystem root without following symlinks."
     },
     "filesystem.stat": {
-      "en-US": {
-        "name": "File Stat",
-        "description": "Read metadata for a filesystem file or directory without following symlinks."
-      },
-      "zh-CN": {
-        "name": "查看文件信息",
-        "description": "查看文件或目录的大小、类型和修改时间。"
-      }
+      "name": "File Stat",
+      "description": "Read metadata for a filesystem file or directory without following symlinks."
     },
     "filesystem.write_text": {
-      "en-US": {
-        "name": "File Write Text",
-        "description": "Batch independent file creations, complete overwrites or appends in items. mode is required. Create requires absence; overwrite requires a complete current read; append uses the latest existing content. For small edits prefer fs_apply_patch mode=text; for related multi-file edits use mode=patch. No model-supplied versions."
-      },
-      "zh-CN": {
-        "name": "写入文件",
-        "description": "通过 items 批量创建、完整覆盖或追加文件，必须指定 mode。创建要求目标不存在，覆盖要求完整且未过期的读取基线，追加写入最新内容。局部修改优先使用 fs_apply_patch。"
-      }
+      "name": "File Write Text",
+      "description": "Batch independent file creations, complete overwrites or appends in items. mode is required. Create requires absence; overwrite requires a complete current read; append uses the latest existing content. For small edits prefer fs_apply_patch mode=text; for related multi-file edits use mode=patch. No model-supplied versions."
     },
     "filesystem.search.grep": {
-      "en-US": {
-        "name": "File Search Grep",
-        "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
-      },
-      "zh-CN": {
-        "name": "搜索文件内容",
-        "description": "按关键词或正则表达式搜索文件内容，可按目录和文件类型筛选。"
-      }
+      "name": "File Search Grep",
+      "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
     },
     "filesystem.search.glob": {
-      "en-US": {
-        "name": "File Search Glob",
-        "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
-      },
-      "zh-CN": {
-        "name": "按规则查找文件",
-        "description": "按文件名或路径规则查找文件和目录。"
-      }
+      "name": "File Search Glob",
+      "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
     },
     "filesystem.search.path": {
-      "en-US": {
-        "name": "File Search Path",
-        "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
-      },
-      "zh-CN": {
-        "name": "查找文件路径",
-        "description": "根据名称或路径查找文件和目录。"
-      }
+      "name": "File Search Path",
+      "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
     },
     "system.command.exec": {
-      "en-US": {
-        "name": "System Command Exec",
-        "description": "Run a complete command string in the authorized working directory. Use lifecycle=service for servers or watchers that should survive this run; it returns immediately and never wakes the Agent on exit. The default lifecycle=task is for builds, tests and finite commands; tasks wait for completion or resume the Agent after moving to the background. The host shell interprets chaining, pipes, redirections, quoting and paths with spaces. Returns taskId and up to a 16 KiB preview per stream. Streams exceeding 16 KiB or with captureToFile=true save session attachments; inspect fileCapture.fileRef with fs_read_text when full logs are needed. Use command_exec_stop to terminate a running task. A nonzero exit code is a command result, not a tool failure. This is not a sandbox. For sudo=true supply the command without sudo; never put a password in tool arguments. args is not accepted."
-      },
-      "zh-CN": {
-        "name": "执行命令",
-        "description": "在授权工作目录执行完整命令。每路输出返回默认 16KiB 预览及分页元数据，进程完成后仍可能需要续读。按 nextCursor 续读；从零连续读取、所有页 droppedBytes 为零、两路 hasMore 为 false 且 captureStatus 为 eof 时才是完整输出。captureToFile 可独立保存会话附件；检查 fileCapture 状态与采集状态，容量超限及写入失败会明确报告。"
-      }
+      "name": "System Command Exec",
+      "description": "Run a complete command string in the authorized working directory. Use lifecycle=service for servers or watchers that should survive this run; it returns immediately and never wakes the Agent on exit. The default lifecycle=task is for builds, tests and finite commands; tasks wait for completion or resume the Agent after moving to the background. The host shell interprets chaining, pipes, redirections, quoting and paths with spaces. Returns taskId and up to a 16 KiB preview per stream. Streams exceeding 16 KiB or with captureToFile=true save session attachments; inspect fileCapture.fileRef with fs_read_text when full logs are needed. Use command_exec_stop to terminate a running task. A nonzero exit code is a command result, not a tool failure. This is not a sandbox. For sudo=true supply the command without sudo; never put a password in tool arguments. args is not accepted."
     },
     "system.command.task.stop": {
-      "en-US": {
-        "name": "System Command Task Stop",
-        "description": "Stop a running command task from this session and return its status and the next stdout/stderr bytes."
-      },
-      "zh-CN": {
-        "name": "停止命令",
-        "description": "停止当前会话中正在运行的命令任务，并返回状态和最新输出。"
-      }
+      "name": "System Command Task Stop",
+      "description": "Stop a running command task from this session and return its status and the next stdout/stderr bytes."
     },
     "system.command.task.write": {
-      "en-US": {
-        "name": "System Command Task Write",
-        "description": "Write stdin to an interactive command from this session. closeStdin sends EOF after the data. Input may be partially delivered on failure; inspect the returned output before retrying."
-      },
-      "zh-CN": {
-        "name": "发送命令输入",
-        "description": "向当前会话的命令任务发送输入或结束输入，并返回最新输出和状态。"
-      }
+      "name": "System Command Task Write",
+      "description": "Write stdin to an interactive command from this session. closeStdin sends EOF after the data. Input may be partially delivered on failure; inspect the returned output before retrying."
     },
     "system.command.list": {
-      "en-US": {
-        "name": "System Command List",
-        "description": "Read the command inventory for this session, including command IDs and status. Completed records are optional and bounded by the Agent retention limit."
-      },
-      "zh-CN": {
-        "name": "列出命令任务",
-        "description": "查看当前会话中的命令任务及其状态，可包含已完成的任务。"
-      }
+      "name": "System Command List",
+      "description": "Read the command inventory for this session, including command IDs and status. Completed records are optional and bounded by the Agent retention limit."
     },
     "framework.terminal.start": {
-      "zh-CN": {
-        "name": "启动终端",
-        "description": "启动交互终端或持续运行的命令，返回可读取输出和发送输入的终端编号。"
-      },
-      "en-US": {
-        "name": "Start terminal",
-        "description": "Start a persistent, interactive, human-agent shared PTY session in a host-authorized directory. ONLY use terminal_* when the user explicitly asks for an interactive or human-agent shared PTY terminal; for regular commands, builds, tests, or scripts, use command_exec instead. Choose exactly one mode: interactive:true with no command or args starts the host-configured shell; command with interactive omitted or false runs a command. In command mode, omit args for a shell string or supply args for literal argv. Returns a terminal ID for later reads, input and stop."
-      }
+      "name": "Start terminal",
+      "description": "Start a persistent, interactive, human-agent shared PTY session in a host-authorized directory. ONLY use terminal_* when the user explicitly asks for an interactive or human-agent shared PTY terminal; for regular commands, builds, tests, or scripts, use command_exec instead. Choose exactly one mode: interactive:true with no command or args starts the host-configured shell; command with interactive omitted or false runs a command. In command mode, omit args for a shell string or supply args for literal argv. Returns a terminal ID for later reads, input and stop."
     },
     "framework.terminal.read": {
-      "zh-CN": {
-        "name": "读取终端输出",
-        "description": "读取当前授权终端的输出，可使用游标继续读取。"
-      },
-      "en-US": {
-        "name": "Read terminal output",
-        "description": "Read retained terminal output with a byte cursor. Sessions are scoped to the host-issued owner."
-      }
+      "name": "Read terminal output",
+      "description": "Read retained terminal output with a byte cursor. Sessions are scoped to the host-issued owner."
     },
     "framework.terminal.write": {
-      "zh-CN": {
-        "name": "发送终端输入",
-        "description": "向当前授权终端发送输入。"
-      },
-      "en-US": {
-        "name": "Write terminal input",
-        "description": "Write input to an owned terminal."
-      }
+      "name": "Write terminal input",
+      "description": "Write input to an owned terminal."
     },
     "framework.terminal.stop": {
-      "zh-CN": {
-        "name": "停止终端",
-        "description": "停止当前授权终端及其子进程。"
-      },
-      "en-US": {
-        "name": "Stop terminal",
-        "description": "Stop an owned terminal and its managed child processes."
-      }
+      "name": "Stop terminal",
+      "description": "Stop an owned terminal and its managed child processes."
     },
     "framework.terminal.list": {
-      "zh-CN": {
-        "name": "列出终端",
-        "description": "列出当前身份可访问的终端。"
-      },
-      "en-US": {
-        "name": "List terminals",
-        "description": "List terminal sessions belonging to the current owner."
-      }
+      "name": "List terminals",
+      "description": "List terminal sessions belonging to the current owner."
     },
     "filesystem.apply_patch": {
-      "en-US": {
-        "name": "File Patch",
-        "description": "Use mode=text for exact targeted replacements in one file; use mode=patch with a *** Begin Patch envelope for related multi-file add/update/delete/move operations. Read old text/context first. Unrelated concurrent edits are preserved when exact context still matches. Ambiguous contexts are rejected. replaceAll=true requires expectedCount equal to the exact match count. For a move use *** Update File: old/path followed by *** Move to: new/path. dryRun only previews patch mode. No items wrapper or version fields."
-      },
-      "zh-CN": {
-        "name": "编辑文件",
-        "description": "mode=text 精确替换已读取的文本；mode=patch 使用 Begin Patch 一次修改多个关联文件。上下文唯一匹配时保留其他代理的无关修改；歧义或真实冲突会拒绝。dryRun 仅预览补丁。无需传版本号。"
-      }
+      "name": "File Patch",
+      "description": "Use mode=text for exact targeted replacements in one file; use mode=patch with a *** Begin Patch envelope for related multi-file add/update/delete/move operations. Read old text/context first. Unrelated concurrent edits are preserved when exact context still matches. Ambiguous contexts are rejected. replaceAll=true requires expectedCount equal to the exact match count. For a move use *** Update File: old/path followed by *** Move to: new/path. dryRun only previews patch mode. No items wrapper or version fields."
     }
   },
   "parameters": {
-    "en-US": {
-      "/properties/path": "File path",
-      "/properties/fileRef": "Authorized file reference",
-      "/properties/startLine": "First line number",
-      "/properties/endLine": "Last line number",
-      "/properties/maxBytes": "Maximum output bytes",
-      "/properties/recursive": "Include subdirectories",
-      "/properties/maxDepth": "Maximum directory depth",
-      "/properties/pattern": "Search expression",
-      "/properties/patterns": "Search expressions",
-      "/properties/glob": "File path patterns",
-      "/properties/exclude": "Excluded path patterns",
-      "/properties/root": "Search directory",
-      "/properties/command": "Command to execute",
-      "/properties/args": "Literal command arguments",
-      "/properties/cwd": "Working directory",
-      "/properties/stdin": "Initial command input",
-      "/properties/sudo": "Use sudo with private password input",
-      "/properties/interactive": "Keep the input stream open",
-      "/properties/tty": "Use an interactive terminal",
-      "/properties/rows": "Terminal rows",
-      "/properties/cols": "Terminal columns",
-      "/properties/env": "Environment variables",
-      "/properties/taskId": "Command task ID",
-      "/properties/data": "Input text",
-      "/properties/closeStdin": "Finish command input",
-      "/properties/waitMs": "Maximum wait in milliseconds",
-      "/properties/stdoutCursor": "Output cursor",
-      "/properties/stderrCursor": "Error output cursor",
-      "/properties/includeCompleted": "Include completed tasks",
-      "/properties/content": "File text",
-      "/properties/expectedVersion": "Expected file version",
-      "/properties/expectedVersions": "Expected version for each file",
-      "/properties/patch": "File changes in diff format",
-      "/properties/dryRun": "Preview without writing",
-      "/properties/target": "Text to match",
-      "/properties/action": "Editing action",
-      "/properties/replaceAll": "Replace every match",
-      "/properties/expectedCount": "Expected number of matches",
-      "/properties/name": "Resource name",
-      "/properties/text": "Text content",
-      "/properties/terminalId": "Terminal ID",
-      "/properties/cursor": "Output cursor",
-      "/properties/captureToFile": "Capture output to session files"
-    },
-    "zh-CN": {
-      "/properties/path": "文件路径",
-      "/properties/fileRef": "已授权的文件或附件引用",
-      "/properties/startLine": "起始行号",
-      "/properties/endLine": "结束行号",
-      "/properties/maxBytes": "最大输出字节数",
-      "/properties/recursive": "包含子目录",
-      "/properties/maxDepth": "最大目录层级",
-      "/properties/pattern": "搜索表达式",
-      "/properties/patterns": "搜索表达式列表",
-      "/properties/glob": "文件路径匹配规则",
-      "/properties/exclude": "排除的路径规则",
-      "/properties/root": "搜索目录",
-      "/properties/command": "要执行的命令",
-      "/properties/args": "命令参数列表",
-      "/properties/cwd": "执行目录",
-      "/properties/stdin": "命令初始输入",
-      "/properties/sudo": "通过私密密码输入使用 sudo",
-      "/properties/interactive": "保持输入流可用",
-      "/properties/tty": "使用交互终端",
-      "/properties/rows": "终端行数",
-      "/properties/cols": "终端列数",
-      "/properties/env": "环境变量",
-      "/properties/taskId": "命令任务编号",
-      "/properties/data": "输入文本",
-      "/properties/closeStdin": "结束命令输入",
-      "/properties/waitMs": "最长等待毫秒数",
-      "/properties/stdoutCursor": "标准输出游标",
-      "/properties/stderrCursor": "错误输出游标",
-      "/properties/includeCompleted": "包含已完成任务",
-      "/properties/content": "文件文本",
-      "/properties/expectedVersion": "预期文件版本",
-      "/properties/expectedVersions": "各文件的预期版本",
-      "/properties/patch": "差异补丁内容",
-      "/properties/dryRun": "仅预览变更",
-      "/properties/target": "要匹配的文本",
-      "/properties/action": "编辑操作",
-      "/properties/replaceAll": "替换全部匹配项",
-      "/properties/expectedCount": "预期匹配次数",
-      "/properties/name": "资源名称",
-      "/properties/text": "文本内容",
-      "/properties/terminalId": "终端编号",
-      "/properties/cursor": "输出游标",
-      "/properties/captureToFile": "保存完整输出到会话文件"
-    }
+    "/properties/path": "File path",
+    "/properties/fileRef": "Authorized file reference",
+    "/properties/startLine": "First line number",
+    "/properties/endLine": "Last line number",
+    "/properties/maxBytes": "Maximum output bytes",
+    "/properties/recursive": "Include subdirectories",
+    "/properties/maxDepth": "Maximum directory depth",
+    "/properties/pattern": "Search expression",
+    "/properties/patterns": "Search expressions",
+    "/properties/glob": "File path patterns",
+    "/properties/exclude": "Excluded path patterns",
+    "/properties/root": "Search directory",
+    "/properties/command": "Command to execute",
+    "/properties/args": "Literal command arguments",
+    "/properties/cwd": "Working directory",
+    "/properties/stdin": "Initial command input",
+    "/properties/sudo": "Use sudo with private password input",
+    "/properties/interactive": "Keep the input stream open",
+    "/properties/tty": "Use an interactive terminal",
+    "/properties/rows": "Terminal rows",
+    "/properties/cols": "Terminal columns",
+    "/properties/env": "Environment variables",
+    "/properties/taskId": "Command task ID",
+    "/properties/data": "Input text",
+    "/properties/closeStdin": "Finish command input",
+    "/properties/waitMs": "Maximum wait in milliseconds",
+    "/properties/stdoutCursor": "Output cursor",
+    "/properties/stderrCursor": "Error output cursor",
+    "/properties/includeCompleted": "Include completed tasks",
+    "/properties/content": "File text",
+    "/properties/expectedVersion": "Expected file version",
+    "/properties/expectedVersions": "Expected version for each file",
+    "/properties/patch": "File changes in diff format",
+    "/properties/dryRun": "Preview without writing",
+    "/properties/target": "Text to match",
+    "/properties/action": "Editing action",
+    "/properties/replaceAll": "Replace every match",
+    "/properties/expectedCount": "Expected number of matches",
+    "/properties/name": "Resource name",
+    "/properties/text": "Text content",
+    "/properties/terminalId": "Terminal ID",
+    "/properties/cursor": "Output cursor",
+    "/properties/captureToFile": "Capture output to session files"
   }
 }

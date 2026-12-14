@@ -1086,11 +1086,7 @@ impl ModelExecutionRuntime<'_> {
                         .descriptors()
                         .into_iter()
                         .filter(|tool| !self.context.is_tool_revoked(&tool.id))
-                        .map(|tool| {
-                            tool.resolve_model_display(
-                                self.context.locale.as_deref().unwrap_or("en-US"),
-                            )
-                        })
+                        .map(|tool| tool.resolve_model_display())
                         .collect();
                     let mut memory = if let Some(session) = &mut self.conversation {
                         TranscriptProjection::from_snapshot(session.snapshot().await?)

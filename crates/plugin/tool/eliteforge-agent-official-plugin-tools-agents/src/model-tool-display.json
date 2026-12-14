@@ -1,99 +1,64 @@
 {
-  "defaultLocale": "en-US",
   "tools": {
     "agent.ask_caller": {
-      "en-US": {
-        "description": "Ask the agent that invoked this child or thread for missing information or a decision, then suspend this run. Pass question and optionally answer_schema (JSON Schema; defaults to a nonempty string). The caller receives an interaction ID through agent_spawn, child_wait or thread_wait and resumes this same conversation with child_answer or thread_answer. This does not ask the human user; the caller must ask the user separately when needed. Available only inside delegated children and threads."
-      }
+      "description": "Ask the agent that invoked this child or thread for missing information or a decision, then suspend this run. Pass question and optionally answer_schema (JSON Schema; defaults to a nonempty string). The caller receives an interaction ID through agent_spawn, child_wait or thread_wait and resumes this same conversation with child_answer or thread_answer. This does not ask the human user; the caller must ask the user separately when needed. Available only inside delegated children and threads."
     },
     "agent.get": {
-      "en-US": {
-        "description": "Read detailed configuration for one authorized Agent from the current directory. Query only; does not start an Agent or change its configuration."
-      }
+      "description": "Read detailed configuration for one authorized Agent from the current directory. Query only; does not start an Agent or change its configuration."
     },
     "agent.spawn": {
-      "en-US": {
-        "description": "Delegate one focused task to a child run. Default (background=false) waits inline for the child result; the child inherits your run's cancellation and deadline. Set background=true when the task can run in parallel: the child runs detached with its own deadline, the tool returns a child_run_id immediately, and you continue other work. Collect a detached result with child_wait when needed; its completion is also notified to you, so do not poll. Step and tool-call limits are resolved by the host from the target Agent configuration; do not set them in the task unless the user explicitly requests a task constraint. If the child calls ask_caller, the result has status AwaitingInput, child_run_id and interactions; answer with child_answer and collect with child_wait. Work that must survive the current turn, cross sessions or wait for user decisions belongs in thread_create, not a background spawn."
-      }
+      "description": "Delegate one focused task to a child run. Default (background=false) waits inline for the child result; the child inherits your run's cancellation and deadline. Set background=true when the task can run in parallel: the child runs detached with its own deadline, the tool returns a child_run_id immediately, and you continue other work. Collect a detached result with child_wait when needed; its completion is also notified to you, so do not poll. Step and tool-call limits are resolved by the host from the target Agent configuration; do not set them in the task unless the user explicitly requests a task constraint. If the child calls ask_caller, the result has status AwaitingInput, child_run_id and interactions; answer with child_answer and collect with child_wait. Work that must survive the current turn, cross sessions or wait for user decisions belongs in thread_create, not a background spawn."
     },
     "thread.create": {
-      "en-US": {
-        "description": "Start an independent, durable agent thread for work that must outlive the current turn, keep its own conversation across messages, or wait for user decisions and notifications. Returns immediately; continue other work, then use thread_wait when its result is needed. For same-session parallel delegation use agent_spawn with background=true instead."
-      }
+      "description": "Start an independent, durable agent thread for work that must outlive the current turn, keep its own conversation across messages, or wait for user decisions and notifications. Returns immediately; continue other work, then use thread_wait when its result is needed. For same-session parallel delegation use agent_spawn with background=true instead."
     },
     "thread.send": {
-      "en-US": {
-        "description": "Send a new message to an existing independent thread and start its next run."
-      }
+      "description": "Send a new message to an existing independent thread and start its next run."
     },
     "thread.answer": {
-      "en-US": {
-        "description": "Answer an AwaitingInput interaction returned by thread_wait and resume the independent thread from its original checkpoint. Pass the exact interaction_id and an answer matching response_schema; the session_id remains unchanged. Do not use thread_send to answer a paused interaction."
-      }
+      "description": "Answer an AwaitingInput interaction returned by thread_wait and resume the independent thread from its original checkpoint. Pass the exact interaction_id and an answer matching response_schema; the session_id remains unchanged. Do not use thread_send to answer a paused interaction."
     },
     "thread.wait": {
-      "en-US": {
-        "description": "Wait for an independent thread run and return its result."
-      }
+      "description": "Wait for an independent thread run and return its result."
     },
     "thread.read": {
-      "en-US": {
-        "description": "Read recent messages and status from an independent thread."
-      }
+      "description": "Read recent messages and status from an independent thread."
     },
     "thread.list": {
-      "en-US": {
-        "description": "List independent threads available to the current agent identity."
-      }
+      "description": "List independent threads available to the current agent identity."
     },
     "thread.close": {
-      "en-US": {
-        "description": "Close a finished or paused independent thread and release its in-process registry capacity."
-      }
+      "description": "Close a finished or paused independent thread and release its in-process registry capacity."
     },
     "child.wait": {
-      "en-US": {
-        "description": "Wait for an addressable child started by agent_spawn and return its result. AwaitingInput includes interactions with IDs, questions and response schemas; answer them with child_answer, then wait again. Completed is the final result. Background completion is normally notified to you, so wait only when needed."
-      }
+      "description": "Wait for an addressable child started by agent_spawn and return its result. AwaitingInput includes interactions with IDs, questions and response schemas; answer them with child_answer, then wait again. Completed is the final result. Background completion is normally notified to you, so wait only when needed."
     },
     "child.send": {
-      "en-US": {
-        "description": "Queue one steering message for a running detached child run. The child receives it at its next steering boundary; no result is returned here."
-      }
+      "description": "Queue one steering message for a running detached child run. The child receives it at its next steering boundary; no result is returned here."
     },
     "child.answer": {
-      "en-US": {
-        "description": "Answer a pending interaction of a child run and resume its original checkpoint. Use an interaction_id returned by agent_spawn or child_wait, and an answer matching response_schema. The child keeps its child_run_id and conversation. Do not use child_send to answer a paused interaction."
-      }
+      "description": "Answer a pending interaction of a child run and resume its original checkpoint. Use an interaction_id returned by agent_spawn or child_wait, and an answer matching response_schema. The child keeps its child_run_id and conversation. Do not use child_send to answer a paused interaction."
     },
     "child.cancel": {
-      "en-US": {
-        "description": "Request cancellation of one detached child run. Collect its terminal status with child_wait afterwards."
-      }
+      "description": "Request cancellation of one detached child run. Collect its terminal status with child_wait afterwards."
     },
     "child.read": {
-      "en-US": {
-        "description": "Read the summary and recent messages of one detached child run."
-      }
+      "description": "Read the summary and recent messages of one detached child run."
     },
     "child.list": {
-      "en-US": {
-        "description": "List detached child runs started by the current agent identity that are still addressable, including finished ones whose result has not been collected."
-      }
+      "description": "List detached child runs started by the current agent identity that are still addressable, including finished ones whose result has not been collected."
     }
   },
   "parameters": {
-    "en-US": {
-      "/properties/agentCode": "Target Agent code from the available Agent directory. Omit to use the current Agent. The host resolves configuration and checks authorization.",
-      "/properties/background": "Run the child detached and return a child_run_id immediately so work can continue in parallel; collect the result with child_wait. Default: false.",
-      "/properties/workingDirectory": "Working directory for this task. State it explicitly when delegating coding or command work. Relative paths resolve against your current localDirectory; omit to inherit it. The host validates access and binds the real process cwd; naming a path only in task text does not select it.",
-      "/properties/max_steps": "Optional step cap, no greater than the parent limit. Omit to inherit the parent policy, including unlimited.",
-      "/properties/max_total_tokens": "Maximum total output tokens for the child run, within the configured limit.",
-      "/properties/limit": "Maximum results",
-      "/properties/content": "File text",
-      "/properties/question": "Question to answer",
-      "/properties/task": "Task instructions",
-      "/properties/message": "Message text"
-    }
+    "/properties/agentCode": "Target Agent code from the available Agent directory. Omit to use the current Agent. The host resolves configuration and checks authorization.",
+    "/properties/background": "Run the child detached and return a child_run_id immediately so work can continue in parallel; collect the result with child_wait. Default: false.",
+    "/properties/workingDirectory": "Working directory for this task. State it explicitly when delegating coding or command work. Relative paths resolve against your current localDirectory; omit to inherit it. The host validates access and binds the real process cwd; naming a path only in task text does not select it.",
+    "/properties/max_steps": "Optional step cap, no greater than the parent limit. Omit to inherit the parent policy, including unlimited.",
+    "/properties/max_total_tokens": "Maximum total output tokens for the child run, within the configured limit.",
+    "/properties/limit": "Maximum results",
+    "/properties/content": "File text",
+    "/properties/question": "Question to answer",
+    "/properties/task": "Task instructions",
+    "/properties/message": "Message text"
   }
 }

@@ -25,8 +25,7 @@ mod tool;
 
 pub use host::RemoteAccessHost;
 pub use tool::{
-    RemoteAccessToolProvider, TOOL_CALL_NAME, TOOL_DESCRIPTION_KEY, TOOL_ID, input_schema,
-    tool_descriptor,
+    RemoteAccessToolProvider, TOOL_CALL_NAME, TOOL_ID, input_schema, tool_descriptor,
 };
 
 /// Stable runtime capability-pack ID selected by products.

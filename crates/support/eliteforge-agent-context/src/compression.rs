@@ -336,7 +336,7 @@ impl ModelCompressor {
                 recent: messages.clone(),
             });
         }
-        let turns = history_turns(&messages[covered..newest]);
+        let (turns, turn_ends) = history_turns(&messages[covered..newest], covered);
         if turns.is_empty() && summary.is_empty() {
             return Err(budget_error(
                 "no historical conversation data can be summarized",
@@ -362,7 +362,7 @@ impl ModelCompressor {
             summary_limits.max_context_tokens.min(host_input_capacity);
         let mut cursor = 0;
         let mut calls = 0;
-        let initial_summary = summary.clone();
+        let mut completed_covered = covered;
         // A summary that cannot be produced degrades to the deterministic
         // projection below instead of failing the run: the transcript stays
         // authoritative and the omission remains explicit to the model.
@@ -448,8 +448,10 @@ impl ModelCompressor {
                         response = input.models.invoke_auxiliary(&self.model, request, "context_compression", &summary_limits, context) => response,
                     };
                     calls += 1;
-                    let candidate = match response {
-                        Ok(response) => parse_summary(response)?,
+                    let candidate = match response
+                        .and_then(|resp| parse_summary(resp).map_err(AgentError::from))
+                    {
+                        Ok(candidate) => candidate,
                         Err(error)
                             if matches!(
                                 error.primary(),
@@ -516,6 +518,7 @@ impl ModelCompressor {
                         "actual_utf8_bytes": candidate.len(),
                     }));
                 }
+                completed_covered = turn_ends[end - 1];
                 cursor = end;
             }
             Ok(())
@@ -536,37 +539,84 @@ impl ModelCompressor {
                 recent: preserved.clone(),
             };
             let mut stored = text;
-            if !self.projection_fits(&projection, input, split).await? {
-                // Never claim coverage we lack: when both do not fit, state the
-                // gap alone instead of dropping the notice.
+            let mut stored_fits_budget = summary_fits_budget(
+                &stored,
+                summary_tokens,
+                summary_bytes,
+                label_tokens,
+                input,
+            )
+            .await?;
+            if !stored_fits_budget || !self.projection_fits(&projection, input, split).await? {
+                // Never claim coverage we lack: when both do not fit the summary
+                // or context quotas, state the gap alone instead of dropping the
+                // notice.
                 stored = DEGRADED_SUMMARY.to_owned();
                 projection.summary = vec![Message::user(format!("{SUMMARY_LABEL}{stored}"))];
+                stored_fits_budget = summary_fits_budget(
+                    &stored,
+                    summary_tokens,
+                    summary_bytes,
+                    label_tokens,
+                    input,
+                )
+                .await?;
             }
+            validate_messages(&projection.clone().into_messages()).map_err(ContextError::from)?;
             if !self.projection_fits(&projection, input, split).await? {
                 return Err(budget_error(
                     "retained turns do not fit the context quota after the summary failed",
                 ));
             }
             context.check_cancelled()?;
-            // A summary that made no progress can be recorded for the covered
-            // prefix: the next assembly then summarizes only newer turns
-            // instead of repeating the failed call over the whole history. A
-            // storage failure must not discard the locally valid projection.
-            if summary == initial_summary
-                && let (Some(key), Some(store)) = (&cache_key, &self.store)
-                && newest > 0
-                && !projection.summary.is_empty()
-            {
-                let record = crate::ConversationSummary {
-                    format_version: 1,
-                    source_revision: input.history.revision,
-                    covered_messages: newest as u64,
-                    source_digest: fingerprint(&messages[..newest])?,
-                    summary: stored,
+            if let (Some(key), Some(store)) = (&cache_key, &self.store) {
+                // Persist degraded coverage only for deterministic failures so
+                // transient provider blips do not permanently skip unsummarized
+                // turns. On transient failures, persist any clean partial
+                // progress so later assemblies resume without repeating work.
+                // A storage failure must not discard the locally valid projection.
+                let record = if is_persistent_summary_failure(&error) {
+                    if newest > 0 && stored_fits_budget {
+                        Some(crate::ConversationSummary {
+                            format_version: 1,
+                            source_revision: input.history.revision,
+                            covered_messages: newest as u64,
+                            source_digest: fingerprint(&messages[..newest])?,
+                            summary: stored,
+                        })
+                    } else if completed_covered > covered
+                        && completed_covered < newest
+                        && !summary.is_empty()
+                    {
+                        Some(crate::ConversationSummary {
+                            format_version: 1,
+                            source_revision: input.history.revision,
+                            covered_messages: completed_covered as u64,
+                            source_digest: fingerprint(&messages[..completed_covered])?,
+                            summary,
+                        })
+                    } else {
+                        None
+                    }
+                } else if completed_covered > covered
+                    && completed_covered < newest
+                    && !summary.is_empty()
+                {
+                    Some(crate::ConversationSummary {
+                        format_version: 1,
+                        source_revision: input.history.revision,
+                        covered_messages: completed_covered as u64,
+                        source_digest: fingerprint(&messages[..completed_covered])?,
+                        summary,
+                    })
+                } else {
+                    None
                 };
-                let _ = store
-                    .compare_exchange(key, loaded.as_ref().map(|r| r.version.as_str()), &record)
-                    .await;
+                if let Some(record) = record {
+                    let _ = store
+                        .compare_exchange(key, loaded.as_ref().map(|r| r.version.as_str()), &record)
+                        .await;
+                }
             }
             return Ok(projection);
         }
@@ -773,15 +823,17 @@ struct HistoricalMessage<'a> {
     structured: &'a Option<Value>,
 }
 
-fn history_turns(messages: &[Message]) -> Vec<Value> {
+fn history_turns(messages: &[Message], base_index: usize) -> (Vec<Value>, Vec<usize>) {
     let mut turns = Vec::new();
+    let mut turn_ends = Vec::new();
     let mut turn = Vec::new();
-    for message in messages {
+    for (offset, message) in messages.iter().enumerate() {
         if message.role == Role::System {
             continue;
         }
         if message.role == Role::User && !turn.is_empty() {
             turns.push(Value::Array(std::mem::take(&mut turn)));
+            turn_ends.push(base_index + offset);
         }
         turn.push(
             serde_json::to_value(HistoricalMessage {
@@ -797,8 +849,9 @@ fn history_turns(messages: &[Message]) -> Vec<Value> {
     }
     if !turn.is_empty() {
         turns.push(Value::Array(turn));
+        turn_ends.push(base_index + messages.len());
     }
-    turns
+    (turns, turn_ends)
 }
 
 #[derive(Clone, Copy)]
@@ -834,6 +887,49 @@ fn degraded_summary_text(previous: &str) -> String {
         previous.to_owned()
     } else {
         format!("{previous}\n\n{DEGRADED_SUMMARY}")
+    }
+}
+
+async fn summary_fits_budget(
+    text: &str,
+    summary_tokens: usize,
+    summary_bytes: usize,
+    label_tokens: usize,
+    input: &ContextReductionInput<'_>,
+) -> Result<bool, AgentError> {
+    if text.len() > summary_bytes {
+        return Ok(false);
+    }
+    let actual_tokens = input
+        .estimator
+        .message(
+            input.model,
+            &Message::user(format!("{SUMMARY_LABEL}{text}")),
+        )
+        .await?
+        .saturating_sub(label_tokens);
+    Ok(actual_tokens <= summary_tokens)
+}
+
+/// Deterministic failures can record degraded coverage over the failed prefix
+/// so subsequent assemblies do not repeat the doomed call. Transient or
+/// environment failures remain retryable on future assemblies.
+fn is_persistent_summary_failure(error: &AgentError) -> bool {
+    match error.primary() {
+        AgentError::Context(ContextError::BudgetExceeded(_)) => true,
+        AgentError::Model(model_error) => {
+            matches!(
+                model_error,
+                ModelError::ContextOverflow(_)
+                    | ModelError::InvalidOutput(_)
+                    | ModelError::Fatal(_)
+            ) || matches!(
+                model_error,
+                ModelError::Provider(provider)
+                    if provider.category == ProviderErrorCategory::Other
+            )
+        }
+        _ => false,
     }
 }
 
@@ -903,9 +999,9 @@ struct SummaryResponse {
     summary: String,
 }
 
-fn parse_summary(response: ChatResponse) -> Result<String, ContextError> {
+fn parse_summary(response: ChatResponse) -> Result<String, ModelError> {
     if !response.tool_calls.is_empty() {
-        return Err(ContextError::Other(
+        return Err(ModelError::InvalidOutput(
             "summary model unexpectedly requested tools".into(),
         ));
     }
@@ -920,23 +1016,24 @@ fn parse_summary(response: ChatResponse) -> Result<String, ContextError> {
                     .all(|b| matches!(b, ContentBlock::Text { .. })) =>
             {
                 serde_json::from_str(&response.content.text()).map_err(|_| {
-                    ContextError::Other("summary model returned invalid JSON".into())
+                    ModelError::InvalidOutput("summary model returned invalid JSON".into())
                 })?
             }
             _ => {
-                return Err(ContextError::Other(
+                return Err(ModelError::InvalidOutput(
                     "summary model returned unsupported mixed content".into(),
                 ));
             }
         }
     };
     let result: SummaryResponse = serde_json::from_value(value).map_err(|_| {
-        ContextError::Other("summary model returned an invalid summary schema".into())
+        ModelError::InvalidOutput("summary model returned an invalid summary schema".into())
     })?;
     if result.summary.trim().is_empty() {
-        return Err(ContextError::Other(
+        return Err(ModelError::InvalidOutput(
             "summary model returned an empty summary".into(),
         ));
     }
     Ok(result.summary)
 }
+

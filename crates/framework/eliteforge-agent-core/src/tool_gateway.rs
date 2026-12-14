@@ -347,9 +347,8 @@ impl crate::Tool for GatewaySearch {
         arguments: Value,
         context: &crate::RunContext,
     ) -> Result<crate::ToolOutput, crate::ToolError> {
-        let result = self.search_for_locale(
+        let result = self.search(
             arguments,
-            context.locale.as_deref().unwrap_or("en-US"),
             &|| context.is_cancelled(),
             &|id| context.is_tool_revoked(id),
         )?;
@@ -367,16 +366,6 @@ impl GatewaySearch {
     pub fn search(
         &self,
         arguments: Value,
-        is_cancelled: &dyn Fn() -> bool,
-        is_revoked: &dyn Fn(&str) -> bool,
-    ) -> Result<ToolSearchResult, crate::ToolError> {
-        self.search_for_locale(arguments, "en-US", is_cancelled, is_revoked)
-    }
-
-    pub fn search_for_locale(
-        &self,
-        arguments: Value,
-        locale: &str,
         is_cancelled: &dyn Fn() -> bool,
         is_revoked: &dyn Fn(&str) -> bool,
     ) -> Result<ToolSearchResult, crate::ToolError> {
@@ -415,7 +404,6 @@ impl GatewaySearch {
             domain.map(str::to_lowercase).as_deref(),
             &terms,
             limit,
-            locale,
             is_cancelled,
             is_revoked,
         )?;
@@ -432,7 +420,6 @@ impl GatewaySearch {
         domain: Option<&str>,
         terms: &[String],
         limit: usize,
-        locale: &str,
         is_cancelled: &dyn Fn() -> bool,
         is_revoked: &dyn Fn(&str) -> bool,
     ) -> Result<(Vec<ToolSearchEntry>, usize), crate::ToolError> {
@@ -446,7 +433,7 @@ impl GatewaySearch {
             if is_revoked(&descriptor.id) {
                 continue;
             }
-            let localized = descriptor.resolve_model_display(locale);
+            let resolved = descriptor.resolve_model_display();
             if domain.is_some_and(|domain| {
                 entry
                     .domain_code
@@ -458,7 +445,7 @@ impl GatewaySearch {
                 continue;
             }
             let description = if descriptor.model_display.is_some() {
-                localized.description.as_str()
+                resolved.description.as_str()
             } else {
                 entry
                     .summary_description
@@ -500,9 +487,8 @@ impl crate::Tool for GatewaySchema {
         arguments: Value,
         context: &crate::RunContext,
     ) -> Result<crate::ToolOutput, crate::ToolError> {
-        let result = self.schema_for_locale(
+        let result = self.schema(
             arguments,
-            context.locale.as_deref().unwrap_or("en-US"),
             &|| context.is_cancelled(),
             &|id| context.is_tool_revoked(id),
         )?;
@@ -518,16 +504,6 @@ impl GatewaySchema {
     pub fn schema(
         &self,
         arguments: Value,
-        is_cancelled: &dyn Fn() -> bool,
-        is_revoked: &dyn Fn(&str) -> bool,
-    ) -> Result<ToolSchemaResult, crate::ToolError> {
-        self.schema_for_locale(arguments, "en-US", is_cancelled, is_revoked)
-    }
-
-    pub fn schema_for_locale(
-        &self,
-        arguments: Value,
-        locale: &str,
         is_cancelled: &dyn Fn() -> bool,
         is_revoked: &dyn Fn(&str) -> bool,
     ) -> Result<ToolSchemaResult, crate::ToolError> {
@@ -550,9 +526,9 @@ impl GatewaySchema {
                     "Tool definition unavailable; use tool_search to confirm the exact authorized call_name",
                 )
             })?;
-        let localized = entry.descriptor.resolve_model_display(locale);
+        let resolved = entry.descriptor.resolve_model_display();
         let description = if entry.descriptor.model_display.is_some() {
-            localized.description
+            resolved.description
         } else {
             entry
                 .summary_description
@@ -560,9 +536,9 @@ impl GatewaySchema {
                 .unwrap_or(&entry.descriptor.description)
                 .clone()
         };
-        let input_schema = localized
+        let input_schema = resolved
             .model_input_schema
-            .unwrap_or(localized.input_schema);
+            .unwrap_or(resolved.input_schema);
         Ok(ToolSchemaResult {
             call_name: entry.descriptor.call_name.clone(),
             description,

@@ -20,8 +20,6 @@ use crate::host::RemoteAccessHost;
 pub const TOOL_ID: &str = "framework.remote-access.manage";
 /// Model-visible function name of the management tool.
 pub const TOOL_CALL_NAME: &str = "remote_access";
-/// Stable key for the localized, model-facing tool description.
-pub const TOOL_DESCRIPTION_KEY: &str = "framework.remote_access.manage.description";
 
 /// Replacement used for any token-like value.
 const MASK: &str = "***";
@@ -58,7 +56,7 @@ pub fn tool_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         TOOL_ID,
         TOOL_CALL_NAME,
-        TOOL_DESCRIPTION_KEY,
+        "Manage remote access for the host product.",
         input_schema(),
     )
     .with_display_resource(include_str!("../resources/tool-display.json"))

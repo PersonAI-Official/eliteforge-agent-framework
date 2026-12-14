@@ -36,23 +36,20 @@ enum Operation {
 }
 impl Operation {
     fn category(self) -> ToolCategory {
-        ToolCategory::keyed(
-            "document.media",
-            "plugin.tools.media.category.document_media",
-        )
+        ToolCategory::named("document.media", "Document and media tools")
     }
     fn descriptor(self) -> ToolDescriptor {
         let string = json!({"type":"string", "minLength":1});
         let (name, description, required, properties) = match self {
             Self::GenerateImage => (
                 "generate_image",
-                "plugin.personai.description.generate_image",
+                "Generate images from a prompt and return a task ID.",
                 vec!["prompt"],
                 json!({"prompt":string,"model":string,"size":string,"quality":string,"count":{"type":"integer","minimum":1,"maximum":10}}),
             ),
             Self::QueryImage => (
                 "query_image",
-                "plugin.personai.description.query_image",
+                "Check image generation progress and result URLs.",
                 vec!["task_id"],
                 json!({"task_id":string}),
             ),

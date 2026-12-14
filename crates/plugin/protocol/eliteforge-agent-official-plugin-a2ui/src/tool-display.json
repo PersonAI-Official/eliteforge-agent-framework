@@ -1,47 +1,22 @@
 {
-  "defaultLocale": "en-US",
   "tools": {
     "a2ui.publish": {
-      "en-US": {
-        "name": "A2Ui Publish",
-        "description": "Create, update or delete validated A2UI v0.9.1 surfaces. Choose Display for read-only reports or Reusable for repeated actions. Use the negotiated catalog, root component and complete envelopes; follow the a2ui-interface skill."
-      },
-      "zh-CN": {
-        "name": "展示交互界面",
-        "description": "创建或更新包含报告、图表和交互组件的界面。"
-      }
+      "name": "A2Ui Publish",
+      "description": "Create, update or delete validated A2UI v0.9.1 surfaces. Choose Display for read-only reports or Reusable for repeated actions. Use the negotiated catalog, root component and complete envelopes; follow the a2ui-interface skill."
     },
     "a2ui.request_input": {
-      "en-US": {
-        "name": "A2Ui Request Input",
-        "description": "Publish a schema-validated SubmitOnce form and wait for its response to resume this run. Use the negotiated catalog and bind submit context.response to the response data model. Follow the a2ui-interface skill."
-      },
-      "zh-CN": {
-        "name": "收集用户输入",
-        "description": "展示表单并等待用户提交，随后继续当前运行。"
-      }
+      "name": "A2Ui Request Input",
+      "description": "Publish a schema-validated SubmitOnce form and wait for its response to resume this run. Use the negotiated catalog and bind submit context.response to the response data model. Follow the a2ui-interface skill."
     }
   },
   "parameters": {
-    "en-US": {
-      "/properties/path": "File path",
-      "/properties/action": "Editing action",
-      "/properties/name": "Resource name",
-      "/properties/question": "Question to answer",
-      "/properties/message": "Message text",
-      "/properties/tool": "Tool call name",
-      "/properties/arguments": "Tool arguments",
-      "/properties/messages": "Complete v0.9.1 envelopes. Put surfaceId and components inside the operation, for example {\"version\":\"v0.9.1\",\"updateComponents\":{\"surfaceId\":\"form\",\"components\":[...]}}."
-    },
-    "zh-CN": {
-      "/properties/path": "文件路径",
-      "/properties/action": "编辑操作",
-      "/properties/name": "资源名称",
-      "/properties/question": "需要回答的问题",
-      "/properties/message": "消息内容",
-      "/properties/tool": "工具调用名称",
-      "/properties/arguments": "工具参数",
-      "/properties/messages": "提供完整的 v0.9.1 消息封套。surfaceId 和 components 应放在操作对象内，例如 {\"version\":\"v0.9.1\",\"updateComponents\":{\"surfaceId\":\"form\",\"components\":[...]}}。"
-    }
+    "/properties/path": "File path",
+    "/properties/action": "Editing action",
+    "/properties/name": "Resource name",
+    "/properties/question": "Question to answer",
+    "/properties/message": "Message text",
+    "/properties/tool": "Tool call name",
+    "/properties/arguments": "Tool arguments",
+    "/properties/messages": "Complete v0.9.1 envelopes. Put surfaceId and components inside the operation, for example {\"version\":\"v0.9.1\",\"updateComponents\":{\"surfaceId\":\"form\",\"components\":[...]}}."
   }
 }

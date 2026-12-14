@@ -128,10 +128,7 @@ pub fn media_tool_catalog() -> Vec<ToolDescriptor> {
 }
 
 pub fn media_tool_category() -> eliteforge_agent_core::ToolCategory {
-    eliteforge_agent_core::ToolCategory::keyed(
-        "document.media",
-        "plugin.tools.media.category.document_media",
-    )
+    eliteforge_agent_core::ToolCategory::named("document.media", "Document and media tools")
 }
 
 struct MediaProvider {

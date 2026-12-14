@@ -798,10 +798,7 @@ pub fn tool_descriptors() -> Vec<ToolDescriptor> {
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command).with_single_input()).collect()
 }
 pub fn tool_category() -> eliteforge_agent_core::ToolCategory {
-    eliteforge_agent_core::ToolCategory::keyed(
-        "interaction",
-        "plugin.a2ui.tool_category.interaction",
-    )
+    eliteforge_agent_core::ToolCategory::named("interaction", "Interaction tools")
 }
 #[async_trait]
 impl ToolProvider for A2uiService {

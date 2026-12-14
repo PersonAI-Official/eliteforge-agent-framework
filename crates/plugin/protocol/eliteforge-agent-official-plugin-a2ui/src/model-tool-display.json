@@ -1,20 +1,13 @@
 {
-  "defaultLocale": "en-US",
   "tools": {
     "a2ui.publish": {
-      "en-US": {
-        "description": "Create, update or delete validated A2UI v0.9.1 surfaces. Choose Display for read-only reports or Reusable for repeated actions. Use the negotiated catalog, root component and complete envelopes; follow the a2ui-interface skill."
-      }
+      "description": "Create, update or delete validated A2UI v0.9.1 surfaces. Choose Display for read-only reports or Reusable for repeated actions. Use the negotiated catalog, root component and complete envelopes; follow the a2ui-interface skill."
     },
     "a2ui.request_input": {
-      "en-US": {
-        "description": "Publish a schema-validated SubmitOnce form and wait for its response to resume this run. Use the negotiated catalog and bind submit context.response to the response data model. Follow the a2ui-interface skill."
-      }
+      "description": "Publish a schema-validated SubmitOnce form and wait for its response to resume this run. Use the negotiated catalog and bind submit context.response to the response data model. Follow the a2ui-interface skill."
     }
   },
   "parameters": {
-    "en-US": {
-      "/properties/messages": "Complete v0.9.1 envelopes. Put surfaceId and components inside the operation, for example {\"version\":\"v0.9.1\",\"updateComponents\":{\"surfaceId\":\"form\",\"components\":[...]}}."
-    }
+    "/properties/messages": "Complete v0.9.1 envelopes. Put surfaceId and components inside the operation, for example {\"version\":\"v0.9.1\",\"updateComponents\":{\"surfaceId\":\"form\",\"components\":[...]}}."
   }
 }

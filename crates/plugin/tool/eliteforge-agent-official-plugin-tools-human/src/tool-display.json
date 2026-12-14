@@ -1,27 +1,13 @@
 {
-  "defaultLocale": "en-US",
   "tools": {
     "human.ask_user": {
-      "en-US": {
-        "name": "Human Ask",
-        "description": "Ask the user 1-3 short questions with choices. This ends the current run. Use the answer to plan the next step."
-      },
-      "zh-CN": {
-        "name": "询问用户",
-        "description": "向用户提出问题并等待回答。"
-      }
+      "name": "Human Ask",
+      "description": "Ask the user 1-3 short questions with choices. This ends the current run. Use the answer to plan the next step."
     }
   },
   "parameters": {
-    "en-US": {
-      "/properties/pattern": "Search expression",
-      "/properties/question": "Question to answer",
-      "/properties/text": "Text content"
-    },
-    "zh-CN": {
-      "/properties/pattern": "搜索表达式",
-      "/properties/question": "需要回答的问题",
-      "/properties/text": "文本内容"
-    }
+    "/properties/pattern": "Search expression",
+    "/properties/question": "Question to answer",
+    "/properties/text": "Text content"
   }
 }

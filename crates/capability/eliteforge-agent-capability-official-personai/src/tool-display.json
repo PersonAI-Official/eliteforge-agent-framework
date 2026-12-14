@@ -1,55 +1,26 @@
 {
-  "defaultLocale": "en-US",
   "tools": {
     "personai.generate_image": {
-      "en-US": {
-        "name": "Personai Generate Image",
-        "description": "Generate images from a prompt and return a task ID."
-      },
-      "zh-CN": {
-        "name": "生成图片",
-        "description": "按提示词生成图片，返回可查询进度的任务编号。"
-      }
+      "name": "Personai Generate Image",
+      "description": "Generate images from a prompt and return a task ID."
     },
     "personai.query_image": {
-      "en-US": {
-        "name": "Personai Query Image",
-        "description": "Check image generation progress and result URLs."
-      },
-      "zh-CN": {
-        "name": "查询图片任务",
-        "description": "查看图片生成任务的状态、进度和结果链接。"
-      }
+      "name": "Personai Query Image",
+      "description": "Check image generation progress and result URLs."
     }
   },
   "parameters": {
-    "en-US": {
-      "/properties/limit": "Maximum results",
-      "/properties/data": "Input text",
-      "/properties/content": "File text",
-      "/properties/url": "Webpage URL",
-      "/properties/name": "Resource name",
-      "/properties/prompt": "Generation instructions",
-      "/properties/model": "Model name",
-      "/properties/image_url": "Image URL",
-      "/properties/image_base64": "Base64 image content",
-      "/properties/text": "Text content",
-      "/properties/tool": "Tool call name",
-      "/properties/arguments": "Tool arguments"
-    },
-    "zh-CN": {
-      "/properties/limit": "最多返回条数",
-      "/properties/data": "输入文本",
-      "/properties/content": "文件文本",
-      "/properties/url": "网页链接",
-      "/properties/name": "资源名称",
-      "/properties/prompt": "生成要求",
-      "/properties/model": "模型名称",
-      "/properties/image_url": "图片链接",
-      "/properties/image_base64": "Base64 图片内容",
-      "/properties/text": "文本内容",
-      "/properties/tool": "工具调用名称",
-      "/properties/arguments": "工具参数"
-    }
+    "/properties/limit": "Maximum results",
+    "/properties/data": "Input text",
+    "/properties/content": "File text",
+    "/properties/url": "Webpage URL",
+    "/properties/name": "Resource name",
+    "/properties/prompt": "Generation instructions",
+    "/properties/model": "Model name",
+    "/properties/image_url": "Image URL",
+    "/properties/image_base64": "Base64 image content",
+    "/properties/text": "Text content",
+    "/properties/tool": "Tool call name",
+    "/properties/arguments": "Tool arguments"
   }
 }

@@ -283,7 +283,7 @@ pub struct ToolDescriptor {
     /// Human-facing plugin resources; excluded from model function projections.
     #[serde(default)]
     pub display: Option<crate::ToolDisplayMetadata>,
-    /// Per-locale instructions and schema descriptions sent to the model.
+    /// Model-facing instructions and schema descriptions sent to the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_display: Option<crate::ToolDisplayMetadata>,
     /// Dynamic values substituted into the selected model display resource.
@@ -1363,23 +1363,10 @@ impl ToolCategory {
             names,
         }
     }
-    pub fn keyed(code: impl Into<String>, name_key: impl Into<crate::I18nKey>) -> Self {
-        Self {
-            code: code.into(),
-            name_key: Some(name_key.into()),
-            names: Default::default(),
-        }
-    }
-    pub fn localized(
-        code: impl Into<String>,
-        zh: impl Into<String>,
-        en: impl Into<String>,
-    ) -> Self {
+    pub fn named(code: impl Into<String>, name: impl Into<String>) -> Self {
         Self::new(
             code,
-            [("zh-CN".into(), zh.into()), ("en-US".into(), en.into())]
-                .into_iter()
-                .collect(),
+            [("en-US".into(), name.into())].into_iter().collect(),
         )
     }
 }

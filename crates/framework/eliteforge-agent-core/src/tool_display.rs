@@ -1,5 +1,5 @@
-//! Plugin-owned, human-facing tool resources. Resolution never mutates the
-//! descriptor used for model calls, validation, admission or execution.
+//! Plugin-owned, human-facing and model-facing tool resources. Resolution never
+//! mutates schema types, constraints or property names.
 use crate::ToolDescriptor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,20 +7,15 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ToolDisplayText {
+pub struct ToolDisplayMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// JSON pointers to schema nodes, e.g. /properties/path. Only description
     /// text is replaced; types, constraints and property names stay unchanged.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolDisplayMetadata {
-    pub default_locale: String,
-    pub locales: BTreeMap<String, ToolDisplayText>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,98 +27,94 @@ pub struct ResolvedToolDisplay {
 
 impl ToolDisplayMetadata {
     fn replace_text(&mut self, from: &str, to: &str) {
-        for text in self.locales.values_mut() {
-            if let Some(name) = &mut text.name {
-                *name = name.replace(from, to);
-            }
-            if let Some(description) = &mut text.description {
-                *description = description.replace(from, to);
-            }
-            for description in text.parameters.values_mut() {
-                *description = description.replace(from, to);
-            }
+        if let Some(name) = &mut self.name {
+            *name = name.replace(from, to);
+        }
+        if let Some(description) = &mut self.description {
+            *description = description.replace(from, to);
+        }
+        for description in self.parameters.values_mut() {
+            *description = description.replace(from, to);
         }
     }
 
-    fn texts(&self, accept_language: &str) -> Vec<&ToolDisplayText> {
-        let mut preferences = accept_language
-            .split(',')
-            .enumerate()
-            .filter_map(|(index, item)| {
-                let mut parts = item.trim().split(';');
-                let locale = parts.next()?.trim();
-                let quality = parts
-                    .find_map(|p| p.trim().strip_prefix("q="))
-                    .map_or(Some(1.0), |q| q.parse::<f32>().ok())?;
-                (quality > 0.0 && quality <= 1.0).then_some((locale, quality, index))
-            })
-            .collect::<Vec<_>>();
-        preferences.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
-        let mut result = Vec::new();
-        for (locale, _, _) in preferences {
-            if let Some((_, text)) = self
-                .locales
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(locale))
-            {
-                result.push(text);
-            } else {
-                let language = locale.split('-').next().unwrap_or(locale);
-                if let Some((_, text)) = self.locales.iter().find(|(key, _)| {
-                    key.split('-')
-                        .next()
-                        .is_some_and(|l| l.eq_ignore_ascii_case(language))
-                }) {
-                    result.push(text);
-                }
-            }
-        }
-        if let Some(text) = self.locales.get(&self.default_locale) {
-            result.push(text);
-        }
-        result
-    }
-    pub fn resolve(
-        &self,
-        locale: &str,
-        name: &str,
-        description: &str,
-        schema: &Value,
-    ) -> ResolvedToolDisplay {
-        let texts = self.texts(locale);
+    pub fn resolve(&self, name: &str, description: &str, schema: &Value) -> ResolvedToolDisplay {
         let mut input_schema = schema.clone();
-        // Lower-priority resources first, so missing fields fall back separately.
-        for text in texts.iter().rev() {
-            for (pointer, description) in &text.parameters {
-                let item_pointer = format!("/properties/items/items{pointer}");
-                let node = if input_schema.pointer(pointer).is_some() {
-                    input_schema.pointer_mut(pointer)
-                } else {
-                    input_schema.pointer_mut(&item_pointer)
-                };
-                if let Some(node) = node.and_then(Value::as_object_mut) {
-                    node.insert("description".into(), description.clone().into());
-                }
+        for (pointer, param_description) in &self.parameters {
+            let item_pointer = format!("/properties/items/items{pointer}");
+            let node = if input_schema.pointer(pointer).is_some() {
+                input_schema.pointer_mut(pointer)
+            } else {
+                input_schema.pointer_mut(&item_pointer)
+            };
+            if let Some(node) = node.and_then(Value::as_object_mut) {
+                node.insert("description".into(), param_description.clone().into());
             }
         }
         ResolvedToolDisplay {
-            name: texts
-                .iter()
-                .find_map(|t| t.name.as_ref())
-                .cloned()
-                .unwrap_or_else(|| name.into()),
-            description: texts
-                .iter()
-                .find_map(|t| t.description.as_ref())
-                .cloned()
+            name: self.name.clone().unwrap_or_else(|| name.into()),
+            description: self
+                .description
+                .clone()
                 .unwrap_or_else(|| description.into()),
             input_schema,
         }
     }
 }
 
+fn load_display_resource(tool_id: &str, resource: &'static str) -> Option<ToolDisplayMetadata> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Resource {
+        tools: BTreeMap<String, ToolDisplayMetadata>,
+        #[serde(default)]
+        parameters: BTreeMap<String, String>,
+        #[serde(default)]
+        tool_parameters: BTreeMap<String, BTreeMap<String, String>>,
+    }
+    type Resources = std::collections::HashMap<&'static str, std::sync::Arc<Resource>>;
+    static RESOURCES: std::sync::OnceLock<std::sync::RwLock<Resources>> =
+        std::sync::OnceLock::new();
+    let cache = RESOURCES.get_or_init(Default::default);
+    let cached = cache
+        .read()
+        .expect("tool display resources")
+        .get(resource)
+        .cloned();
+    let resource = if let Some(cached) = cached {
+        cached
+    } else {
+        cache
+            .write()
+            .expect("tool display resources")
+            .entry(resource)
+            .or_insert_with(|| {
+                std::sync::Arc::new(
+                    serde_json::from_str::<Resource>(resource)
+                        .expect("invalid bundled tool display resource"),
+                )
+            })
+            .clone()
+    };
+    let mut metadata = resource.tools.get(tool_id)?.clone();
+    for (pointer, description) in &resource.parameters {
+        metadata
+            .parameters
+            .entry(pointer.clone())
+            .or_insert_with(|| description.clone());
+    }
+    if let Some(parameters) = resource.tool_parameters.get(tool_id) {
+        for (pointer, description) in parameters {
+            metadata
+                .parameters
+                .insert(pointer.clone(), description.clone());
+        }
+    }
+    Some(metadata)
+}
+
 impl ToolDescriptor {
-    /// Replace references in localized model/UI text as well as the fallback.
+    /// Replace references in model/UI text as well as the fallback.
     /// Hosts use this when a stable tool call name is assigned an alias.
     pub fn replace_display_text(&mut self, from: &str, to: &str) {
         self.description = self.description.replace(from, to);
@@ -139,94 +130,36 @@ impl ToolDescriptor {
         self.display = Some(display);
         self
     }
-    /// Attach a bundled plugin resource keyed by stable tool ID. Malformed
-    /// resources are programming errors; remote metadata uses normal serde validation.
+
+    /// Attach a bundled UI display resource keyed by stable tool ID.
     pub fn with_display_resource(mut self, resource: &'static str) -> Self {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Resource {
-            default_locale: String,
-            tools: BTreeMap<String, BTreeMap<String, ToolDisplayText>>,
-            #[serde(default)]
-            parameters: BTreeMap<String, BTreeMap<String, String>>,
-            #[serde(default)]
-            tool_parameters: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
-        }
-        // Only immutable bundled resources are cached. Localized results are
-        // always resolved per request and are never shared between languages.
-        type Resources = std::collections::HashMap<&'static str, std::sync::Arc<Resource>>;
-        static RESOURCES: std::sync::OnceLock<std::sync::RwLock<Resources>> =
-            std::sync::OnceLock::new();
-        let cache = RESOURCES.get_or_init(Default::default);
-        let cached = cache
-            .read()
-            .expect("tool display resources")
-            .get(resource)
-            .cloned();
-        let resource = if let Some(cached) = cached {
-            cached
-        } else {
-            cache
-                .write()
-                .expect("tool display resources")
-                .entry(resource)
-                .or_insert_with(|| {
-                    std::sync::Arc::new(
-                        serde_json::from_str::<Resource>(resource)
-                            .expect("invalid bundled tool display resource"),
-                    )
-                })
-                .clone()
-        };
-        if let Some(locales) = resource.tools.get(&self.id) {
-            let mut locales = locales.clone();
-            for (locale, parameters) in &resource.parameters {
-                let text = locales.entry(locale.clone()).or_default();
-                for (pointer, description) in parameters {
-                    text.parameters
-                        .entry(pointer.clone())
-                        .or_insert_with(|| description.clone());
-                }
-            }
-            if let Some(parameters_by_locale) = resource.tool_parameters.get(&self.id) {
-                for (locale, parameters) in parameters_by_locale {
-                    let text = locales.entry(locale.clone()).or_default();
-                    for (pointer, description) in parameters {
-                        text.parameters.insert(pointer.clone(), description.clone());
-                    }
-                }
-            }
-            self.display = Some(ToolDisplayMetadata {
-                default_locale: resource.default_locale.clone(),
-                locales,
-            });
+        if let Some(display) = load_display_resource(&self.id, resource) {
+            self.display = Some(display);
         }
         self
     }
-    /// Keep English model instructions separate from translated UI text.
-    pub fn with_model_display(mut self, mut display: ToolDisplayMetadata) -> Self {
-        display.locales.retain(|locale, _| locale == "en-US");
-        display.default_locale = "en-US".into();
+
+    /// Keep model instructions separate from human-facing UI text.
+    pub fn with_model_display(mut self, display: ToolDisplayMetadata) -> Self {
         self.model_display = Some(display);
         self
     }
+
     /// Add a per-run value for a `%{name}` placeholder in model display text.
     pub fn with_model_display_arg(mut self, name: impl Into<String>, value: impl ToString) -> Self {
         self.model_display_args
             .insert(name.into(), value.to_string());
         self
     }
+
+    /// Attach a bundled model instruction resource keyed by stable tool ID.
     pub fn with_model_display_resource(mut self, resource: &'static str) -> Self {
-        match self.clone().with_display_resource(resource).display {
-            Some(display) => self.with_model_display(display),
-            None => {
-                self.model_display = None;
-                self
-            }
-        }
+        self.model_display = load_display_resource(&self.id, resource);
+        self
     }
+
     /// Resolve model descriptions and substitute per-call arguments.
-    pub fn resolve_model_display(&self, locale: &str) -> Self {
+    pub fn resolve_model_display(&self) -> Self {
         let Some(display) = &self.model_display else {
             return self.clone();
         };
@@ -235,7 +168,7 @@ impl ToolDescriptor {
             .model_input_schema
             .as_ref()
             .unwrap_or(&self.input_schema);
-        let mut text = display.resolve(locale, &self.call_name, &self.description, schema);
+        let mut text = display.resolve(&self.call_name, &self.description, schema);
         resolved.description = substitute_model_args(&text.description, &self.model_display_args);
         substitute_schema_descriptions(&mut text.input_schema, &self.model_display_args);
         if self.model_input_schema.is_some() {
@@ -247,14 +180,10 @@ impl ToolDescriptor {
         resolved.model_display_args.clear();
         resolved
     }
-    pub fn resolve_display(&self, locale: &str) -> ResolvedToolDisplay {
+
+    pub fn resolve_display(&self) -> ResolvedToolDisplay {
         match &self.display {
-            Some(display) => display.resolve(
-                locale,
-                &self.call_name,
-                &self.description,
-                &self.input_schema,
-            ),
+            Some(display) => display.resolve(&self.call_name, &self.description, &self.input_schema),
             None => ResolvedToolDisplay {
                 name: self.call_name.clone(),
                 description: self.description.clone(),

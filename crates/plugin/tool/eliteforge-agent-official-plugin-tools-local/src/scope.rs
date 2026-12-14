@@ -266,9 +266,9 @@ impl ToolProvider for ScopedLocalTools {
             )
             .map_err(|error| AgentError::ToolSetup(error.to_string()))?;
         for binding in &mut bindings {
-            binding.category = Some(eliteforge_agent_core::ToolCategory::keyed(
+            binding.category = Some(eliteforge_agent_core::ToolCategory::named(
                 "system.command",
-                "plugin.tools.local.category.system_command",
+                "System command tools",
             ));
             binding.executor = Arc::new(InvocationScopedTool {
                 descriptor: binding.descriptor.clone(),

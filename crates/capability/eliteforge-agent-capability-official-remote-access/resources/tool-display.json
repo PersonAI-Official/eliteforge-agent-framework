@@ -1,25 +1,12 @@
 {
-  "defaultLocale": "en-US",
   "tools": {
     "framework.remote-access.manage": {
-      "en-US": {
-        "name": "Remote access",
-        "description": "Manage remote access for the host product. Use status to inspect configuration, pairing to inspect connection details, rotate to replace the pairing token, and enable or disable to change availability. State-changing actions require explicit user consent and confirm: true. Pairing tokens and token-bearing URIs are never returned to the model. For pairing instructions, direct the user to the desktop settings."
-      },
-      "zh-CN": {
-        "name": "远程访问",
-        "description": "管理宿主产品的远程访问。使用 status 查看配置，pairing 查看连接信息，rotate 更换配对令牌，enable 或 disable 更改远程访问状态。更改状态前必须获得用户明确同意并传入 confirm: true。配对令牌及包含令牌的 URI 不会返回给模型。查询配对方式时，引导用户前往桌面端设置页。"
-      }
+      "name": "Remote access",
+      "description": "Manage remote access for the host product. Use status to inspect configuration, pairing to inspect connection details, rotate to replace the pairing token, and enable or disable to change availability. State-changing actions require explicit user consent and confirm: true. Pairing tokens and token-bearing URIs are never returned to the model. For pairing instructions, direct the user to the desktop settings."
     }
   },
   "parameters": {
-    "en-US": {
-      "/properties/action": "Action to perform. rotate, enable, and disable change remote-access state.",
-      "/properties/confirm": "Set to true only after the user explicitly approves a state-changing action. Ignored by other actions."
-    },
-    "zh-CN": {
-      "/properties/action": "要执行的操作。rotate、enable 和 disable 会改变远程访问状态。",
-      "/properties/confirm": "仅在用户明确同意更改状态后设为 true。其他操作会忽略此字段。"
-    }
+    "/properties/action": "Action to perform. rotate, enable, and disable change remote-access state.",
+    "/properties/confirm": "Set to true only after the user explicitly approves a state-changing action. Ignored by other actions."
   }
 }

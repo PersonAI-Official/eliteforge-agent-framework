@@ -107,10 +107,7 @@ pub fn local_tool_catalog_metadata() -> Vec<eliteforge_agent_core::ToolCatalogEn
 }
 
 fn local_tool_category() -> eliteforge_agent_core::ToolCategory {
-    eliteforge_agent_core::ToolCategory::keyed(
-        "system.command",
-        "plugin.tools.local.category.system_command",
-    )
+    eliteforge_agent_core::ToolCategory::named("system.command", "System command tools")
 }
 
 /// Directory-confined file reading, listing and search.
@@ -160,9 +157,9 @@ impl ToolProvider for ReadOnlyFileSystemPlugin {
             )
             .into_iter()
             .map(|tool| {
-                tool.with_category(eliteforge_agent_core::ToolCategory::keyed(
+                tool.with_category(eliteforge_agent_core::ToolCategory::named(
                     "system.command",
-                    "plugin.tools.local.category.system_command",
+                    "System command tools",
                 ))
             })
             .collect(),
@@ -244,9 +241,9 @@ impl ToolProvider for WriteFileSystemPlugin {
             )
             .into_iter()
             .map(|tool| {
-                tool.with_category(eliteforge_agent_core::ToolCategory::keyed(
+                tool.with_category(eliteforge_agent_core::ToolCategory::named(
                     "system.command",
-                    "plugin.tools.local.category.system_command",
+                    "System command tools",
                 ))
             })
             .collect(),
@@ -313,9 +310,9 @@ impl ToolProvider for SystemCommandTools {
             tools::system_command_bindings(self.config.clone(), self.tasks.clone())
                 .into_iter()
                 .map(|tool| {
-                    tool.with_category(eliteforge_agent_core::ToolCategory::keyed(
+                    tool.with_category(eliteforge_agent_core::ToolCategory::named(
                         "system.command",
-                        "plugin.tools.local.category.system_command",
+                        "System command tools",
                     ))
                 })
                 .collect(),

@@ -1,181 +1,75 @@
 {
-  "defaultLocale": "en-US",
   "tools": {
     "agent.get": {
-      "en-US": {
-        "name": "Agent Get",
-        "description": "Read detailed configuration for one authorized Agent from the current directory. Query only; does not start an Agent or change its configuration."
-      },
-      "zh-CN": {
-        "name": "查看智能体",
-        "description": "查看当前目录中一个已授权智能体的详细配置。"
-      }
+      "name": "Agent Get",
+      "description": "Read detailed configuration for one authorized Agent from the current directory. Query only; does not start an Agent or change its configuration."
     },
     "agent.ask_caller": {
-      "en-US": {
-        "name": "Agent Ask Caller",
-        "description": "Ask the agent that invoked this child or thread for missing information or a decision, then suspend this run. Pass question and optionally answer_schema (JSON Schema; defaults to a nonempty string). The caller receives an interaction ID through agent_spawn, child_wait or thread_wait and resumes this same conversation with child_answer or thread_answer. This does not ask the human user; the caller must ask the user separately when needed. Available only inside delegated children and threads."
-      },
-      "zh-CN": {
-        "name": "询问上级智能体",
-        "description": "向分派当前任务的智能体请求信息或决定，回答后继续执行。"
-      }
+      "name": "Agent Ask Caller",
+      "description": "Ask the agent that invoked this child or thread for missing information or a decision, then suspend this run. Pass question and optionally answer_schema (JSON Schema; defaults to a nonempty string). The caller receives an interaction ID through agent_spawn, child_wait or thread_wait and resumes this same conversation with child_answer or thread_answer. This does not ask the human user; the caller must ask the user separately when needed. Available only inside delegated children and threads."
     },
     "agent.spawn": {
-      "en-US": {
-        "name": "Agent Spawn",
-        "description": "Delegate one focused task to a child run. Default (background=false) waits inline for the child result; the child inherits your run's cancellation and deadline. Set background=true when the task can run in parallel: the child runs detached with its own deadline, the tool returns a child_run_id immediately, and you continue other work. Collect a detached result with child_wait when needed; its completion is also notified to you, so do not poll. Step and tool-call limits are resolved by the host from the target Agent configuration; do not set them in the task unless the user explicitly requests a task constraint. If the child calls ask_caller, the result has status AwaitingInput, child_run_id and interactions; answer with child_answer and collect with child_wait. Work that must survive the current turn, cross sessions or wait for user decisions belongs in thread_create, not a background spawn."
-      },
-      "zh-CN": {
-        "name": "分派子任务",
-        "description": "将任务交给指定智能体，可等待结果或在后台运行。"
-      }
+      "name": "Agent Spawn",
+      "description": "Delegate one focused task to a child run. Default (background=false) waits inline for the child result; the child inherits your run's cancellation and deadline. Set background=true when the task can run in parallel: the child runs detached with its own deadline, the tool returns a child_run_id immediately, and you continue other work. Collect a detached result with child_wait when needed; its completion is also notified to you, so do not poll. Step and tool-call limits are resolved by the host from the target Agent configuration; do not set them in the task unless the user explicitly requests a task constraint. If the child calls ask_caller, the result has status AwaitingInput, child_run_id and interactions; answer with child_answer and collect with child_wait. Work that must survive the current turn, cross sessions or wait for user decisions belongs in thread_create, not a background spawn."
     },
     "child.answer": {
-      "en-US": {
-        "name": "Child Answer",
-        "description": "Answer a pending interaction of a child run and resume its original checkpoint. Use an interaction_id returned by agent_spawn or child_wait, and an answer matching response_schema. The child keeps its child_run_id and conversation. Do not use child_send to answer a paused interaction."
-      },
-      "zh-CN": {
-        "name": "回答子任务",
-        "description": "回答子任务中待处理的交互，从原检查点恢复运行。使用 agent_spawn 或 child_wait 返回的准确 interaction_id，并按 response_schema 提交 answer；保留原有 child_run_id 和会话。不要使用 child_send 回答已暂停的交互。"
-      }
+      "name": "Child Answer",
+      "description": "Answer a pending interaction of a child run and resume its original checkpoint. Use an interaction_id returned by agent_spawn or child_wait, and an answer matching response_schema. The child keeps its child_run_id and conversation. Do not use child_send to answer a paused interaction."
     },
     "thread.answer": {
-      "en-US": {
-        "name": "Thread Answer",
-        "description": "Answer an AwaitingInput interaction returned by thread_wait and resume the independent thread from its original checkpoint. Pass the exact interaction_id and an answer matching response_schema; the session_id remains unchanged. Do not use thread_send to answer a paused interaction."
-      },
-      "zh-CN": {
-        "name": "回答独立线程",
-        "description": "回答 thread_wait 返回的 AwaitingInput 交互，从原检查点恢复独立线程。使用准确的 interaction_id，并按 response_schema 提交 answer，保持 session_id 不变。不要使用 thread_send 回答已暂停的交互。"
-      }
+      "name": "Thread Answer",
+      "description": "Answer an AwaitingInput interaction returned by thread_wait and resume the independent thread from its original checkpoint. Pass the exact interaction_id and an answer matching response_schema; the session_id remains unchanged. Do not use thread_send to answer a paused interaction."
     },
     "child.cancel": {
-      "en-US": {
-        "name": "Child Cancel",
-        "description": "Request cancellation of one detached child run. Collect its terminal status with child_wait afterwards."
-      },
-      "zh-CN": {
-        "name": "取消子任务",
-        "description": "请求取消一个独立运行的子任务；之后使用 child_wait 获取其最终状态。"
-      }
+      "name": "Child Cancel",
+      "description": "Request cancellation of one detached child run. Collect its terminal status with child_wait afterwards."
     },
     "child.list": {
-      "en-US": {
-        "name": "Child List",
-        "description": "List detached child runs started by the current agent identity that are still addressable, including finished ones whose result has not been collected."
-      },
-      "zh-CN": {
-        "name": "列出子任务",
-        "description": "列出由当前智能体身份启动且仍可访问的独立子运行，包括已完成但结果尚未领取的运行。"
-      }
+      "name": "Child List",
+      "description": "List detached child runs started by the current agent identity that are still addressable, including finished ones whose result has not been collected."
     },
     "thread.list": {
-      "en-US": {
-        "name": "Thread List",
-        "description": "List independent threads available to the current agent identity."
-      },
-      "zh-CN": {
-        "name": "列出独立线程",
-        "description": "列出当前智能体身份可访问的独立线程。"
-      }
+      "name": "Thread List",
+      "description": "List independent threads available to the current agent identity."
     },
     "child.read": {
-      "en-US": {
-        "name": "Child Read",
-        "description": "Read the summary and recent messages of one detached child run."
-      },
-      "zh-CN": {
-        "name": "读取子任务",
-        "description": "读取一个独立子运行的摘要和最近消息。"
-      }
+      "name": "Child Read",
+      "description": "Read the summary and recent messages of one detached child run."
     },
     "thread.read": {
-      "en-US": {
-        "name": "Thread Read",
-        "description": "Read recent messages and status from an independent thread."
-      },
-      "zh-CN": {
-        "name": "读取独立线程",
-        "description": "读取独立线程的最近消息和状态。"
-      }
+      "name": "Thread Read",
+      "description": "Read recent messages and status from an independent thread."
     },
     "child.send": {
-      "en-US": {
-        "name": "Child Send",
-        "description": "Queue one steering message for a running detached child run. The child receives it at its next steering boundary; no result is returned here."
-      },
-      "zh-CN": {
-        "name": "发送消息给子任务",
-        "description": "向运行中的独立子任务排队发送一条指导消息；子任务在下一次接收指导时读取，本调用不返回任务结果。"
-      }
+      "name": "Child Send",
+      "description": "Queue one steering message for a running detached child run. The child receives it at its next steering boundary; no result is returned here."
     },
     "thread.send": {
-      "en-US": {
-        "name": "Thread Send",
-        "description": "Send a new message to an existing independent thread and start its next run."
-      },
-      "zh-CN": {
-        "name": "发送消息给独立线程",
-        "description": "向现有独立线程发送新消息，并启动其下一次运行。"
-      }
+      "name": "Thread Send",
+      "description": "Send a new message to an existing independent thread and start its next run."
     },
     "child.wait": {
-      "en-US": {
-        "name": "Child Wait",
-        "description": "Wait for an addressable child started by agent_spawn and return its result. AwaitingInput includes interactions with IDs, questions and response schemas; answer them with child_answer, then wait again. Completed is the final result. Background completion is normally notified to you, so wait only when needed."
-      },
-      "zh-CN": {
-        "name": "等待子任务",
-        "description": "等待 agent_spawn 创建的可恢复子运行。AwaitingInput 返回 interactions，包含交互标识、问题和回答格式；使用 child_answer 回答后再等待。Completed 才是最终完成结果。后台完成通常会收到通知，仅在需要结果时等待。"
-      }
+      "name": "Child Wait",
+      "description": "Wait for an addressable child started by agent_spawn and return its result. AwaitingInput includes interactions with IDs, questions and response schemas; answer them with child_answer, then wait again. Completed is the final result. Background completion is normally notified to you, so wait only when needed."
     },
     "thread.wait": {
-      "en-US": {
-        "name": "Thread Wait",
-        "description": "Wait for an independent thread run and return its result."
-      },
-      "zh-CN": {
-        "name": "等待独立线程",
-        "description": "等待独立线程的一次运行并返回结果。AwaitingInput 的 interactions 包含交互标识、问题和回答格式；使用 thread_answer 回答后再等待。"
-      }
+      "name": "Thread Wait",
+      "description": "Wait for an independent thread run and return its result."
     },
     "thread.create": {
-      "en-US": {
-        "name": "Thread Create",
-        "description": "Start an independent, durable agent thread for work that must outlive the current turn, keep its own conversation across messages, or wait for user decisions and notifications. Returns immediately; continue other work, then use thread_wait when its result is needed. For same-session parallel delegation use agent_spawn with background=true instead."
-      },
-      "zh-CN": {
-        "name": "创建独立线程",
-        "description": "为需要跨当前轮次持续运行、跨消息保留独立会话，或等待用户决策与通知的工作启动持久的独立智能体线程。工具立即返回；继续其他工作，在需要结果时使用 thread_wait。同一会话内的并行分派应改用 background=true 的 agent_spawn。"
-      }
+      "name": "Thread Create",
+      "description": "Start an independent, durable agent thread for work that must outlive the current turn, keep its own conversation across messages, or wait for user decisions and notifications. Returns immediately; continue other work, then use thread_wait when its result is needed. For same-session parallel delegation use agent_spawn with background=true instead."
     },
     "thread.close": {
-      "en-US": {
-        "name": "Thread Close",
-        "description": "Close a finished or paused independent thread and release its in-process registry capacity."
-      },
-      "zh-CN": {
-        "name": "关闭独立线程",
-        "description": "关闭已完成或已暂停的独立线程，释放其进程内注册容量。"
-      }
+      "name": "Thread Close",
+      "description": "Close a finished or paused independent thread and release its in-process registry capacity."
     }
   },
   "parameters": {
-    "en-US": {
-      "/properties/limit": "Maximum results",
-      "/properties/content": "File text",
-      "/properties/question": "Question to answer",
-      "/properties/task": "Task instructions",
-      "/properties/message": "Message text"
-    },
-    "zh-CN": {
-      "/properties/limit": "最多返回条数",
-      "/properties/content": "文件文本",
-      "/properties/question": "需要回答的问题",
-      "/properties/task": "任务说明",
-      "/properties/message": "消息内容"
-    }
+    "/properties/limit": "Maximum results",
+    "/properties/content": "File text",
+    "/properties/question": "Question to answer",
+    "/properties/task": "Task instructions",
+    "/properties/message": "Message text"
   }
 }

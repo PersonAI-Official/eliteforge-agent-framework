@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub fn web_tool_category() -> ToolCategory {
-    ToolCategory::keyed("network", "plugin.tools.web.category.network")
+    ToolCategory::named("network", "Web retrieval tools")
 }
 
 /// Hosts can implement a different authenticated search service.

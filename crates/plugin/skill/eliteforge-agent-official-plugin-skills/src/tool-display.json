@@ -1,45 +1,20 @@
 {
-  "defaultLocale": "en-US",
   "tools": {
     "skills.load": {
-      "en-US": {
-        "name": "Skills Load",
-        "description": "Load one enabled skill's complete SKILL.md instructions and its resource file list. Load a skill before following its instructions."
-      },
-      "zh-CN": {
-        "name": "加载技能",
-        "description": "读取已启用技能的使用说明及资源列表。"
-      }
+      "name": "Skills Load",
+      "description": "Load one enabled skill's complete SKILL.md instructions and its resource file list. Load a skill before following its instructions."
     },
     "skills.read_resource": {
-      "en-US": {
-        "name": "Skills Read Resource",
-        "description": "Read one UTF-8 resource listed by an enabled skill. Use skill_load when you need the skill instructions or resource paths."
-      },
-      "zh-CN": {
-        "name": "读取技能资源",
-        "description": "读取已启用技能中的文本资源。"
-      }
+      "name": "Skills Read Resource",
+      "description": "Read one UTF-8 resource listed by an enabled skill. Use skill_load when you need the skill instructions or resource paths."
     },
     "skills.diagnostics": {
-      "en-US": {
-        "name": "Skills Diagnostics",
-        "description": "Read non-fatal discovery problems for configured skill directories."
-      },
-      "zh-CN": {
-        "name": "查看技能诊断",
-        "description": "查看技能目录中的发现和配置问题。"
-      }
+      "name": "Skills Diagnostics",
+      "description": "Read non-fatal discovery problems for configured skill directories."
     }
   },
   "parameters": {
-    "en-US": {
-      "/properties/path": "File path",
-      "/properties/name": "Resource name"
-    },
-    "zh-CN": {
-      "/properties/path": "文件路径",
-      "/properties/name": "资源名称"
-    }
+    "/properties/path": "File path",
+    "/properties/name": "Resource name"
   }
 }

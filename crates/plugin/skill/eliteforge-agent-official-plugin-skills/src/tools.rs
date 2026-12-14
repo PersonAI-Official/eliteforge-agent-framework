@@ -41,10 +41,7 @@ pub(crate) fn bindings(
         .into_iter()
         .map(|tool| {
             tool.with_domain_code("skill").with_category(
-                eliteforge_agent_core::ToolCategory::keyed(
-                    "execution",
-                    "framework.tool_category.execution",
-                ),
+                eliteforge_agent_core::ToolCategory::named("execution", "Execution tools"),
             )
         })
         .collect()
@@ -60,9 +57,9 @@ pub(crate) fn catalog_metadata() -> Vec<eliteforge_agent_core::ToolCatalogEntry>
     .map(|descriptor| eliteforge_agent_core::ToolCatalogEntry {
         descriptor,
         domain_code: Some("skill".into()),
-        category: Some(eliteforge_agent_core::ToolCategory::keyed(
+        category: Some(eliteforge_agent_core::ToolCategory::named(
             "execution",
-            "framework.tool_category.execution",
+            "Execution tools",
         )),
     })
     .collect()

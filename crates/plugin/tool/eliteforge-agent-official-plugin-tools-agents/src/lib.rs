@@ -933,9 +933,9 @@ impl Plugin for AgentToolsPlugin {
                 "subagent"
             };
             tool.with_domain_code(domain)
-                .with_category(eliteforge_agent_core::ToolCategory::keyed(
+                .with_category(eliteforge_agent_core::ToolCategory::named(
                     "agent.collaboration",
-                    "plugin.tools.agents.category.collaboration",
+                    "Collaboration tools",
                 ))
         })
         .collect();

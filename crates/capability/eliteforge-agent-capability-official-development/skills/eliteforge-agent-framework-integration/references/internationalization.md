@@ -10,13 +10,13 @@ Framework 和插件向外提供稳定语义。有限类型使用枚举；开放�
 
 ## 翻译范围
 
-- **宿主界面文案：** 自动路由名、上下文来源名、压缩策略和工具分类通过 key 交给宿主解析。
+- **宿主界面文案：** 自动路由名、上下文来源名、压缩策略通过 key 交给宿主解析。
 - **框架生成的错误：** 用 `AgentError::I18n(I18nMessage::new("plugin.id.error.key").with_arg("name", value))` 表示；宿主按 locale 翻译。`Display` 会产生带 `__i18n__` 前缀的 key/参数传输编码，供旧字符串边界解码，不是最终文案。
-- **发给模型的工具说明：** 内置工具说明和 JSON Pointer 参数说明统一使用英文。通过 `ToolDescriptor::with_model_display_resource(...)` 加载资源时只保留 `en-US`，界面翻译由 `display` 单独解析。
+- **工具与工具分类文案：** 内置工具名称、工具描述、参数说明与 `ToolCategory::named(...)` 分类名统一使用英文，不参与多语言切换；`tool-display.json`（UI 展示）与 `model-tool-display.json`（模型提示词）均采用扁平结构，不携带 `defaultLocale` 或 locale 键。
 - **插件默认模型指令：** `agent.goal-judge`、`memory.context-summary`、`skills.guidance` 和 `a2ui.guidance` 统一使用英文，不随 `RunContext.locale` 切换。宿主可通过 `ManagedDeveloperPrompts` 覆盖正文，须提供本轮所需的全部 key。
 - **宿主系统指令：** 由宿主在装配上下文时选择完整、自然语言的指令正文。错误 key 不会自动变成模型可读的指令。
 
-工具资源使用 Framework 的 `tool-display.json` 格式：`tools` 按稳定工具 ID 对应 locale 文案，`parameters` 按 locale 和 JSON Pointer 对应 schema 字段说明。可将界面 `display` 与模型侧 `model_display` 放在同一资源中；模型请求只使用 `model_display`。
+工具资源使用 Framework 的扁平 `tool-display.json` / `model-tool-display.json` 格式：`tools` 按稳定工具 ID 对应英文 `name`/`description`，`parameters` 和 `toolParameters` 按 JSON Pointer 对应 schema 字段说明。界面 `display` 与模型侧 `model_display` 各自独立加载；模型请求只使用 `model_display`。
 
 ## 不翻译的内容
 
