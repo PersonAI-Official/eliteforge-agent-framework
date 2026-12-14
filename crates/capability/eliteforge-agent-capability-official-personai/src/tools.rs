@@ -33,7 +33,6 @@ impl PersonAiToolProvider {
 enum Operation {
     GenerateImage,
     QueryImage,
-    DetectText,
     DetectImage,
 }
 impl Operation {
@@ -57,12 +56,6 @@ impl Operation {
                 "plugin.personai.description.query_image",
                 vec!["task_id"],
                 json!({"task_id":string}),
-            ),
-            Self::DetectText => (
-                "detect_text",
-                "plugin.personai.description.detect_text",
-                vec!["text"],
-                json!({"text":string,"model":string}),
             ),
             Self::DetectImage => (
                 "detect_image",
@@ -89,10 +82,9 @@ impl Operation {
         })
     }
 }
-const OPERATIONS: [Operation; 4] = [
+const OPERATIONS: [Operation; 3] = [
     Operation::GenerateImage,
     Operation::QueryImage,
-    Operation::DetectText,
     Operation::DetectImage,
 ];
 
@@ -160,12 +152,6 @@ struct ImageInput {
 #[serde(deny_unknown_fields)]
 struct QueryInput {
     task_id: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TextInput {
-    text: String,
-    model: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -241,24 +227,6 @@ impl PersonAiTool {
                     .await
                     .map_err(failed)?;
                 Ok(json!({"task_id":result.id,"job":result}))
-            }
-            Operation::DetectText => {
-                let input: TextInput = parse(arguments)?;
-                nonempty(&input.text)?;
-                let model = self.model(input.model, MediaType::AIGC_TEXT_DETECTION)?;
-                serde_json::to_value(
-                    self.binding
-                        .detect(
-                            &model,
-                            ContentDetectionRequest {
-                                choice: ModelChoice::default(),
-                                content: input.text.into(),
-                            },
-                        )
-                        .await
-                        .map_err(failed)?,
-                )
-                .map_err(failed)
             }
             Operation::DetectImage => {
                 let input: DetectionImageInput = parse(arguments)?;
