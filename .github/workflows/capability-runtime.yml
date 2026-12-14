@@ -20,4 +20,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p eliteforge-agent-capability-runtime
-      - run: cargo test -p eliteforge-agent-framework --test reconfigure --no-default-features
+      - run: cargo test -p eliteforge-agent-framework --no-default-features
