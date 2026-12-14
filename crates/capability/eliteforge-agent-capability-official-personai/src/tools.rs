@@ -33,7 +33,6 @@ impl PersonAiToolProvider {
 enum Operation {
     GenerateImage,
     QueryImage,
-    DetectImage,
 }
 impl Operation {
     fn category(self) -> ToolCategory {
@@ -57,24 +56,14 @@ impl Operation {
                 vec!["task_id"],
                 json!({"task_id":string}),
             ),
-            Self::DetectImage => (
-                "detect_image",
-                "plugin.personai.description.detect_image",
-                vec![],
-                json!({"image_url":string,"image_base64":string,"model":string}),
-            ),
         };
-        let mut descriptor = ToolDescriptor::new(
+        let descriptor = ToolDescriptor::new(
             format!("personai.{name}"),
             format!("personai_{name}"),
             description,
             json!({"type":"object","additionalProperties":false,"required":required,"properties":properties}),
         ).with_display_resource(include_str!("tool-display.json"))
             .with_model_display_resource(include_str!("tool-display.json"));
-        if matches!(self, Self::DetectImage) {
-            descriptor.input_schema["oneOf"] =
-                json!([{"required":["image_url"]},{"required":["image_base64"]}]);
-        }
         descriptor.with_operation_kind(if matches!(self, Self::GenerateImage) {
             eliteforge_agent_core::ToolOperationKind::Command
         } else {
@@ -82,10 +71,9 @@ impl Operation {
         })
     }
 }
-const OPERATIONS: [Operation; 3] = [
+const OPERATIONS: [Operation; 2] = [
     Operation::GenerateImage,
     Operation::QueryImage,
-    Operation::DetectImage,
 ];
 
 #[async_trait]
@@ -152,13 +140,6 @@ struct ImageInput {
 #[serde(deny_unknown_fields)]
 struct QueryInput {
     task_id: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DetectionImageInput {
-    image_url: Option<String>,
-    image_base64: Option<String>,
-    model: Option<String>,
 }
 fn failed(error: impl std::fmt::Display) -> ToolError {
     ToolError::Failed(error.to_string())
@@ -227,54 +208,6 @@ impl PersonAiTool {
                     .await
                     .map_err(failed)?;
                 Ok(json!({"task_id":result.id,"job":result}))
-            }
-            Operation::DetectImage => {
-                let input: DetectionImageInput = parse(arguments)?;
-                let source = match (input.image_url, input.image_base64) {
-                    (Some(value), None) => {
-                        let url = reqwest::Url::parse(&value).map_err(failed)?;
-                        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-                            return Err(failed("image_url must be HTTP(S)"));
-                        }
-                        MediaSource::Url(value)
-                    }
-                    (None, Some(value)) => {
-                        use base64::Engine;
-                        if value.len() > 12 * 1024 * 1024 {
-                            return Err(failed("image_base64 exceeds size limit"));
-                        }
-                        let bytes = base64::engine::general_purpose::STANDARD
-                            .decode(&value)
-                            .map_err(|_| failed("invalid image_base64"))?;
-                        if bytes.is_empty() {
-                            return Err(failed("image_base64 must not be empty"));
-                        }
-                        MediaSource::Base64(value)
-                    }
-                    _ => return Err(failed("provide exactly one of image_url or image_base64")),
-                };
-                let model = self.model(input.model, MediaType::AIGC_IMAGE_DETECTION)?;
-                let content = Content::from(vec![ContentBlock::Media {
-                    media: MediaContent {
-                        mime_type: "image/*".into(),
-                        source,
-                        name: None,
-                        estimated_tokens: None,
-                    },
-                }]);
-                serde_json::to_value(
-                    self.binding
-                        .detect(
-                            &model,
-                            ContentDetectionRequest {
-                                choice: ModelChoice::default(),
-                                content,
-                            },
-                        )
-                        .await
-                        .map_err(failed)?,
-                )
-                .map_err(failed)
             }
         }
     }
