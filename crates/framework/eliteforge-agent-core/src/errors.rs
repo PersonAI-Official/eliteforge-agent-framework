@@ -159,7 +159,9 @@ impl AgentError {
             Self::ToolSetup(_) => "tool_setup",
             Self::State(_) => "state",
             Self::ExternalNotStarted(_) => "external_not_started",
+            Self::ExternalNotStartedI18n(_) => "external_not_started",
             Self::Run(_) => "run",
+            Self::I18n(_) => "localized_message",
             Self::WithCleanup { primary, .. } => primary.kind(),
         }
     }

@@ -625,6 +625,7 @@ impl ModelInvocationOptions {
             tool_slots: Arc::new(tokio::sync::Semaphore::new(0)),
             run_id: identity,
             session_id: String::new(),
+            locale: None,
             extensions: Default::default(),
             budget_journal: None,
             usage: Arc::default(),

@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use eliteforge_agent_official_plugin_tools_local::process_tree::{self, ProcessTree};
+use eliteforge_agent_process::{self, ProcessTree};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
@@ -74,7 +74,7 @@ impl ServerProcess {
         .await?;
 
         let mut cmd = Command::new(command);
-        process_tree::prepare(&mut cmd);
+        eliteforge_agent_process::prepare(&mut cmd);
         cmd.args(["serve", "--hostname", "127.0.0.1", "--port", "0"])
             .current_dir(directory)
             .env("NO_COLOR", "1")
@@ -209,7 +209,14 @@ async fn read_handshake(
     stdout: tokio::process::ChildStdout,
     child: &mut Child,
     preset_password: Option<&str>,
-) -> Result<(String, String, tokio::io::Lines<BufReader<tokio::process::ChildStdout>>), String> {
+) -> Result<
+    (
+        String,
+        String,
+        tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    ),
+    String,
+> {
     let mut lines = BufReader::new(stdout).lines();
     let mut url: Option<String> = None;
     let mut password: Option<String> = preset_password.map(str::to_owned);
@@ -282,7 +289,7 @@ async fn ensure_min_version(
     startup_timeout: Duration,
 ) -> Result<(), TransportError> {
     let mut cmd = Command::new(command);
-    process_tree::prepare(&mut cmd);
+    eliteforge_agent_process::prepare(&mut cmd);
     cmd.arg("--version")
         .current_dir(directory)
         .env("NO_COLOR", "1")
@@ -334,9 +341,12 @@ async fn ensure_min_version(
             if let Some((major, raw)) = parse_major_version(&output)
                 && major < 2
             {
-                return Err(TransportError::NotStarted(format!(
-                    "需要 opencode >= 2.0（当前版本: {raw}）"
-                )));
+                return Err(TransportError::NotStartedI18n(
+                    eliteforge_agent_core::I18nMessage::new(
+                        "framework.external_agent.opencode_version_required",
+                    )
+                    .with_arg("version", raw),
+                ));
             }
             Ok(())
         }

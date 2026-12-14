@@ -302,6 +302,7 @@ pub fn framework_extension_contracts() -> Vec<ExtensionContract> {
                 "speech-recognition",
                 "speech-synthesis",
                 "realtime",
+                "content-detection",
             ],
         ),
         (Tools, vec!["tool-provider", "tool-policy"]),

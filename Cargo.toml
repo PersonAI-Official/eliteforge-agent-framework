@@ -1,10 +1,9 @@
 [workspace]
 members = [
-    "crates/capability/eliteforge-agent-capability-development",
-    "crates/capability/eliteforge-agent-capability-auto-routing",
-    "crates/capability/eliteforge-agent-capability-external",
-    "crates/capability/eliteforge-agent-capability-personai",
-    "crates/capability/eliteforge-agent-capability-remote-access",
+    "crates/capability/eliteforge-agent-capability-official-development",
+    "crates/capability/eliteforge-agent-capability-official-auto-routing",
+    "crates/capability/eliteforge-agent-capability-official-personai",
+    "crates/capability/eliteforge-agent-capability-official-remote-access",
     "crates/framework/eliteforge-agent-capability-macros",
     "crates/framework/eliteforge-agent-capability-runtime",
     "crates/framework/eliteforge-agent-context-contracts",
@@ -12,7 +11,12 @@ members = [
     "crates/framework/eliteforge-agent-core",
     "crates/framework/eliteforge-agent-framework",
     "crates/framework/eliteforge-agent-plugin-core",
-    "crates/plugin/context/eliteforge-agent-context",
+    "crates/support/eliteforge-agent-process",
+    "crates/support/eliteforge-agent-context",
+    "crates/support/eliteforge-agent-model-protocols",
+    "crates/support/eliteforge-agent-file-access",
+    "crates/support/eliteforge-agent-run-support",
+    "crates/support/eliteforge-agent-continuation",
     "crates/plugin/connector/eliteforge-agent-official-plugin-connector-github",
     "crates/plugin/connector/eliteforge-agent-official-plugin-connector-gitlab",
     "crates/plugin/connector/eliteforge-agent-official-plugin-connector-gitee",
@@ -25,6 +29,8 @@ members = [
     "crates/plugin/protocol/eliteforge-agent-official-plugin-agui",
     "crates/plugin/protocol/eliteforge-agent-official-plugin-a2ui",
     "crates/plugin/skill/eliteforge-agent-official-plugin-skills",
+    "crates/plugin/loop/eliteforge-agent-official-plugin-react",
+    "crates/plugin/loop/eliteforge-agent-official-plugin-goal",
     "crates/plugin/storage/eliteforge-agent-official-plugin-storage-local",
     "crates/plugin/tool/eliteforge-agent-official-plugin-tools-agents",
     "crates/plugin/tool/eliteforge-agent-official-plugin-tools-discovery",
@@ -33,20 +39,17 @@ members = [
     "crates/plugin/tool/eliteforge-agent-official-plugin-tools-mcp",
     "crates/plugin/tool/eliteforge-agent-official-plugin-tools-media",
     "crates/plugin/tool/eliteforge-agent-official-plugin-tools-web",
-    "crates/capability/eliteforge-agent-capability-tools",
     "crates/remote/eliteforge-agent-remote-protocol",
     "crates/remote/eliteforge-agent-remote-rpc",
     "crates/remote/eliteforge-agent-remote-server",
-    "crates/capability/eliteforge-agent-official-capability-pack",
-    "crates/testing/eliteforge-agent-capability-test-fixture",
-    "crates/testing/eliteforge-agent-test-support",
+    "crates/capability/eliteforge-agent-capability-official-local-first",
 ]
 resolver = "2"
 
 [workspace.package]
 license = "AGPL-3.0-only"
 repository = "https://gitee.com/person-ai/eliteforge-agent-framework"
-version = "1.0.12"
+version = "1.0.13"
 edition = "2024"
 
 [workspace.dependencies]

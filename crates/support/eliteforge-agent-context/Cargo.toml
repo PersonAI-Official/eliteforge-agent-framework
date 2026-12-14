@@ -1,0 +1,19 @@
+[package]
+name = "eliteforge-agent-context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Model-backed context reduction and bounded artifact offload for eliteforge-agent-framework"
+[dependencies]
+eliteforge-agent-context-contracts = { path = "../../framework/eliteforge-agent-context-contracts" }
+eliteforge-agent-core = { path = "../../framework/eliteforge-agent-core" }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid = { version = "1", features = ["v4", "serde"] }
+base64 = "0.22"
+sha2 = "0.10"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }

@@ -134,10 +134,10 @@ impl SqliteTelemetryStore {
                 .is_ok()
         {
             tracing::warn!(
+                event_id = "storage.telemetry_disk_limit_shed",
                 disk_bytes = current,
                 max_bytes,
-                dropped_batches = dropped,
-                "telemetry disk limit reached; shedding new telemetry writes until cleanup catches up"
+                dropped_batches = dropped
             );
         }
         true

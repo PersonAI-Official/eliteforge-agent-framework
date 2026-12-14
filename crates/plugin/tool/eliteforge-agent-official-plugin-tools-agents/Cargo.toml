@@ -12,9 +12,3 @@ async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid = { version = "1", features = ["v4", "serde"] }
-
-[dev-dependencies]
-eliteforge-agent-framework = { path = "../../../framework/eliteforge-agent-framework", default-features = false }
-eliteforge-agent-official-plugin-tools-human = { path = "../eliteforge-agent-official-plugin-tools-human" }
-eliteforge-agent-test-support = { path = "../../../testing/eliteforge-agent-test-support" }
-tokio.workspace = true

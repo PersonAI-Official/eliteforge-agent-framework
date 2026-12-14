@@ -1,0 +1,16 @@
+[package]
+name = "eliteforge-agent-official-plugin-goal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Optional goal orchestration loop plugin"
+
+[dependencies]
+eliteforge-agent-core = { path = "../../../framework/eliteforge-agent-core" }
+eliteforge-agent-framework = { path = "../../../framework/eliteforge-agent-framework" }
+eliteforge-agent-continuation = { path = "../../../support/eliteforge-agent-continuation" }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

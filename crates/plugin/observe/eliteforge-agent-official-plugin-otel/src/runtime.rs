@@ -1,7 +1,6 @@
 //! Optional managed SDK runtime. Explicit-provider TelemetryPlugin users keep ownership.
 mod process;
 use eliteforge_agent_core::{Plugin, PluginContext, PluginError};
-use eliteforge_agent_official_plugin_otel_collector::CollectorService;
 use opentelemetry::KeyValue;
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::{
@@ -95,7 +94,7 @@ impl Plugin for OtelRuntimePlugin {
         if config.endpoint.is_none() {
             let collector = context
                 .services()
-                .get::<CollectorService>()
+                .get::<eliteforge_agent_core::TelemetryCollectorEndpoint>()
                 .ok_or_else(|| PluginError::Message("collector endpoint required".into()))?;
             config.endpoint = Some(collector.endpoint.clone());
             config

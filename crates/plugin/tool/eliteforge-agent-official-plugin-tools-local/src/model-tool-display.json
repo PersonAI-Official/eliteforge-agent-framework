@@ -1,0 +1,173 @@
+{
+  "defaultLocale": "en-US",
+  "tools": {
+    "filesystem.read_text": {
+      "en-US": {
+        "description": "Read UTF-8 text from a file below the configured filesystem root."
+      }
+    },
+    "filesystem.list": {
+      "en-US": {
+        "description": "List files and directories below the configured filesystem root without following symlinks."
+      }
+    },
+    "filesystem.stat": {
+      "en-US": {
+        "description": "Read metadata for a filesystem file or directory without following symlinks."
+      }
+    },
+    "filesystem.write_text": {
+      "en-US": {
+        "description": "Batch independent file creations, complete overwrites or appends in items. mode is required. Create requires absence; overwrite requires a complete current read; append uses the latest existing content. For small edits prefer fs_apply_patch mode=text; for related multi-file edits use mode=patch. No model-supplied versions."
+      }
+    },
+    "filesystem.apply_patch": {
+      "en-US": {
+        "description": "Use mode=text for exact targeted replacements in one file; use mode=patch with a *** Begin Patch envelope for related multi-file add/update/delete/move operations. Read old text/context first. Unrelated concurrent edits are preserved when exact context still matches. Ambiguous contexts are rejected. replaceAll=true requires expectedCount equal to the exact match count. For a move use *** Update File: old/path followed by *** Move to: new/path. dryRun only previews patch mode. No items wrapper or version fields."
+      }
+    },
+    "system.command.exec": {
+      "en-US": {
+        "description": "Run a complete command string in the authorized working directory. The host shell interprets chaining, pipes, redirections, quoting and paths with spaces. Returns taskId and up to a 16 KiB preview per stream. Commands running past 10 seconds automatically move to the background and return taskId, status=\"running\", and completionNotification=\"registered\" so you can run other tools in parallel; when you have no more independent work, briefly report progress and end your turn with no tool calls (do NOT poll with sleep/ps or status loops) and the runtime will automatically resume you with the exit result. Streams exceeding 16 KiB or with captureToFile=true save session attachments; inspect fileCapture.fileRef with fs_read_text when full logs are needed. Use command_exec_stop to terminate a running task. A nonzero exit code is a command result, not a tool failure. This is not a sandbox. For sudo=true supply the command without sudo; never put a password in tool arguments. args is not accepted. Host shell mode: command is one complete command string interpreted by the host shell; lists, pipes and redirections use that shell's syntax and are not translated between operating systems. Host OS: %{host_os}; shell: %{shell}."
+      }
+    },
+    "system.command.task.stop": {
+      "en-US": {
+        "description": "Stop a running command task from this session and return its status and the next stdout/stderr bytes."
+      }
+    },
+    "system.command.task.write": {
+      "en-US": {
+        "description": "Write stdin to an interactive command from this session. closeStdin sends EOF after the data. Input may be partially delivered on failure; inspect the returned output before retrying."
+      }
+    },
+    "system.command.list": {
+      "en-US": {
+        "description": "Read the command inventory for this session, including command IDs and status. Completed records are optional and bounded by the Agent retention limit."
+      }
+    },
+    "filesystem.search.grep": {
+      "en-US": {
+        "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
+      }
+    },
+    "filesystem.search.glob": {
+      "en-US": {
+        "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
+      }
+    },
+    "filesystem.search.path": {
+      "en-US": {
+        "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
+      }
+    },
+    "framework.terminal.start": {
+      "en-US": {
+        "description": "Start a persistent, interactive, human-agent shared PTY session in a host-authorized directory. ONLY use terminal_* when the user explicitly asks for an interactive or human-agent shared PTY terminal; for regular commands, builds, tests, or scripts, use command_exec instead. Choose exactly one mode: interactive:true with no command or args starts the host-configured shell; command with interactive omitted or false runs a command. In command mode, omit args for a shell string or supply args for literal argv. Returns a terminal ID for later reads, input and stop."
+      }
+    },
+    "framework.terminal.read": {
+      "en-US": {
+        "description": "Read retained terminal output with a byte cursor. Sessions are scoped to the host-issued owner."
+      }
+    },
+    "framework.terminal.write": {
+      "en-US": {
+        "description": "Write input to an owned terminal."
+      }
+    },
+    "framework.terminal.stop": {
+      "en-US": {
+        "description": "Stop an owned terminal and its managed child processes."
+      }
+    },
+    "framework.terminal.list": {
+      "en-US": {
+        "description": "List terminal sessions belonging to the current owner."
+      }
+    }
+  },
+  "parameters": {
+    "en-US": {
+      "/properties/path": "File path",
+      "/properties/fileRef": "Authorized file reference",
+      "/properties/startLine": "First line number",
+      "/properties/endLine": "Last line number",
+      "/properties/maxBytes": "Maximum output bytes",
+      "/properties/recursive": "Include subdirectories",
+      "/properties/maxDepth": "Maximum directory depth",
+      "/properties/pattern": "Search expression",
+      "/properties/patterns": "Search expressions",
+      "/properties/glob": "File path patterns",
+      "/properties/exclude": "Excluded path patterns",
+      "/properties/root": "Search directory",
+      "/properties/command": "Command to execute",
+      "/properties/args": "Literal command arguments",
+      "/properties/cwd": "Working directory",
+      "/properties/stdin": "Initial command input",
+      "/properties/sudo": "Use sudo with private password input",
+      "/properties/interactive": "Keep the input stream open",
+      "/properties/tty": "Use an interactive terminal",
+      "/properties/rows": "Terminal rows",
+      "/properties/cols": "Terminal columns",
+      "/properties/env": "Environment variables",
+      "/properties/taskId": "Command task ID",
+      "/properties/data": "Input text",
+      "/properties/closeStdin": "Finish command input",
+      "/properties/waitMs": "Maximum wait in milliseconds",
+      "/properties/stdoutCursor": "Output cursor",
+      "/properties/stderrCursor": "Error output cursor",
+      "/properties/includeCompleted": "Include completed tasks",
+      "/properties/content": "File text",
+      "/properties/expectedVersion": "Expected file version",
+      "/properties/expectedVersions": "Expected version for each file",
+      "/properties/patch": "File changes in diff format",
+      "/properties/dryRun": "Preview without writing",
+      "/properties/target": "Text to match",
+      "/properties/action": "Editing action",
+      "/properties/replaceAll": "Replace every match",
+      "/properties/expectedCount": "Expected number of matches",
+      "/properties/name": "Resource name",
+      "/properties/text": "Text content",
+      "/properties/terminalId": "Terminal ID",
+      "/properties/cursor": "Output cursor",
+      "/properties/captureToFile": "Capture output to session files"
+    }
+  },
+  "toolParameters": {
+    "system.command.exec": {
+      "en-US": {
+        "/properties/fileRef": "Host-authorized file reference; workspace_path references use the normal directory grant.",
+        "/properties/command": "Complete command text. The host shell interprets quoting, lists, pipes, redirections and paths with spaces.",
+        "/properties/lifecycle": "Use service for long-lived servers or watchers that should survive this run. It returns immediately and has no command timeout; use the default task for builds, tests and finite commands.",
+        "/properties/captureToFile": "Save raw output as host-managed session files independently of the preview ring buffer.",
+        "/properties/args": "Removed from the model contract. Kept only so legacy calls fail with an explicit retry message.",
+        "/properties/sudo": "Elevate with sudo using private host password input only when required. Supply the underlying command, without sudo. Passwords must NEVER appear in command, stdin, env or ask_user. Incompatible with stdin, interactive and tty; elevated commands receive EOF after authentication.",
+        "/properties/interactive": "Keep stdin open for command_exec_write.",
+        "/properties/tty": "Use a PTY; implies interactive input and combines stdout/stderr into stdout.",
+        "/properties/replaceAll": "Replace every exact match; true requires expectedCount.",
+        "/properties/expectedCount": "Expected exact match count; required when replaceAll is true.",
+        "/properties/patch": "For a move use *** Update File: old/path followed by *** Move to: new/path inside the patch envelope."
+      }
+    },
+    "filesystem.read_text": {
+      "en-US": {
+        "/properties/fileRef": "Host-authorized file reference; workspace_path references use the normal directory grant."
+      }
+    },
+    "filesystem.apply_patch": {
+      "en-US": {
+        "/oneOf/0/properties/replaceAll": "Replace every exact match; true requires expectedCount.",
+        "/oneOf/0/properties/expectedCount": "Expected exact match count; required when replaceAll is true.",
+        "/oneOf/1/properties/patch": "For a move use *** Update File: old/path followed by *** Move to: new/path inside the patch envelope."
+      }
+    },
+    "framework.terminal.start": {
+      "en-US": {
+        "/properties/interactive": "Start the host-configured shell. When true, omit both command and args.",
+        "/properties/command": "Command to execute in the persistent terminal.",
+        "/properties/args": "Literal argv values for command mode; omit when command is a shell command string."
+      }
+    }
+  }
+}

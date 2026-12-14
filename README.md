@@ -8,14 +8,16 @@ EliteForge Agent Framework 是一个可扩展的 Rust Agent 框架。Framework �
 
 ```rust
 use eliteforge_agent_framework::{Framework, AgentSelection};
-use eliteforge_agent_official_capability_pack::EliteForgeOfficialCapabilityPack;
+use eliteforge_agent_capability_official_local_first::LocalFirstCapabilityPack;
 
 // 由宿主预先创建权限受控的 agent-artifacts 目录。
 let framework = Framework::builder()
-    .capability_pack(EliteForgeOfficialCapabilityPack::new("agent.sqlite", "agent-artifacts"))
+    .capability_pack(LocalFirstCapabilityPack::new("agent.sqlite", "agent-artifacts"))
     .build().await?;
 let agent = framework.agent(AgentSelection::default()).build().await?;
 ```
+
+官方能力包统一命名为 `eliteforge-agent-capability-official-<能力名>`。通用入口是 Local First，文件读写和命令执行需要显式配置。宿主可单独使用 `tools` 和 `external` 模块，详见[装配与引擎选择](crates/README.md#官方能力如何启用)。
 
 插件全部属于 Framework。存储在同一 Framework 内唯一、自动共享；工具和 Skills 默认不授权，由 Agent 显式选择。关闭 Agent 只停止自己的执行，关闭 Framework 才释放插件。
 
@@ -26,7 +28,7 @@ flowchart LR
     Application[应用] --> Framework[Framework 加载能力包和插件]
     Framework --> Registry[共享抽象服务与可选能力]
     Registry --> Agent[Agent 选择 Loop、工具和策略]
-    Agent --> Loop[ReAct / Workflow / DAG / External Agent]
+    Agent --> Loop[ReAct / Goal / host selected loop]
     Loop --> Model[模型]
     Loop --> Context[上下文]
     Loop --> Tool[工具与 MCP]
@@ -48,12 +50,16 @@ make install
 
 ### 2. 连接真实模型
 
-Framework 默认启用 Genai。真实模型验证放在与 `crates/` 平级的 [integration-tests](integration-tests/README.md) 项目中，配置模型名和凭据后显式运行：
+Framework 本身不安装插件或默认 loop。使用官方能力包时，它会显式装配 Genai、ReAct 和本地存储等默认实现。配置模型名和凭据后，可从 capability 包的示例发起真实模型调用：
 
 ```sh
 export MODEL="your-model"
 export OPENAI_API_KEY="your-api-key"
-cargo run -p eliteforge-agent-integration-tests --features live-model --bin default_model
+# 离线示例使用本地演示模型或外部适配器
+cargo run -p eliteforge-agent-capability-official-local-first --example local-first
+cargo run -p eliteforge-agent-capability-official-local-first --features external --example external-agent
+# 连接真实模型
+cargo run -p eliteforge-agent-capability-official-local-first --example model-minimal
 ```
 
 代理服务可额外设置 `MODEL_ENDPOINT` 和 `MODEL_API_KEY`。
@@ -102,6 +108,7 @@ cargo run -p eliteforge-agent-integration-tests --features live-model --bin defa
 ```text
 crates/
 ├── framework/     公共契约、Agent 执行、插件内核、能力声明和外部包运行时
+├── support/       跨插件复用的技术实现
 ├── plugin/        具体实现与配套实现库
 │   ├── tool/      本地文件与命令、问答、Agent 协作、MCP、工具发现、Web、媒体
 │   ├── model/     模型连接
@@ -110,12 +117,12 @@ crates/
 │   ├── observe/   遥测
 │   ├── protocol/  AG-UI / A2UI
 │   ├── skill/     Skills
-│   ├── context/   上下文能力与附件读取
+│   ├── loop/      ReAct、Goal 等可选执行策略
 │   ├── memory/    记忆能力
 │   └── storage/   SQLite 与文件系统组成的本地存储
 ├── capability/    随仓库提供的 Rust 能力包装配入口
 ├── remote/        远程服务协议、RPC 与服务端实现
-└── testing/       测试支持与跨 crate 样例
+└── tools/         开发期命令行工具
 ```
 
 完整 Crate 清单、官方能力配置示例和进程边界见 [crates/README.md](crates/README.md)。
@@ -123,34 +130,36 @@ crates/
 
 | Crate | 作用 |
 | --- | --- |
-| `eliteforge-agent-framework` | Agent 装配、循环调度、模型和工具执行 |
+| `eliteforge-agent-framework` | Agent 生命周期、运行 admission、模型和工具执行；不依赖具体插件 |
 | `eliteforge-agent-core` | 公共类型、能力接口、CapabilityPack API 和 Plugin 契约 |
-| `eliteforge-agent-capability-tools` | 按领域选择本地、Web、媒体、MCP、人机交互和 Agent 协作工具 |
-| `eliteforge-agent-capability-external` | 装配独立的外部 Agent 执行循环与 CLI/JSON 服务桥 |
-| `eliteforge-agent-capability-auto-routing` | 提供供应商无关的按候选顺序、稳定分配和对话故障切换路由实现 |
-| `eliteforge-agent-capability-personai` | 接入 PersonAI 模型、搜索／图片生成／AIGC 工具及宿主 SDK 服务 |
+| `eliteforge-agent-capability-official-local-first` | 默认 ReAct 装配、独立工具组合与可选外部 Agent 引擎 |
+| `eliteforge-agent-capability-official-development` | Framework 和 Agent UI 开发技能 |
+| `eliteforge-agent-capability-official-remote-access` | 远程访问能力 |
+| `eliteforge-agent-capability-official-auto-routing` | 提供供应商无关的按候选顺序、稳定分配和对话故障切换路由实现 |
+| `eliteforge-agent-capability-official-personai` | 接入 PersonAI 模型、图片生成／AIGC 工具及宿主 SDK 服务 |
 | `eliteforge-agent-official-plugin-tools-local` | 进程内文件、命令和 PTY 实现；命令超过 10 秒返回 ID，提供读取与停止工具 |
 | `eliteforge-agent-official-plugin-agent-external` | Codex/OpenCode CLI 与 JSON 服务桥的执行、事件转换和原生会话引用 |
+| `eliteforge-agent-official-plugin-react` | 官方 ReAct loop 策略 |
+| `eliteforge-agent-official-plugin-goal` | 可选 Goal 策略和 Agent 扩展 API |
+| `eliteforge-agent-continuation` | 插件可复用的通用 continuation journal 驱动 |
 | `eliteforge-agent-official-plugin-skills` | Agent Skills 标准文件系统发现、渐进式加载和可替换 Provider |
 | `eliteforge-agent-official-plugin-tools-agents` | 子 Agent 委派与独立 Thread 协作工具 |
 | `eliteforge-agent-plugin-core` | 服务注册、依赖排序和资源关闭 |
 | `eliteforge-agent-capability-macros` | 编译时生成能力与扩展点注册代码，嵌入 Skills 资源 |
 | `eliteforge-agent-capability-runtime` | 安装包管理、独立后端进程、RPC、页面会话和后端 SDK |
-| `eliteforge-agent-official-capability-pack` | 官方插件组合，一次配置到 Framework |
 | `eliteforge-agent-official-plugin-*` | Genai、本地存储、MCP、AG-UI、OTel 等官方实现 |
 
 ## Agent 对接技能
 
-[Framework 使用手册技能](crates/capability/eliteforge-agent-capability-development/skills/eliteforge-agent-framework-integration/SKILL.md) 提供可运行的入门程序、订单能力包项目模板，以及模型、工具、插件、上下文、Skills、MCP、审批和持久恢复教程。技能已迁入 Framework 的 `eliteforge.agent-development` 能力包统一维护，并随 Tron 默认安装。单独分发时，使用该能力包下完整的 `skills/eliteforge-agent-framework-integration/` 目录，保留其中的 `references/`、`assets/` 和 `agents/`。
+[Framework 使用手册技能](crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-framework-integration/SKILL.md) 提供可运行的入门程序、订单能力包项目模板，以及模型、工具、插件、上下文、Skills、MCP、审批和持久恢复教程。技能已迁入 Framework 的 `eliteforge.agent-development` 能力包统一维护，并随 Tron 默认安装。单独分发时，使用该能力包下完整的 `skills/eliteforge-agent-framework-integration/` 目录，保留其中的 `references/`、`assets/` 和 `agents/`。
 
-技能以 Git tag `1.0.0` 为 API 基线，接入代码和场景说明随技能分发。已有项目按需合入代码；新项目可以从 `assets/order-agent/` 开始。
+技能中的 API 基线以目标宿主的 Cargo.lock 为准，接入代码和场景说明随技能分发。已有项目按需合入代码；新项目可以从 `assets/order-agent/` 开始。
 
 ## 常用命令
 
 ```sh
 make format  # 格式化
 make lint    # 格式、Clippy、编译和 Rustdoc 检查
-make test    # workspace 测试和文档测试
 make build   # 构建 release 产物
 ```
 

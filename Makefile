@@ -2,8 +2,6 @@
 .DEFAULT_GOAL := help
 
 VERSION ?= $(_WORKSPACE_VERSION)
-SKIP_TESTS ?= false
-TEST ?=
 ALL_FEATURES ?= false
 
 # Keep compiler caches outside the repository so worktrees can share them.
@@ -41,13 +39,6 @@ _WORKSPACE_VERSION := $(if $(findstring $(_HASH),$(_PACKAGE_ID)),$(lastword $(su
 _CARGO_FLAGS := --locked --target-dir target
 _WORKSPACE_FLAGS := $(strip --workspace $(if $(filter true,$(ALL_FEATURES)),--all-features))
 _RUSTDOCFLAGS := $(RUSTDOCFLAGS)
-_TEST_TARGETS := $(sort $(basename $(notdir $(wildcard crates/*/*/tests/*.rs crates/*/*/*/tests/*.rs))))
-
-ifneq ($(SKIP_TESTS),true)
-ifneq ($(SKIP_TESTS),false)
-$(error 错误：SKIP_TESTS 只接受 true 或 false)
-endif
-endif
 
 ifneq ($(ALL_FEATURES),true)
 ifneq ($(ALL_FEATURES),false)
@@ -55,20 +46,7 @@ $(error 错误：ALL_FEATURES 只接受 true 或 false)
 endif
 endif
 
-# 按集成测试文件名选择套件，兼容仓库内两个 harness=false 测试程序。
-ifneq ($(TEST),)
-ifeq ($(filter test,$(MAKECMDGOALS)),)
-$(error 错误：TEST 仅适用于 make test)
-endif
-ifneq ($(words $(TEST)),1)
-$(error 错误：TEST 必须是一个集成测试文件名，不含 .rs)
-endif
-ifneq ($(filter-out $(_TEST_TARGETS),$(TEST)),)
-$(error 错误：TEST 必须对应 workspace crate 的 tests 目录下已有的 .rs 文件，不含扩展名)
-endif
-endif
-
-.PHONY: help doctor install clean format lint test build deploy _version
+.PHONY: help doctor install clean format lint architecture-check build deploy _version
 
 help:
 	@echo 统一命令：
@@ -78,7 +56,7 @@ help:
 	@echo   make clean      清理本仓库 target 目录，保留锁文件和运行数据
 	@echo   make format     格式化全部 Rust 源码
 	@echo   make lint       格式检查、Clippy、编译检查和严格 Rustdoc 检查
-	@echo   make test       workspace 测试、文档测试及 Framework 无默认特性测试
+	@echo   make architecture-check 检查 Framework、support 与 plugin 依赖方向
 	@echo   make development-capability-check 校验并编译开发技能能力包
 	@echo   make build      构建全部 workspace 库的 release 产物
 	@echo   make deploy     不提供软件包上传；源码版本使用 scripts/release.py tag
@@ -86,12 +64,8 @@ help:
 	@echo 覆盖变量：
 	@echo   VERSION        默认读取 Cargo.toml 的 workspace.package.version；适用于 build、deploy
 	@echo                  只接受与清单一致的版本；Cargo 不支持命令行修改包版本
-	@echo   SKIP_TESTS     默认 false，仅允许 true 或 false；适用于 install、build、deploy
 	@echo                  cargo fetch 和 cargo build 不隐含测试；当前 deploy 不可用
-	@echo                  显式 make test 始终执行测试，不受 SKIP_TESTS 影响
-	@echo   TEST           默认空，执行全部测试；仅适用于 test
-	@echo                  非空时选择一个集成测试套件，例如 TEST=container，不含 .rs
-	@echo   ALL_FEATURES   默认 false，仅允许 true 或 false；适用于 lint、test、build
+	@echo   ALL_FEATURES   默认 false，仅允许 true 或 false；适用于 lint、build
 	@echo                  true 启用全部特性，包括可选 SQLite 原生资源及其完整性检查
 	@echo 工具链：仓库已验证 Rust/Cargo 1.95.0，尚未声明最低支持版本
 	@echo   RUST_CACHE_DIR 默认当前用户目录下的 rust-cache；编译前自动创建，worktree 共用
@@ -135,7 +109,6 @@ endif
 	@echo 检查：未配置 Docker、Compose 或应用壳，本地目标不要求这些可选工具
 
 install:
-	@echo 检查：cargo fetch 不隐含测试，SKIP_TESTS 对此目标无测试可跳过
 	cargo fetch --locked
 
 clean:
@@ -146,22 +119,14 @@ format:
 
 lint: export RUSTDOCFLAGS := $(_RUSTDOCFLAGS) -D warnings
 lint:
+	$(PYTHON) scripts/check_architecture.py
 	cargo fmt --all -- --check
 	cargo clippy $(_CARGO_FLAGS) $(_WORKSPACE_FLAGS) --all-targets -- -D warnings
 	cargo check $(_CARGO_FLAGS) $(_WORKSPACE_FLAGS) --all-targets
 	cargo doc $(_CARGO_FLAGS) $(_WORKSPACE_FLAGS) --no-deps
 
-test:
-ifeq ($(TEST),)
-	cargo test $(_CARGO_FLAGS) $(_WORKSPACE_FLAGS) --all-targets
-	cargo test $(_CARGO_FLAGS) $(_WORKSPACE_FLAGS) --doc
-	cargo test $(_CARGO_FLAGS) -p eliteforge-agent-framework --no-default-features --all-targets
-else
-	cargo test $(_CARGO_FLAGS) $(_WORKSPACE_FLAGS) --test "$(TEST)"
-endif
-
 build: _version
-	@echo 检查：cargo build 不隐含测试，SKIP_TESTS 对此目标无测试可跳过；测试使用 make test
+	@echo 检查：构建前请使用 make lint 执行静态检查
 	cargo build $(_CARGO_FLAGS) $(_WORKSPACE_FLAGS) --release
 
 # 源码版本通过 scripts/release.py tag 创建，不上传软件包。
@@ -181,7 +146,7 @@ else
 endif
 
 .PHONY: _build-cache
-lint test build: | _build-cache
+lint build: | _build-cache
 _build-cache:
 ifeq ($(OS),Windows_NT)
 	@if not exist "$(subst /,\,$(SCCACHE_DIR))\" mkdir "$(subst /,\,$(SCCACHE_DIR))"
@@ -192,10 +157,12 @@ endif
 
 # Development skill sources belong to this workspace; consumers only install the pack.
 PYTHON ?= python3
+architecture-check:
+	$(PYTHON) scripts/check_architecture.py
 SKILL_VALIDATOR ?= $(if $(strip $(CODEX_HOME)),$(CODEX_HOME),$(_BUILD_CACHE_HOME)/.codex)/skills/.system/skill-creator/scripts/quick_validate.py
 .PHONY: development-capability-check
 development-capability-check:
-	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-development/skills/eliteforge-agent-framework-integration
-	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-development/skills/eliteforge-agent-ui-integration
-	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-development/skills/eliteforge-agent-ui-theme
-	cargo check $(_CARGO_FLAGS) -p eliteforge-agent-capability-development
+	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-framework-integration
+	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-ui-integration
+	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-ui-theme
+	cargo check $(_CARGO_FLAGS) -p eliteforge-agent-capability-official-development

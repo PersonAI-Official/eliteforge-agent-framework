@@ -58,11 +58,9 @@ impl Drop for CancelGuard {
             let client = self.client.clone();
             handle.spawn(async move {
                 let _server = server;
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(500),
-                    client.interrupt(&session_id),
-                )
-                .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(500), client.interrupt(&session_id))
+                        .await;
             });
             return;
         }
@@ -470,9 +468,7 @@ async fn ensure_session(
             if let Some(target_model) = model
                 && existing.model.as_ref() != Some(target_model)
             {
-                client
-                    .set_session_model(&existing.id, target_model)
-                    .await?;
+                client.set_session_model(&existing.id, target_model).await?;
             }
             return Ok(existing.id);
         }
@@ -555,23 +551,32 @@ async fn format_rejected_error(
         "provider.auth" => {
             if let Some(provider_id) = model.map(|m| m.provider_id.as_str()) {
                 let env_names = client.get_provider_env_names(provider_id).await;
-                if env_names.is_empty() {
-                    format!(
-                        "opencode 提供方 `{provider_id}` 认证失败：{}",
-                        error.message
-                    )
-                } else {
-                    format!(
-                        "opencode 提供方 `{provider_id}` 认证失败：{}。请检查该 provider 声明的环境变量（{}）是否在 Tron 进程环境中",
-                        error.message,
-                        env_names.join("、")
-                    )
-                }
+                let message = eliteforge_agent_core::I18nMessage::new(
+                    "framework.external_agent.provider_auth",
+                )
+                .with_arg("provider_id", provider_id)
+                .with_arg("error", error.message)
+                .with_arg("env_names", env_names.join(", "));
+                return TransportError::I18n(message);
             } else {
-                format!("opencode 认证失败：{}", error.message)
+                return TransportError::I18n(
+                    eliteforge_agent_core::I18nMessage::new(
+                        "framework.external_agent.provider_auth",
+                    )
+                    .with_arg("provider_id", "opencode")
+                    .with_arg("error", error.message)
+                    .with_arg("env_names", ""),
+                );
             }
         }
-        "provider.no-route" => format!("模型不可用：{}", error.message),
+        "provider.no-route" => {
+            return TransportError::I18n(
+                eliteforge_agent_core::I18nMessage::new(
+                    "framework.external_agent.model_unavailable",
+                )
+                .with_arg("error", error.message),
+            );
+        }
         _ => error.message,
     };
 

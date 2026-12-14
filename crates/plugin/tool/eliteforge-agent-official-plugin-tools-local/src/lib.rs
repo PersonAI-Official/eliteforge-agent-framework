@@ -17,7 +17,7 @@ pub mod coordination;
 mod edits;
 mod filesystem;
 mod patch_envelope;
-pub mod process_tree;
+pub use eliteforge_agent_process as process_tree;
 pub mod pty;
 mod pty_process;
 pub mod pty_tools;
@@ -26,7 +26,7 @@ mod sudo;
 mod tasks;
 pub use pty_process::PtyCommand;
 pub use sudo::{SudoPassword, SudoPasswordProvider, SudoPasswordProviderService};
-pub use tasks::RunningCommandRecord;
+pub use tasks::{CommandTaskOutput, RunningCommandRecord};
 pub mod text_patch;
 mod tools;
 
@@ -36,7 +36,9 @@ use eliteforge_agent_core::{
     ToolProviderPlugin,
 };
 
-pub use filesystem::{FileSystemToolsConfig, SystemCommandConfig};
+pub use eliteforge_agent_file_access::{ConfinedFile, ConfinedFileReader, FileSystemToolsConfig};
+pub use filesystem::SystemCommandConfig;
+pub use eliteforge_agent_core::{FileReferenceReader, FileReferenceReaderService, ReferencedFile};
 mod command_shell;
 pub use command_shell::default_shell_program;
 
@@ -105,48 +107,10 @@ pub fn local_tool_catalog_metadata() -> Vec<eliteforge_agent_core::ToolCatalogEn
 }
 
 fn local_tool_category() -> eliteforge_agent_core::ToolCategory {
-    eliteforge_agent_core::ToolCategory::localized(
+    eliteforge_agent_core::ToolCategory::keyed(
         "system.command",
-        "系统命令工具",
-        "System command tools",
+        "plugin.tools.local.category.system_command",
     )
-}
-
-/// Shared path confinement for optional local readers. Refuses absolute paths,
-/// traversal and symlinks, and bounds the bytes read from a regular file.
-#[derive(Clone)]
-pub struct ConfinedFileReader(filesystem::FileSystemRoot);
-
-pub struct ConfinedFile {
-    pub path: String,
-    pub bytes: Vec<u8>,
-}
-
-impl ConfinedFileReader {
-    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
-        Self(filesystem::FileSystemRoot::new(FileSystemToolsConfig::new(
-            root,
-        )))
-    }
-
-    pub fn from_config(config: FileSystemToolsConfig) -> Self {
-        Self(filesystem::FileSystemRoot::new(config))
-    }
-
-    pub fn read(
-        &self,
-        path: &str,
-        max_bytes: usize,
-    ) -> Result<ConfinedFile, eliteforge_agent_core::ToolError> {
-        let resolved = self.0.resolve(path)?;
-        let bytes = edits::read(&resolved.path, max_bytes)?.ok_or_else(|| {
-            eliteforge_agent_core::ToolError::Failed("file does not exist".into())
-        })?;
-        Ok(ConfinedFile {
-            path: self.0.display(&resolved.root, &resolved.path),
-            bytes,
-        })
-    }
 }
 
 /// Directory-confined file reading, listing and search.
@@ -196,10 +160,9 @@ impl ToolProvider for ReadOnlyFileSystemPlugin {
             )
             .into_iter()
             .map(|tool| {
-                tool.with_category(eliteforge_agent_core::ToolCategory::localized(
+                tool.with_category(eliteforge_agent_core::ToolCategory::keyed(
                     "system.command",
-                    "系统命令工具",
-                    "System command tools",
+                    "plugin.tools.local.category.system_command",
                 ))
             })
             .collect(),
@@ -281,10 +244,9 @@ impl ToolProvider for WriteFileSystemPlugin {
             )
             .into_iter()
             .map(|tool| {
-                tool.with_category(eliteforge_agent_core::ToolCategory::localized(
+                tool.with_category(eliteforge_agent_core::ToolCategory::keyed(
                     "system.command",
-                    "系统命令工具",
-                    "System command tools",
+                    "plugin.tools.local.category.system_command",
                 ))
             })
             .collect(),
@@ -351,10 +313,9 @@ impl ToolProvider for SystemCommandTools {
             tools::system_command_bindings(self.config.clone(), self.tasks.clone())
                 .into_iter()
                 .map(|tool| {
-                    tool.with_category(eliteforge_agent_core::ToolCategory::localized(
+                    tool.with_category(eliteforge_agent_core::ToolCategory::keyed(
                         "system.command",
-                        "系统命令工具",
-                        "System command tools",
+                        "plugin.tools.local.category.system_command",
                     ))
                 })
                 .collect(),
@@ -392,25 +353,7 @@ pub use scope::{
     ScopedLocalToolsPlugin,
 };
 
-/// Product-owned resource authority. The official text reader owns slicing,
-/// UTF-8 validation and output bounds; a host resolves its opaque references.
-/// Implementations must check workspace/session access and bound reads by max_bytes.
-#[async_trait]
-pub trait FileReferenceReader: Send + Sync {
-    async fn read(
-        &self,
-        reference: serde_json::Value,
-        max_bytes: usize,
-        run: &RunContext,
-    ) -> Result<ReferencedFile, eliteforge_agent_core::ToolError>;
-}
-pub struct ReferencedFile {
-    pub name: String,
-    pub bytes: Vec<u8>,
-    pub reference: serde_json::Value,
-}
-#[derive(Clone)]
-pub struct FileReferenceReaderService(pub std::sync::Arc<dyn FileReferenceReader>);
+/// Product-owned resource authority now lives in the core API re-exported above.
 
 /// Optional host projection of command output while the initial invocation waits.
 /// Results remain authoritative and cursor-readable; progress is presentation only.
@@ -432,6 +375,11 @@ impl CommandTaskService {
         self.0.list_running(session_id)
     }
 
+    pub fn read_output(&self, session_id: &str, task_id: &str, stdout_cursor: u64, stderr_cursor: u64, max_bytes: usize) -> Result<CommandTaskOutput, eliteforge_agent_core::ToolError> {
+        let task = self.0.get(session_id, task_id)?;
+        Ok(task.view(stdout_cursor, stderr_cursor, max_bytes))
+    }
+
     pub async fn stop(
         &self,
         session_id: &str,
@@ -439,13 +387,30 @@ impl CommandTaskService {
     ) -> Result<bool, eliteforge_agent_core::ToolError> {
         self.0.stop(session_id, task_id).await
     }
+
+    pub fn stop_now(&self, session_id: &str, task_id: &str) -> Result<(), eliteforge_agent_core::ToolError> { self.0.stop_now(session_id, task_id) }
+
+    pub fn detach(&self, session_id: &str, task_id: &str) -> Result<(), eliteforge_agent_core::ToolError> {
+        self.0.make_permanent(session_id, task_id)
+    }
+
+    pub async fn shutdown(&self) -> Result<(), String> {
+        self.0.shutdown().await
+    }
+
+    pub async fn stop_run_owned(&self, session_id: &str) {
+        self.0.stop_run_owned(session_id).await;
+    }
 }
 
 /// Command completions pending delivery within one Agent run.
+#[derive(Clone)]
 pub struct CommandCompletions {
     session_id: String,
-    tasks: tokio::sync::Mutex<tokio::task::JoinSet<Option<serde_json::Value>>>,
-    suppressed: std::sync::Mutex<std::collections::HashSet<String>>,
+    tasks: std::sync::Arc<tokio::sync::Mutex<tokio::task::JoinSet<Option<serde_json::Value>>>>,
+    suppressed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    detached: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    changed: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl CommandCompletions {
@@ -454,6 +419,8 @@ impl CommandCompletions {
             session_id: session_id.into(),
             tasks: Default::default(),
             suppressed: Default::default(),
+            detached: Default::default(),
+            changed: Default::default(),
         }
     }
 
@@ -463,6 +430,15 @@ impl CommandCompletions {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(task_id.to_owned());
     }
+
+    pub fn detach(&self, task_id: &str) {
+        self.suppress(task_id);
+        self.detached.lock().unwrap_or_else(|p| p.into_inner()).insert(task_id.to_owned());
+        // Keep a permit if the waiter has not registered yet.
+        self.changed.notify_one();
+    }
+
+    pub async fn wait_changed(&self) { self.changed.notified().await; }
 
     pub(crate) fn is_suppressed(&self, task_id: &str) -> bool {
         self.suppressed

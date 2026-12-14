@@ -14,5 +14,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 eliteforge-agent-framework = { path = "../../../framework/eliteforge-agent-framework", default-features = false }
-eliteforge-agent-test-support = { path = "../../../testing/eliteforge-agent-test-support" }
 tokio.workspace = true

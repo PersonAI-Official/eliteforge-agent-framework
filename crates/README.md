@@ -5,6 +5,8 @@
 
 ## 目录
 
+跨 crate 的文案分类、稳定 key、locale 传递和模型工具说明资源规则见[Framework 国际化契约](framework/国际化契约.md)。
+
 ```text
 crates/
 ├── framework/                          契约、执行、装配与动态包基础设施
@@ -14,6 +16,13 @@ crates/
 │   ├── eliteforge-agent-context-contracts
 │   ├── eliteforge-agent-capability-macros
 │   └── eliteforge-agent-capability-runtime
+├── support/                            多个插件共享的技术实现
+│   ├── eliteforge-agent-context
+│   ├── eliteforge-agent-process
+│   ├── eliteforge-agent-file-access
+│   ├── eliteforge-agent-model-protocols
+│   ├── eliteforge-agent-run-support
+│   └── eliteforge-agent-continuation
 ├── plugin/                             按能力类型分类的 Rust 插件与配套实现库
 │   ├── tool/
 │   │   ├── eliteforge-agent-official-plugin-tools-local
@@ -33,20 +42,19 @@ crates/
 │   │   └── eliteforge-agent-official-plugin-agui
 │   ├── skill/
 │   │   └── eliteforge-agent-official-plugin-skills
-│   ├── context/
-│   │   └── eliteforge-agent-context
+│   ├── loop/
+│   │   ├── eliteforge-agent-official-plugin-react
+│   │   └── eliteforge-agent-official-plugin-goal
 │   ├── memory/
 │   │   └── eliteforge-agent-memory
 │   └── storage/
 │       └── eliteforge-agent-official-plugin-storage-local
 ├── capability/                         随仓库提供的 Rust 能力包装配入口
-│   ├── eliteforge-agent-official-capability-pack
-│   ├── eliteforge-agent-capability-tools
-│   ├── eliteforge-agent-capability-external
-│   └── eliteforge-agent-capability-personai
-├── testing/                            测试专用支持与跨 crate 装配样例
-│   ├── eliteforge-agent-test-support
-│   └── eliteforge-agent-capability-test-fixture
+│   ├── eliteforge-agent-capability-official-local-first
+│   ├── eliteforge-agent-capability-official-auto-routing
+│   ├── eliteforge-agent-capability-official-development
+│   ├── eliteforge-agent-capability-official-remote-access
+│   └── eliteforge-agent-capability-official-personai
 └── tools/                              可执行开发工具
     └── eliteforge-agent-capability-dev-host
 ```
@@ -57,13 +65,16 @@ crates/
 
 | 层 | 内容 | 例子 |
 | --- | --- | --- |
-| Framework | 定义接口、调度执行、校验参数并管理插件安装和关闭；提供外部包协议与 SDK | `ToolProvider`、`PluginContext`、`FrameworkBuilder`、`CapabilityPackManager` |
-| Plugin | 实现接口，管理连接、工具或存储，并在结束时清理资源 | `GenaiPlugin`、`LocalStoragePlugin`、`SystemCommandPlugin` |
-| Capability | 组合实现和配置，供应用选择；工厂负责创建配置和插件 | `EliteForgeOfficialCapabilityPack`、`local_tools_pack(config)` |
+| Framework | 管理 Agent 和运行时生命周期；调度契约，不选择具体策略或插件 | `AgentLoop`、`PluginContext`、`FrameworkBuilder` |
+| Plugin | 实现单一契约并管理自身资源；与其他插件只经契约协作 | `ReactPlugin`、`GoalPlugin`、`GenaiPlugin`、`LocalStoragePlugin` |
+| Support | 放置跨插件复用的协议、受限 IO 或执行机制 | `eliteforge-agent-file-access`、`eliteforge-agent-run-support` |
+| Capability | 选择和组合具体插件，承载官方默认值及 opt-in 功能 | `LocalFirstCapabilityPack`、`local_tools_pack(config)` |
 
-`plugin/context` 和 `plugin/memory` 提供上下文与记忆能力；它们依赖存储契约。
-`plugin/storage` 实现本地持久化，包含 SQLite 连接、文件附件和可选 SQLite 原生扩展。
-高层 Framework 门面可以依赖官方默认实现；`eliteforge-agent-core` 和插件内核只负责接口职责。
+具体策略、模型适配、协议和存储都由插件提供。Framework 只依赖 core、插件内核、动态能力运行时和无产品策略的 support crate；Framework 不依赖任何具体插件，也不内置默认插件组合。没有选中 `LoopService` 时，构建不会偷偷安装默认策略。
+
+插件只依赖 core 契约、插件内核和通用 support crate。一个具体插件不能依赖另一个具体插件；需要协作时通过 core 中的 service/extension 契约交互，共用实现移入 `support/`。`capability/` 是允许引用多个具体插件的组合层，官方默认配置和可选功能在这里组装。
+
+`eliteforge-agent-framework` 的职责是管理宿主内 Agent 生命周期、服务选择、运行 admission、超时与取消、模型/工具执行、历史和动态包接入。它调度 `AgentLoop` 契约，但不决定使用 ReAct、Goal 或外部 Agent 策略。Continuation 的通用策略接口及 journal 驱动位于 support crate；具体 Goal 判定和 ReAct 策略位于插件。
 
 ## 基础 Crate 与开发工具
 
@@ -91,10 +102,11 @@ crates/
 
 ## 官方能力如何启用
 
-`EliteForgeOfficialCapabilityPack::new(database, artifact_root)` 默认装配以下进程内能力：
+`LocalFirstCapabilityPack::new(database, artifact_root)` 默认装配以下进程内能力：
 
 | 分组 | 默认插件 | 默认配置 |
 | --- | --- | --- |
+| loop | ReAct | 唯一已注册 loop 时由 Framework 作为默认选择；多个 loop 时宿主明确选择 |
 | model | Genai | 模型连接 |
 | storage | local-first | SQLite 保存结构化数据，文件系统保存附件正文 |
 | tool | Human、Agents、MCP | 用户问答、子 Agent／Thread 工具；MCP 初始没有服务器 |
@@ -102,16 +114,22 @@ crates/
 | protocol | AG-UI | 输出事件协议 |
 | observe | OTel | 构建时读取宿主全局 providers |
 
+默认 feature `defaults` 提供完整预设。只需工具的宿主可设置 `default-features = false`，从 `tools` 选择独立组合。Web、Media、Discovery 分别使用 `web`、`media`、`discovery`。模型记忆和目标循环分别启用 `memory` 和 `goal`。
+
+启用 `external` 只开放 API。单引擎应用调用 `pack.external_agent(adapter)` 替换 ReAct 并移除本地模型，在 `AgentSelection.external_agent` 选择 `external::EXTERNAL_AGENT_ID`。参见[离线外部引擎示例](capability/eliteforge-agent-capability-official-local-first/examples/external-agent.rs)。
+
+多引擎宿主可单独安装 `external::external_agent_pack(adapter)` 和 ReAct，每个 Agent 显式选择一个 `agent_loop`。外部循环默认 ID 为 `framework.loop`，可用 `external_agent_pack_with_loop` 指定其他 ID。不要重复安装外部适配器。
+
 文件、搜索、写入和命令通过同一个官方包显式配置：
 
 ```rust,ignore
 use eliteforge_agent_framework::{FrameworkBuilder, AgentSelection};
-use eliteforge_agent_official_capability_pack::{
-    EliteForgeOfficialCapabilityPack,
+use eliteforge_agent_capability_official_local_first::{
+    LocalFirstCapabilityPack,
     tools::{FileSystemToolsConfig, SystemCommandConfig},
 };
 
-let pack = EliteForgeOfficialCapabilityPack::new("agent.sqlite", "agent-artifacts")
+let pack = LocalFirstCapabilityPack::new("agent.sqlite", "agent-artifacts")
     .read_only_filesystem(FileSystemToolsConfig::new("workspace"))
     .write_filesystem(FileSystemToolsConfig::new("workspace"))
     .system_commands(SystemCommandConfig::new());
@@ -140,7 +158,7 @@ let agent = framework.agent(AgentSelection::default()).build().await?;
 应用启动时再通过 `.capability_pack(...)`、`.include(...)` 或 `.plugin(...)` 选择装配内容。
 未选中的声明式能力不会调用工厂；运行时启用能力也不会临时编译或链接新的 crate。
 
-`EliteForgeOfficialCapabilityPack` 和 `CapabilityPackBuilder` 用原生 Rust 代码组合能力并创建 Plugin。
+`LocalFirstCapabilityPack` 和 `CapabilityPackBuilder` 用原生 Rust 代码组合能力并创建 Plugin。
 `CapabilityPackManager::select(...)` 返回 `ManagedCapabilityPack`，并根据安装清单创建运行时适配器。
 两种方式都通过 `.capability_pack(...)` 接入；具体加载方式由传入的能力包实现决定。
 安装包不会自动编译进宿主；要改为原生装配，宿主开发者必须添加 Rust 依赖并重新构建。

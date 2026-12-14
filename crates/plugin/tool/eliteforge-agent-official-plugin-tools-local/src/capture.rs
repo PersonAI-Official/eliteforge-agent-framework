@@ -51,6 +51,7 @@ pub async fn capture_command(spec: CapturedCommand) -> Result<serde_json::Value,
             cols: 80,
         },
         spec.timeout,
+        false,
         spec.max_output_bytes,
     )?;
     task.wait_for_terminal(spec.timeout.saturating_add(Duration::from_secs(5)))

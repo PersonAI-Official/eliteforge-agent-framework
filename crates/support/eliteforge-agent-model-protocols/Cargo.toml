@@ -1,0 +1,16 @@
+[package]
+name = "eliteforge-agent-model-protocols"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared genai protocol adapters and HTTP transport for model plugins"
+
+[dependencies]
+eliteforge-agent-core = { path = "../../framework/eliteforge-agent-core" }
+async-trait.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+genai = "=0.7.0-beta.21"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }

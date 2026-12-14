@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use eliteforge_agent_core::{ModelError, ProviderErrorCategory, ProviderModelError};
-pub use eliteforge_agent_official_plugin_model_genai::{GenaiHttpClient, ModelHttpClientOptions};
+pub use eliteforge_agent_model_protocols::{GenaiHttpClient, ModelHttpClientOptions};
 use serde_json::Value;
 use std::sync::Arc;
 

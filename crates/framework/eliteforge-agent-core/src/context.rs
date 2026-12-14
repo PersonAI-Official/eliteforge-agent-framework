@@ -1,7 +1,9 @@
 //! Ordered context blocks with independent quotas. Source history is immutable.
 #[path = "context_metadata.rs"]
 mod metadata;
-pub use metadata::{ContextBlockMetadata, ContextBlockText, ContextBlockUpdateMode, ContextCompressionMetadata};
+pub use metadata::{
+    ContextBlockMetadata, ContextBlockText, ContextBlockUpdateMode, ContextCompressionMetadata,
+};
 
 use crate::*;
 use async_trait::async_trait;
@@ -137,8 +139,8 @@ pub struct FixedContextContributor(pub ContextBlock);
 #[async_trait]
 impl ContextContributor for FixedContextContributor {
     fn layout_metadata(&self) -> ContextBlockMetadata {
-        ContextBlockMetadata::new(self.block_id(), "A fixed context block supplied by the host.")
-            .with_locale("zh-CN", self.block_id(), "由宿主提供、一次运行内保持不变的上下文。")
+        ContextBlockMetadata::new(self.block_id(), "")
+            .with_description_key("framework.context.fixed.description")
             .with_update_mode(ContextBlockUpdateMode::Fixed)
             .with_compression(if self.kind() == ContextSourceKind::Instruction {
                 ContextCompressionMetadata::keep()
@@ -433,8 +435,11 @@ pub struct RecentConversation;
 #[async_trait]
 impl ContextReducer for RecentConversation {
     fn metadata(&self) -> ContextCompressionMetadata {
-        ContextCompressionMetadata::new("recent-turns", "Recent turns", "Retain recent complete conversation turns within the budget without calling a model.")
-            .with_locale("zh-CN", "保留近期轮次", "按预算保留近期完整对话轮次，不调用模型。")
+        ContextCompressionMetadata::keyed(
+            "recent-turns",
+            "framework.context.compression.recent_turns.name",
+            "framework.context.compression.recent_turns.description",
+        )
     }
     async fn reduce(&self, input: &ContextReductionInput<'_>) -> Result<Vec<Message>, AgentError> {
         let mut result = input.block.messages.clone();
@@ -453,8 +458,11 @@ pub struct SelectContextEntries;
 #[async_trait]
 impl ContextReducer for SelectContextEntries {
     fn metadata(&self) -> ContextCompressionMetadata {
-        ContextCompressionMetadata::new("select-entries", "Select entries", "Select complete entries that fit the budget without calling a model.")
-            .with_locale("zh-CN", "筛选完整条目", "筛选预算内可容纳的完整条目，不调用模型。")
+        ContextCompressionMetadata::keyed(
+            "select-entries",
+            "framework.context.compression.select_entries.name",
+            "framework.context.compression.select_entries.description",
+        )
     }
     async fn reduce(&self, input: &ContextReductionInput<'_>) -> Result<Vec<Message>, AgentError> {
         if input
@@ -592,9 +600,11 @@ struct BuiltinHistory;
 #[async_trait]
 impl ContextContributor for BuiltinHistory {
     fn layout_metadata(&self) -> ContextBlockMetadata {
-        ContextBlockMetadata::new("Conversation history", "New conversation messages extend the history; budget projection may compress older turns.")
-            .with_locale("zh-CN", "对话历史", "新消息追加到对话历史，预算投影可能压缩较早的对话。")
-            .with_update_mode(ContextBlockUpdateMode::Append)
+        ContextBlockMetadata::keyed(
+            "framework.context.history.name",
+            "framework.context.history.description",
+        )
+        .with_update_mode(ContextBlockUpdateMode::Append)
     }
     fn kind(&self) -> ContextSourceKind {
         ContextSourceKind::History
@@ -684,14 +694,20 @@ impl BuiltinInstructions<'_> {
 #[async_trait]
 impl ContextContributor for BuiltinInstructions<'_> {
     fn layout_metadata(&self) -> ContextBlockMetadata {
-        let mode = if self.sources.iter().all(|source| source.layout_metadata().update_mode == ContextBlockUpdateMode::Fixed) {
+        let mode = if self
+            .sources
+            .iter()
+            .all(|source| source.layout_metadata().update_mode == ContextBlockUpdateMode::Fixed)
+        {
             ContextBlockUpdateMode::Fixed
         } else {
             ContextBlockUpdateMode::Replace
         };
-        ContextBlockMetadata::new("System instructions", "The seed instructions and enabled instruction contributors for this request.")
-            .with_locale("zh-CN", "系统指令", "本次请求的基础指令和已启用指令来源。")
-            .with_update_mode(mode)
+        ContextBlockMetadata::keyed(
+            "framework.context.instructions.name",
+            "framework.context.instructions.description",
+        )
+        .with_update_mode(mode)
     }
     fn kind(&self) -> ContextSourceKind {
         ContextSourceKind::Instruction

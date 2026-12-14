@@ -17,7 +17,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::process_tree::ProcessTree;
+use eliteforge_agent_process::ProcessTree;
 
 const MAX_RUNNING_TASKS: usize = 32;
 const MAX_RETAINED_TASKS: usize = 256;
@@ -391,6 +391,7 @@ impl CommandTaskManager {
         &self,
         mut request: CommandRequest,
         timeout_limit: Duration,
+        permanent: bool,
         output_limit: usize,
     ) -> Result<Arc<CommandTask>, ToolError> {
         let mut tasks = lock(&self.tasks);
@@ -412,6 +413,7 @@ impl CommandTaskManager {
         let (state_tx, _) = watch::channel(CommandTaskState::running());
         let (changes_tx, _) = watch::channel(0_u64);
         let (stop_tx, stop_rx) = watch::channel(false);
+        let (permanent_tx, permanent_rx) = watch::channel(permanent);
         let (stdout_capture, stderr_capture) = match request.capture.take() {
             Some((stdout, stderr)) => (Some(stdout), Some(stderr)),
             None => (None, None),
@@ -456,6 +458,7 @@ impl CommandTaskManager {
             monitor: Mutex::new(None),
             stdout: stdout_buffer.clone(),
             stderr: stderr_buffer.clone(),
+            permanent: permanent_tx,
         });
         let monitor = tokio::spawn(supervise(
             process,
@@ -463,6 +466,7 @@ impl CommandTaskManager {
             changes_tx,
             stop_rx,
             timeout_limit,
+            permanent_rx,
             stdout_buffer,
             stderr_buffer,
         ));
@@ -483,10 +487,19 @@ impl CommandTaskManager {
     }
 
     pub(crate) fn list_running(&self, session_id: &str) -> Vec<RunningCommandRecord> {
+        self.list_running_where(session_id, false)
+    }
+
+    fn list_running_where(
+        &self,
+        session_id: &str,
+        exclude_permanent: bool,
+    ) -> Vec<RunningCommandRecord> {
         let mut tasks: Vec<_> = lock(&self.tasks)
             .values()
             .filter(|task| task.session_id == session_id)
             .filter(|task| !task.state_tx.borrow().status.is_terminal())
+            .filter(|task| !exclude_permanent || !*task.permanent.borrow())
             .cloned()
             .collect();
         tasks.sort_by_key(|task| task.created_at);
@@ -512,6 +525,11 @@ impl CommandTaskManager {
         Ok(requested)
     }
 
+    pub(crate) fn stop_now(&self, session_id: &str, task_id: &str) -> Result<(), ToolError> {
+        self.get(session_id, task_id)?.request_stop();
+        Ok(())
+    }
+
     pub(crate) fn get(
         &self,
         session_id: &str,
@@ -523,6 +541,12 @@ impl CommandTaskManager {
             .filter(|task| task.session_id == session_id)
             .cloned()
             .ok_or_else(|| ToolError::Failed(format!("command task `{task_id}` was not found")))
+    }
+
+    pub(crate) fn make_permanent(&self, session_id: &str, task_id: &str) -> Result<(), ToolError> {
+        let task = self.get(session_id, task_id)?;
+        task.permanent.send_replace(true);
+        Ok(())
     }
 
     pub(crate) fn stop_all(&self) {
@@ -549,6 +573,32 @@ impl CommandTaskManager {
         })
         .await
         .map_err(|_| "command supervisors did not finish during shutdown".to_owned())
+    }
+
+    pub(crate) async fn stop_run_owned(&self, session_id: &str) {
+        let tasks: Vec<_> = lock(&self.tasks)
+            .values()
+            .filter(|task| task.session_id == session_id)
+            .filter(|task| !task.state_tx.borrow().status.is_terminal())
+            .filter(|task| !*task.permanent.borrow())
+            .cloned()
+            .collect();
+        for task in &tasks {
+            task.request_stop();
+        }
+        timeout(Duration::from_secs(3), async {
+            loop {
+                if tasks
+                    .iter()
+                    .all(|task| task.state_tx.borrow().status.is_terminal())
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .ok();
     }
 }
 
@@ -584,6 +634,7 @@ pub(crate) struct CommandTask {
     monitor: Mutex<Option<JoinHandle<()>>>,
     stdout: Arc<Mutex<BoundedOutput>>,
     stderr: Arc<Mutex<BoundedOutput>>,
+    permanent: watch::Sender<bool>,
 }
 
 impl CommandTask {
@@ -726,7 +777,7 @@ impl CommandTask {
         true
     }
 
-    pub(crate) fn view(
+    pub fn view(
         &self,
         stdout_cursor: u64,
         stderr_cursor: u64,
@@ -790,7 +841,7 @@ impl Drop for CommandTask {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum CommandTaskStatus {
+pub enum CommandTaskStatus {
     Running,
     Completed,
     Cancelled,
@@ -843,24 +894,24 @@ impl CommandTaskState {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CommandTaskOutput {
-    task_id: String,
-    status: CommandTaskStatus,
-    command: String,
-    args: Vec<String>,
-    cwd: Option<String>,
+pub struct CommandTaskOutput {
+    pub task_id: String,
+    pub status: CommandTaskStatus,
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
     /// Command-process result, not the tool invocation status. `None` while a
     /// task is still running; `false` is a normal result for a nonzero exit.
-    success: Option<bool>,
-    exit_code: Option<i32>,
-    error: Option<String>,
-    stdout: OutputPage,
-    stderr: OutputPage,
+    pub success: Option<bool>,
+    pub exit_code: Option<i32>,
+    pub error: Option<String>,
+    pub stdout: OutputPage,
+    pub stderr: OutputPage,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop_requested: Option<bool>,
-    tty: bool,
-    pid: u32,
-    stdin_open: bool,
+    pub tty: bool,
+    pub pid: u32,
+    pub stdin_open: bool,
 }
 
 impl CommandTaskOutput {
@@ -886,7 +937,7 @@ impl CommandTaskOutput {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum CaptureStatus {
+pub enum CaptureStatus {
     Running,
     Eof,
     ReadError,
@@ -915,15 +966,15 @@ struct BoundedOutput {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct OutputPage {
-    content: String,
-    page_start_cursor: u64,
-    next_cursor: u64,
-    end_cursor: u64,
-    has_more: bool,
-    dropped_bytes: u64,
-    capture_status: CaptureStatus,
-    capture_error: Option<String>,
+pub struct OutputPage {
+    pub content: String,
+    pub page_start_cursor: u64,
+    pub next_cursor: u64,
+    pub end_cursor: u64,
+    pub has_more: bool,
+    pub dropped_bytes: u64,
+    pub capture_status: CaptureStatus,
+    pub capture_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     file_capture: Option<FileCaptureMetadata>,
 }
@@ -1142,6 +1193,7 @@ async fn supervise(
     changes: watch::Sender<u64>,
     mut stop: watch::Receiver<bool>,
     timeout_limit: Duration,
+    mut permanent: watch::Receiver<bool>,
     stdout: Arc<Mutex<BoundedOutput>>,
     stderr: Arc<Mutex<BoundedOutput>>,
 ) {
@@ -1151,7 +1203,18 @@ async fn supervise(
             Err(error) => CommandTaskState::terminal(CommandTaskStatus::Failed, Some(format!("waiting for the command failed: {error}"))),
         },
         _ = wait_for_stop(&mut stop) => CommandTaskState::terminal(CommandTaskStatus::Cancelled, None),
-        _ = sleep(timeout_limit) => CommandTaskState::terminal(CommandTaskStatus::TimedOut, Some("command exceeded its configured timeout".into())),
+        _ = async {
+            loop {
+                if *permanent.borrow() {
+                    if permanent.changed().await.is_err() { std::future::pending::<()>().await; }
+                } else {
+                    tokio::select! {
+                        _ = sleep(timeout_limit) => break,
+                        changed = permanent.changed() => if changed.is_err() { break },
+                    }
+                }
+            }
+        } => CommandTaskState::terminal(CommandTaskStatus::TimedOut, Some("command exceeded its configured timeout".into())),
     };
     // Always reap the direct child and terminate remaining members of its group,
     // including when the shell exits successfully while children remain alive.

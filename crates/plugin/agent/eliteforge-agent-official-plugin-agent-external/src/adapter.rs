@@ -143,6 +143,8 @@ fn usage(value: Option<ExternalAgentUsage>) -> fw::Usage {
 fn transport_error(error: TransportError) -> fw::AgentError {
     match error {
         TransportError::PromptRequired => fw::AgentError::ExternalNotStarted(error.to_string()),
+        TransportError::I18n(message) => fw::AgentError::I18n(message),
+        TransportError::NotStartedI18n(message) => fw::AgentError::ExternalNotStartedI18n(message),
         TransportError::NotStarted(message) => fw::AgentError::ExternalNotStarted(message),
         TransportError::Rejected { kind, message, .. } => {
             fw::AgentError::Run(format!("external agent rejected ({kind}): {message}"))

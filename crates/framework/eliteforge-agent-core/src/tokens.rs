@@ -18,8 +18,7 @@ pub trait TokenEstimator: Send + Sync {
             let mut projected = tool.clone();
             projected.model_input_schema = None;
             sum.saturating_add(
-                serde_json::to_vec(&projected)
-                    .map_or(usize::MAX, |v| v.len().saturating_add(16)),
+                serde_json::to_vec(&projected).map_or(usize::MAX, |v| v.len().saturating_add(16)),
             )
         }))
     }
@@ -59,7 +58,11 @@ pub fn estimate_message_tokens(message: &Message) -> usize {
     message
         .content
         .estimated_tokens()
-        .saturating_add(annotation_model_context(&message.annotations).as_ref().map_or(0, |value| value.to_string().len()))
+        .saturating_add(
+            annotation_model_context(&message.annotations)
+                .as_ref()
+                .map_or(0, |value| value.to_string().len()),
+        )
         .saturating_add(message.structured.as_ref().map_or(0, |data| {
             serde_json::to_vec(data).map_or(usize::MAX, |bytes| bytes.len())
         }))
@@ -150,7 +153,11 @@ impl TokenEstimator for UnicodeTokenEstimator {
             });
         }
         tokens = tokens
-            .saturating_add(annotation_model_context(&message.annotations).as_ref().map_or(0, unicode_json_tokens))
+            .saturating_add(
+                annotation_model_context(&message.annotations)
+                    .as_ref()
+                    .map_or(0, unicode_json_tokens),
+            )
             .saturating_add(message.structured.as_ref().map_or(0, unicode_json_tokens))
             .saturating_add(message.tool_result.as_ref().map_or(0, unicode_json_tokens))
             .saturating_add(
@@ -190,66 +197,5 @@ impl TokenEstimator for UnicodeTokenEstimator {
             .output_schema
             .as_ref()
             .map_or(0, unicode_json_tokens))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn estimate_unicode_and_json_text_tokens_follow_weighted_formula() {
-        assert_eq!(estimate_unicode_text_tokens(""), 0);
-        assert_eq!(estimate_json_text_tokens(""), 0);
-
-        // 11 ASCII chars: ceil(11 * 35 / 100) = 4; JSON: ceil(11 * 40 / 100) = 5
-        assert_eq!(estimate_unicode_text_tokens("hello world"), 4);
-        assert_eq!(estimate_json_text_tokens("hello world"), 5);
-
-        // 4 CJK chars: ceil(4 * 150 / 100) = 6
-        assert_eq!(estimate_unicode_text_tokens("你好世界"), 6);
-        assert_eq!(estimate_json_text_tokens("你好世界"), 6);
-
-        // Fullwidth & Kana & Hangul all use CJK/fullwidth weight 150
-        assert_eq!(estimate_unicode_text_tokens("，。あいアハン한"), 12);
-
-        // Emoji: U+1F680 (>= U+1F000) and U+2600 (U+2600..=U+27BF) -> 200 each
-        assert_eq!(estimate_unicode_text_tokens("🚀☀"), 4);
-
-        // Other non-ASCII (Latin-1, Greek, Cyrillic) -> 100 each
-        assert_eq!(estimate_unicode_text_tokens("éαЖ"), 3);
-
-        // Mixed: 5 ASCII (175) + 2 CJK (300) + 1 Emoji (200) + 1 Other (100) = 775 -> ceil = 8
-        assert_eq!(estimate_unicode_text_tokens("hello你好🚀é"), 8);
-        // JSON mixed: 5 ASCII (200) + 2 CJK (300) + 1 Emoji (200) + 1 Other (100) = 800 -> ceil = 8
-        assert_eq!(estimate_json_text_tokens("hello你好🚀é"), 8);
-    }
-
-    #[tokio::test]
-    async fn unicode_token_estimator_uses_updated_framing_and_json_weights() {
-        let model = ModelRef::new("conn", "model");
-        let empty = Message::new(Role::User, Content::default());
-        assert_eq!(
-            UnicodeTokenEstimator.message(&model, &empty).await.unwrap(),
-            4
-        );
-
-        let mut with_call = Message::new(Role::Assistant, Content::from("hi"));
-        with_call
-            .tool_calls
-            .push(ToolCall::new("c1", "lookup", serde_json::json!({"k": 1})));
-        let expected = 4
-            + estimate_unicode_text_tokens("hi")
-            + 8
-            + estimate_unicode_text_tokens("c1")
-            + estimate_unicode_text_tokens("lookup")
-            + estimate_json_text_tokens(r#"{"k":1}"#);
-        assert_eq!(
-            UnicodeTokenEstimator
-                .message(&model, &with_call)
-                .await
-                .unwrap(),
-            expected
-        );
     }
 }

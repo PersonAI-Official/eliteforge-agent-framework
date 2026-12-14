@@ -4,7 +4,7 @@
     "framework.tools.search": {
       "en-US": {
         "name": "Search",
-        "description": null
+        "description": "Discover authorized tools as compact call_name and description summaries, without schemas. Pass domainCode and/or query (query words use AND matching). Results never include an execution schema; fetch one exact tool's schema with tool_schema before running it through tool_execute. Batch independent searches in items, and reuse definitions already in context."
       },
       "zh-CN": {
         "name": "查找工具",
@@ -14,7 +14,7 @@
     "framework.tools.execute": {
       "en-US": {
         "name": "Execute",
-        "description": null
+        "description": "Execute a tool discovered through tool_search, or a directly exposed native tool. Pass {\"tool\":\"call_name\",\"arguments\":{...}} directly; tool and arguments are siblings, not inside another arguments object. Most tools require arguments.items: combine all known independent operations of that tool into one array, even for one item. Only tools explicitly declaring a single-operation schema accept plain arguments. Results preserve input order; inspect every item error."
       },
       "zh-CN": {
         "name": "执行工具",
@@ -24,7 +24,7 @@
     "framework.tools.schema": {
       "en-US": {
         "name": "Schema",
-        "description": null
+        "description": "Fetch the complete input_schema of one authorized tool by its exact call_name. Each item takes tool alone; the returned schema is exactly the execution-time contract, including the items wrapper for batch tools and the plain shape for single-operation tools. Batch independent lookups in items. Do not query a native tool whose full schema is already in the model tool list."
       },
       "zh-CN": {
         "name": "查看工具结构",

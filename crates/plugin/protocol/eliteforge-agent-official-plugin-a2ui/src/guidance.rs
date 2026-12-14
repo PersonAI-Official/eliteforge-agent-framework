@@ -32,11 +32,22 @@ impl CapabilityPack for A2uiPack {
     }
     fn registry_skill_sources(&self) -> Vec<CapabilitySkillSource> {
         const FILES: &[CapabilitySkillFile] = &[
-            CapabilitySkillFile { path: "a2ui-interface/SKILL.md", contents: SKILL.as_bytes() },
-            CapabilitySkillFile { path: "a2ui-interface/references/components.md", contents: COMPONENTS.as_bytes() },
-            CapabilitySkillFile { path: "a2ui-interface/references/examples.json", contents: EXAMPLES.as_bytes() },
+            CapabilitySkillFile {
+                path: "a2ui-interface/SKILL.md",
+                contents: SKILL.as_bytes(),
+            },
+            CapabilitySkillFile {
+                path: "a2ui-interface/references/components.md",
+                contents: COMPONENTS.as_bytes(),
+            },
+            CapabilitySkillFile {
+                path: "a2ui-interface/references/examples.json",
+                contents: EXAMPLES.as_bytes(),
+            },
         ];
-        vec![CapabilitySkillSource::embedded(EmbeddedCapabilitySkills::new(FILES, "a2ui-skill-v1"))]
+        vec![CapabilitySkillSource::embedded(
+            EmbeddedCapabilitySkills::new(FILES, "a2ui-skill-v1"),
+        )]
     }
     fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
         vec![self.plugin.clone()]
@@ -59,8 +70,7 @@ pub fn negotiated(extensions: &Extensions) -> bool {
 pub fn is_a2ui_tool(descriptor: &ToolDescriptor) -> bool {
     matches!(
         (descriptor.id.as_str(), descriptor.call_name.as_str()),
-        ("a2ui.publish", "a2ui_publish")
-            | ("a2ui.request_input", "a2ui_request_input")
+        ("a2ui.publish", "a2ui_publish") | ("a2ui.request_input", "a2ui_request_input")
     )
 }
 
@@ -75,10 +85,12 @@ impl ContextContributor for Guidance {
         "a2ui.guidance"
     }
     fn layout_metadata(&self) -> eliteforge_agent_core::ContextBlockMetadata {
-        eliteforge_agent_core::ContextBlockMetadata::new("A2UI instructions", "Rules for publishing interactive interfaces and collecting structured input with the negotiated A2UI components.")
-            .with_locale("zh-CN", "A2UI 指令", "使用已协商的 A2UI 组件发布交互界面、收集结构化输入的规则。")
-            .with_update_mode(eliteforge_agent_core::ContextBlockUpdateMode::Fixed)
-            .with_compression(eliteforge_agent_core::ContextCompressionMetadata::keep())
+        eliteforge_agent_core::ContextBlockMetadata::keyed(
+            "plugin.a2ui.context.guidance.name",
+            "plugin.a2ui.context.guidance.description",
+        )
+        .with_update_mode(eliteforge_agent_core::ContextBlockUpdateMode::Fixed)
+        .with_compression(eliteforge_agent_core::ContextCompressionMetadata::keep())
     }
     async fn contribute(&self, input: &ContextInput<'_>) -> Result<ContextBlock, AgentError> {
         let messages = if negotiated(&input.run.extensions) {
@@ -93,9 +105,21 @@ impl ContextContributor for Guidance {
         Ok(ContextBlock::instructions(self.block_id(), messages))
     }
 }
+
 fn summary() -> SkillSummary {
-    SkillSummary { name:A2UI_SKILL_NAME.into(),description:"Create or update interactive chat cards, structured input forms, reports, and reusable query controls with the negotiated A2UI catalog.".into(),source:"framework.a2ui".into(),location:"framework://a2ui/skills/a2ui-interface".into(),license:None,compatibility:Some("A2UI v0.9.1; negotiated EliteForge catalog".into()),metadata:BTreeMap::new(),allowed_tools:None }
+    let description = "Create or update interactive chat cards, structured input forms, reports, and reusable query controls with the negotiated A2UI catalog.";
+    SkillSummary {
+        name: A2UI_SKILL_NAME.into(),
+        description: description.into(),
+        source: "framework.a2ui".into(),
+        location: "framework://a2ui/skills/a2ui-interface".into(),
+        license: None,
+        compatibility: Some("A2UI v0.9.1; negotiated EliteForge catalog".into()),
+        metadata: BTreeMap::new(),
+        allowed_tools: None,
+    }
 }
+
 fn catalogs(run: &RunContext) -> Vec<(&'static str, Value)> {
     let options = run.extensions.get::<A2uiRunOptions>().unwrap();
     options

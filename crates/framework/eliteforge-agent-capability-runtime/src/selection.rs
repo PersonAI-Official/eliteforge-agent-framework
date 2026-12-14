@@ -5,8 +5,25 @@ use eliteforge_agent_core::*;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     sync::{Arc, OnceLock},
 };
+
+pub const MCP_DECLARATION_FACTORY_PLUGIN_ID: &str = "framework.mcp-declaration-factory";
+
+/// Creates the plugin implementation for an MCP server declared by a package.
+pub trait McpDeclarationPluginFactory: Send + Sync {
+    fn create(
+        &self,
+        id: &str,
+        declaration: &McpDeclaration,
+        program: Option<PathBuf>,
+        current_dir: PathBuf,
+        namespace: String,
+    ) -> Result<Arc<dyn Plugin>, PluginError>;
+}
+
+pub struct McpDeclarationFactoryService(pub Arc<dyn McpDeclarationPluginFactory>);
 
 /// Immutable selection declaration. Each Agent build creates fresh runtime resources.
 #[derive(Clone)]
@@ -756,37 +773,26 @@ impl Plugin for ManagedMcpPlugin {
         &self.id
     }
     fn dependencies(&self) -> Vec<String> {
-        vec![self.runtime_id.clone()]
+        vec![self.runtime_id.clone(), MCP_DECLARATION_FACTORY_PLUGIN_ID.into()]
     }
     async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
-        use eliteforge_agent_official_plugin_tools_mcp::{McpConfig, McpToolsPlugin, McpTransport};
         let instance = self.runtime.instance()?;
-        let transport = match &self.declaration.transport {
-            McpDeclarationTransport::Stdio { program, args } => {
+        let (program, current_dir) = match &self.declaration.transport {
+            McpDeclarationTransport::Stdio { program, .. } => {
                 let program =
                     self.runtime.selection.pack.path.join(
                         safe_relative(program).map_err(|e| PluginError::message(e.to_string()))?,
                     );
-                McpTransport::Stdio {
-                    program,
-                    args: args.clone(),
-                    env: std::collections::HashMap::new(),
-                    current_dir: Some(
-                        instance
-                            .data_directory()
-                            .map_err(|e| PluginError::message(e.to_string()))?,
-                    ),
-                    inherit_env: true,
-                }
+                (Some(program), instance.data_directory().map_err(|e| PluginError::message(e.to_string()))?)
             }
-            McpDeclarationTransport::Http { url } => McpTransport::StreamableHttp {
-                url: url.clone(),
-                headers: Default::default(),
-            },
+            McpDeclarationTransport::Http { .. } => (None, instance.data_directory().map_err(|e| PluginError::message(e.to_string()))?),
         };
         let namespace = format!("p_{}", &crate::manager::hash(self.id.as_bytes())[..16]);
-        McpToolsPlugin::new(&self.id, McpConfig::new(namespace, transport))
-            .install(context)
-            .await
+        let factory = context
+            .services()
+            .get::<McpDeclarationFactoryService>()
+            .ok_or_else(|| PluginError::message("MCP declaration factory plugin is missing"))?;
+        let plugin = factory.0.create(&self.id, &self.declaration, program, current_dir, namespace)?;
+        plugin.install(context).await
     }
 }

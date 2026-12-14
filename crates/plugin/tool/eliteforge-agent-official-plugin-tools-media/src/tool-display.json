@@ -4,21 +4,21 @@
     "media.read_image": {
       "en-US": {
         "name": "Media Read Image",
-        "description": null
+        "description": "Read a scoped local image or attachment as native media; validates size and dimensions."
       },
       "zh-CN": {
         "name": "读取图片",
-        "description": "读取授权范围内的本地图片或附件，返回图片内容。"
+        "description": "读取授权范围内的本地图片或附件作为原生图像内容，并校验文件大小和图像尺寸。"
       }
     },
     "media.read_pdf": {
       "en-US": {
         "name": "Media Read Pdf",
-        "description": null
+        "description": "Read selected PDF pages from a scoped local file or attachment. Returns page text and page numbers."
       },
       "zh-CN": {
         "name": "读取 PDF",
-        "description": "读取授权范围内 PDF 的指定页面，返回文字和页码。"
+        "description": "读取授权范围内的本地文件或附件中的指定 PDF 页面，并返回页面文字和页码。"
       }
     }
   },
@@ -27,13 +27,17 @@
       "/properties/path": "File path",
       "/properties/fileRef": "Authorized file reference",
       "/properties/pages": "Page numbers",
-      "/properties/text": "Text content"
+      "/properties/text": "Text content",
+      "/properties/startPage": "First PDF page to read",
+      "/properties/endPage": "Last PDF page to read"
     },
     "zh-CN": {
       "/properties/path": "文件路径",
       "/properties/fileRef": "已授权的文件或附件引用",
       "/properties/pages": "页码列表",
-      "/properties/text": "文本内容"
+      "/properties/text": "文本内容",
+      "/properties/startPage": "起始页码",
+      "/properties/endPage": "结束页码"
     }
   }
 }

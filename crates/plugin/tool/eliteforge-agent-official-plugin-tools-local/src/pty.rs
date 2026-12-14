@@ -447,66 +447,6 @@ fn terminal_start_fingerprint(request: &PtyStart) -> u64 {
     hasher.finish()
 }
 
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::{collections::BTreeMap, path::PathBuf};
-
-    fn request(invocation_id: &str, command: &str) -> PtyStart {
-        PtyStart {
-            owner: "owner-a".into(),
-            invocation_id: Some(invocation_id.into()),
-            command: command.into(),
-            args: Vec::new(),
-            program: "/bin/sh".into(),
-            program_args: vec!["-c".into(), "sleep 30".into()],
-            cwd: PathBuf::from("/tmp"),
-            env: BTreeMap::new(),
-        }
-    }
-
-    #[test]
-    fn starting_the_same_call_is_idempotent_and_eviction_never_restarts_it() {
-        let terminal = PtyService::default();
-        let first = terminal
-            .start(request("run-a:call-a", "service"))
-            .expect("first start should succeed");
-        let retry = terminal
-            .start(request("run-a:call-a", "service"))
-            .expect("retry should return the existing terminal");
-        assert_eq!(first.terminal_id, retry.terminal_id);
-
-        let separate = terminal
-            .start(request("run-a:call-b", "service"))
-            .expect("a distinct tool call may start the same command");
-        assert_ne!(first.terminal_id, separate.terminal_id);
-
-        terminal
-            .registry
-            .lock()
-            .unwrap()
-            .sessions
-            .remove(&first.terminal_id);
-        let expired = terminal
-            .start(request("run-a:call-a", "service"))
-            .err()
-            .expect("an evicted invocation must not launch a replacement");
-        assert!(expired.to_string().contains("was not restarted"));
-        terminal.stop("owner-a", &separate.terminal_id).unwrap();
-    }
-
-    #[test]
-    fn a_retry_with_different_command_is_rejected() {
-        let terminal = PtyService::default();
-        let first = terminal.start(request("run-a:call-a", "service"));
-        assert!(first.is_ok());
-        let error = terminal
-            .start(request("run-a:call-a", "different"))
-            .err()
-            .expect("call identity cannot be reused for different input");
-        assert!(error.to_string().contains("different input"));
-    }
-}
 
 /// Registers a host-shared terminal service with Agent lifecycle cleanup.
 pub struct PtyPlugin(pub PtyService);

@@ -315,10 +315,12 @@ impl ContextContributor for RegisteredInstructionSource {
         self.implementation.layout_metadata()
     }
     fn default_block_config(&self) -> Option<ContextBlockConfig> {
-        self.implementation.default_block_config().map(|mut config| {
-            config.id.clone_from(&self.id);
-            config
-        })
+        self.implementation
+            .default_block_config()
+            .map(|mut config| {
+                config.id.clone_from(&self.id);
+                config
+            })
     }
     async fn contribute(&self, input: &ContextInput<'_>) -> Result<ContextBlock, AgentError> {
         let mut block = self.implementation.contribute(input).await?;

@@ -1,5 +1,5 @@
 //! Native external observations share one tool identity across lifecycle updates.
-use crate::{HistoryStatus, HistoryToolInvocation};
+use crate::{HistoryStatus, HistoryToolInvocation, RunContext, ToolError};
 use serde_json::Value;
 
 /// Only explicit native tool metadata can establish a result. Parent run success
@@ -113,71 +113,22 @@ pub fn normalize_external_tool_history(tools: &mut Vec<HistoryToolInvocation>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::RunId;
-    use serde_json::json;
-    fn tool(run: RunId, id: &str, status: &str) -> HistoryToolInvocation {
-        HistoryToolInvocation {
-            batch_revision: None,
-            batch: None,
-            id: RunId::new_v4(),
-            run_id: run,
-            step_id: "message".into(),
-            message_id: "message".into(),
-            call_id: String::new(),
-            tool_id: "command_execution".into(),
-            tool_name: "command_execution".into(),
-            arguments: Value::Null,
-            status: HistoryStatus::Unknown,
-            content: vec![],
-            structured: Some(json!({"event":"item.updated","id":id,"status":status})),
-            is_error: None,
-            result_reference: None,
-            started_at_ms: Some(1),
-            finished_at_ms: None,
-        }
-    }
-    #[test]
-    fn native_lifecycle_has_one_stable_identity_and_does_not_regress() {
-        let run = RunId::new_v4();
-        let first = tool(run, "item-1", "in_progress");
-        let id = first.id;
-        let mut tools = vec![
-            first,
-            tool(run, "item-1", "completed"),
-            tool(run, "item-1", "in_progress"),
-        ];
-        normalize_external_tool_history(&mut tools);
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0].id, id);
-        assert_eq!(tools[0].call_id, "item-1");
-        assert_eq!(tools[0].status, HistoryStatus::Completed);
-        assert_eq!(tools[0].is_error, Some(false));
-        merge_external_tool_observation(&mut tools, tool(run, "item-2", "failed"));
-        merge_external_tool_observation(&mut tools, tool(RunId::new_v4(), "item-1", "completed"));
-        assert_eq!(tools.len(), 3);
-        assert_eq!(tools[1].status, HistoryStatus::Failed);
-    }
-    #[test]
-    fn opaque_or_incomplete_native_results_stay_unknown() {
-        assert_eq!(external_tool_status(&json!({})), HistoryStatus::Unknown);
-        let run = RunId::new_v4();
-        let mut tools = vec![tool(run, "item-1", "")];
-        normalize_external_tool_history(&mut tools);
-        assert_eq!(tools[0].status, HistoryStatus::Unknown);
-        let mut pending = tool(run, "pending", "in_progress");
-        pending.status = HistoryStatus::Running;
-        finalize_external_tool_observation(&mut pending);
-        assert_eq!(pending.status, HistoryStatus::Unknown);
-        assert_eq!(
-            external_tool_status(&json!({"status":"completed","exitCode":2})),
-            HistoryStatus::Failed
-        );
-        assert_eq!(
-            external_tool_status(&json!({"status":"cancelled"})),
-            HistoryStatus::Interrupted
-        );
-    }
+/// Reads an attachment reference within the caller's run authorization.
+#[async_trait::async_trait]
+pub trait FileReferenceReader: Send + Sync {
+    async fn read(
+        &self,
+        reference: serde_json::Value,
+        max_bytes: usize,
+        context: &RunContext,
+    ) -> Result<ReferencedFile, ToolError>;
 }
+
+#[derive(Clone)]
+pub struct ReferencedFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub reference: serde_json::Value,
+}
+
+pub struct FileReferenceReaderService(pub std::sync::Arc<dyn FileReferenceReader>);

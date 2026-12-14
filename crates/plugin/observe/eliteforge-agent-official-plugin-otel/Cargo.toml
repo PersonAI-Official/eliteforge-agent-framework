@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 [features]
 default = []
-runtime = ["dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:sysinfo", "dep:reqwest", "dep:tokio", "dep:tokio-util", "dep:eliteforge-agent-official-plugin-otel-collector"]
+runtime = ["dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:sysinfo", "dep:reqwest", "dep:tokio", "dep:tokio-util"]
 
 [dependencies]
 eliteforge-agent-core = { path = "../../../framework/eliteforge-agent-core" }
@@ -20,13 +20,3 @@ sysinfo = { version = "0.37", default-features = false, features = ["system"], o
 reqwest = { version = "0.13", default-features = false, features = ["blocking"], optional = true }
 tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
-eliteforge-agent-official-plugin-otel-collector = { path = "../eliteforge-agent-official-plugin-otel-collector", optional = true }
-[dev-dependencies]
-eliteforge-agent-framework = { path = "../../../framework/eliteforge-agent-framework", default-features = false }
-eliteforge-agent-plugin-core = { path = "../../../framework/eliteforge-agent-plugin-core" }
-eliteforge-agent-test-support = { path = "../../../testing/eliteforge-agent-test-support" }
-tempfile = "3"
-futures.workspace = true
-tokio.workspace = true
-eliteforge-agent-official-plugin-storage-local = { path = "../../storage/eliteforge-agent-official-plugin-storage-local" }
-opentelemetry_sdk = { version = "=0.32.0", default-features = false, features = ["trace", "metrics", "testing"] }

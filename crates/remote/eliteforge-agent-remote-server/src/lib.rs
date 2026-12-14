@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use axum::{
+    Json, Router,
     extract::{
         ConnectInfo, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -9,7 +10,6 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
-    Json, Router,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use eliteforge_agent_remote_protocol::{
@@ -113,7 +113,11 @@ impl RemoteAccessService {
         port: u16,
     ) -> Result<Arc<Self>, RemoteError> {
         let settings = store.load_settings().await.map_err(RemoteError::Store)?;
-        let node = match store.load_node_identity().await.map_err(RemoteError::Store)? {
+        let node = match store
+            .load_node_identity()
+            .await
+            .map_err(RemoteError::Store)?
+        {
             Some(node) => node,
             None => {
                 let identity = generate_server_node_identity()?;
@@ -151,7 +155,10 @@ impl RemoteAccessService {
         Router::new()
             .route("/health", get(health))
             .route(IDENTITY_PATH, get(identity))
-            .route(eliteforge_agent_remote_protocol::SECURE_PATH, get(secure_socket))
+            .route(
+                eliteforge_agent_remote_protocol::SECURE_PATH,
+                get(secure_socket),
+            )
             .with_state(self)
     }
 
@@ -178,7 +185,8 @@ impl RemoteAccessService {
                 pairing_uri_with_endpoints(
                     &base_url,
                     Some(&lan),
-                    (!settings.public_base_url.trim().is_empty()).then_some(settings.public_base_url.as_str()),
+                    (!settings.public_base_url.trim().is_empty())
+                        .then_some(settings.public_base_url.as_str()),
                     &settings.product_code,
                     &settings.product_name,
                     &node.node_id,
@@ -239,14 +247,17 @@ impl RemoteAccessService {
             "pairedDeviceCount": status.paired_device_count,
             "pairingTicketExpiresAt": status.pairing_ticket_expires_at,
             "tokenVisibleToAgent": false,
-            "instructions": "请在桌面端设置页查看配对二维码；Agent 不会显示、复述或转发 ticket。"
+            "instructionsKey": "framework.remote_access.pairing.instructions"
         })
     }
 
     pub async fn refresh_pairing(&self) -> Result<PairingView, RemoteError> {
         let settings = self.settings.read().await.clone();
         let (raw, record, expires) = generate_ticket();
-        *self.ticket.write().await = Some(TicketState { raw: raw.clone(), record });
+        *self.ticket.write().await = Some(TicketState {
+            raw: raw.clone(),
+            record,
+        });
         let node = self.node.read().await.clone();
         let base_url = self.base_url(&settings).await;
         let lan_base_url = self.lan_base_url(&settings).await;
@@ -254,7 +265,8 @@ impl RemoteAccessService {
             uri: pairing_uri_with_endpoints(
                 &base_url,
                 Some(&lan_base_url),
-                (!settings.public_base_url.trim().is_empty()).then_some(settings.public_base_url.as_str()),
+                (!settings.public_base_url.trim().is_empty())
+                    .then_some(settings.public_base_url.as_str()),
                 &settings.product_code,
                 &settings.product_name,
                 &node.node_id,
@@ -271,7 +283,9 @@ impl RemoteAccessService {
 
     pub async fn update_settings(&self, next: RemoteSettings) -> Result<RemoteStatus, RemoteError> {
         if next.is_public() == false && !next.public_base_url.trim().is_empty() {
-            return Err(RemoteError::Store("publicBaseUrl must start with https://".into()));
+            return Err(RemoteError::Store(
+                "publicBaseUrl must start with https://".into(),
+            ));
         }
         self.store
             .save_settings(&next)
@@ -381,7 +395,11 @@ impl RemoteAccessService {
 
     fn lan_base_url_sync(&self, settings: &RemoteSettings) -> String {
         if !settings.lan_base_url.trim().is_empty() {
-            return settings.lan_base_url.trim().trim_end_matches('/').to_string();
+            return settings
+                .lan_base_url
+                .trim()
+                .trim_end_matches('/')
+                .to_string();
         }
         let host = local_lan_ip()
             .map(|ip| ip.to_string())
@@ -417,7 +435,8 @@ impl RemoteAccessService {
         if settings.public_base_url.trim().is_empty() {
             return Ok(TransportMode::Lan);
         }
-        let public = url::Url::parse(&settings.public_base_url).map_err(|_| "invalid publicBaseUrl")?;
+        let public =
+            url::Url::parse(&settings.public_base_url).map_err(|_| "invalid publicBaseUrl")?;
         let expected_host = public.host_str().ok_or("invalid publicBaseUrl")?;
         let host = headers
             .get(header::HOST)
@@ -598,7 +617,9 @@ async fn handle_socket(
     // key lookup miss after pairing.
     product.node_id = node.node_id.clone();
     let prologue = noise_prologue(&node.node_id, &product.product_code, transport_mode);
-    let private = node.private_key_bytes().map_err(|e| RemoteError::Key(e.to_string()))?;
+    let private = node
+        .private_key_bytes()
+        .map_err(|e| RemoteError::Key(e.to_string()))?;
     let mut responder = snow::Builder::new(
         NOISE_SUITE
             .parse()
@@ -655,7 +676,10 @@ async fn handle_socket(
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WireFrame>();
     let ready = WireFrame::Ready(eliteforge_agent_remote_protocol::ReadyFrame {
         device_id: principal.device_id.clone(),
-        session_id: format!("sess-{}", node_key_id(&URL_SAFE_NO_PAD.encode(remote_static)).trim_start_matches("sha256:")),
+        session_id: format!(
+            "sess-{}",
+            node_key_id(&URL_SAFE_NO_PAD.encode(remote_static)).trim_start_matches("sha256:")
+        ),
         expires_in: 43_200,
         methods: service.methods(),
         product,
@@ -727,7 +751,16 @@ async fn handle_socket(
                 let out = out_tx.clone();
                 let cancels = cancels.clone();
                 tokio::spawn(async move {
-                    let result = dispatch_rpc(&service, &principal, id, &method, params, out.clone(), cancel).await;
+                    let result = dispatch_rpc(
+                        &service,
+                        &principal,
+                        id,
+                        &method,
+                        params,
+                        out.clone(),
+                        cancel,
+                    )
+                    .await;
                     match result {
                         Ok(()) => {}
                         Err(error) => {
@@ -771,12 +804,16 @@ fn outgoing_frames(frame: &WireFrame, plain: Vec<u8>) -> Vec<Vec<u8>> {
         _ => return Vec::new(),
     };
     if plain.len() > MAX_REMOTE_RESULT_BYTES {
-        return vec![json!({
-            "type": "rpc_error",
-            "id": id,
-            "code": "REMOTE_RESULT_TOO_LARGE",
-            "message": "Remote response exceeds the maximum result size"
-        }).to_string().into_bytes()];
+        return vec![
+            json!({
+                "type": "rpc_error",
+                "id": id,
+                "code": "REMOTE_RESULT_TOO_LARGE",
+                "message": "Remote response exceeds the maximum result size"
+            })
+            .to_string()
+            .into_bytes(),
+        ];
     }
 
     let body = String::from_utf8(plain).expect("serde_json emits UTF-8");
@@ -793,10 +830,15 @@ fn outgoing_frames(frame: &WireFrame, plain: Vec<u8>) -> Vec<Vec<u8>> {
         remaining = &remaining[end..];
     }
     let total = chunks.len();
-    chunks.into_iter().enumerate().map(|(seq, data)| {
-        json!({"type": "fragment", "id": id, "seq": seq, "total": total, "data": data})
-            .to_string().into_bytes()
-    }).collect()
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(seq, data)| {
+            json!({"type": "fragment", "id": id, "seq": seq, "total": total, "data": data})
+                .to_string()
+                .into_bytes()
+        })
+        .collect()
 }
 
 /// Upper bound for draining queued events after a streaming call returns.
@@ -883,23 +925,32 @@ async fn dispatch_unary_rpc(
     let session = session_rpc(service)?;
     let result = match method {
         eliteforge_agent_remote_rpc::SESSION_LIST => {
-            let params = serde_json::from_value::<SessionListParams>(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-            serde_json::to_value(session.list(principal, params).await?).map_err(|e| RpcError::internal(e.to_string()))?
+            let params = serde_json::from_value::<SessionListParams>(params)
+                .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            serde_json::to_value(session.list(principal, params).await?)
+                .map_err(|e| RpcError::internal(e.to_string()))?
         }
         eliteforge_agent_remote_rpc::SESSION_HISTORY => {
-            let params = serde_json::from_value::<SessionHistoryParams>(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-            serde_json::to_value(session.history(principal, params).await?).map_err(|e| RpcError::internal(e.to_string()))?
+            let params = serde_json::from_value::<SessionHistoryParams>(params)
+                .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            serde_json::to_value(session.history(principal, params).await?)
+                .map_err(|e| RpcError::internal(e.to_string()))?
         }
         eliteforge_agent_remote_rpc::SESSION_CREATE => {
-            let params = serde_json::from_value::<SessionCreateParams>(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-            serde_json::to_value(session.create(principal, params).await?).map_err(|e| RpcError::internal(e.to_string()))?
+            let params = serde_json::from_value::<SessionCreateParams>(params)
+                .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            serde_json::to_value(session.create(principal, params).await?)
+                .map_err(|e| RpcError::internal(e.to_string()))?
         }
         eliteforge_agent_remote_rpc::SESSION_STOP_RUN => {
-            let params = serde_json::from_value::<SessionStopRunParams>(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-            serde_json::to_value(session.stop_run(principal, params).await?).map_err(|e| RpcError::internal(e.to_string()))?
+            let params = serde_json::from_value::<SessionStopRunParams>(params)
+                .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            serde_json::to_value(session.stop_run(principal, params).await?)
+                .map_err(|e| RpcError::internal(e.to_string()))?
         }
         eliteforge_agent_remote_rpc::SESSION_UNWATCH_EVENTS => {
-            let params = serde_json::from_value::<SessionUnwatchEventsParams>(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            let params = serde_json::from_value::<SessionUnwatchEventsParams>(params)
+                .map_err(|e| RpcError::invalid_params(e.to_string()))?;
             session.unwatch_events(principal, params).await?;
             Value::Null
         }
@@ -1021,7 +1072,6 @@ fn generate_server_node_identity() -> Result<NodeIdentity, RemoteError> {
         created_at_ms: now_ms(),
     })
 }
-
 
 fn transport_error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()

@@ -442,6 +442,10 @@ pub struct Agent {
     assembly: Arc<AgentAssembly>,
     options: Option<ModelInvocationOptions>,
 }
+/// Holds the selected Agent generation stable while a coordinator operates.
+pub struct AgentBindingGuard {
+    _lease: Arc<AdmissionLease>,
+}
 pub(crate) struct AdmissionLease {
     assembly: Weak<AgentAssembly>,
     id: u64,
@@ -705,11 +709,11 @@ impl Agent {
             .framework
             .clone()
     }
-    pub(crate) fn goal_binding(
+    pub fn pin_selection(
         &self,
-        session: &str,
-    ) -> Result<(AgentSelection, Arc<AdmissionLease>), AgentError> {
-        let (_, lease) = self.admit("goal", session)?;
+        label: impl Into<String>,
+    ) -> Result<(AgentSelection, AgentBindingGuard), AgentError> {
+        let (_, lease) = self.admit("coordinator", &label.into())?;
         let selection = self
             .assembly
             .state
@@ -718,7 +722,7 @@ impl Agent {
             .blueprint
             .selection
             .clone();
-        Ok((selection, lease))
+        Ok((selection, AgentBindingGuard { _lease: lease }))
     }
     /// Rebind an idle Agent to capabilities in the same Framework.
     /// Caller cancellation does not interrupt the owned update task.
@@ -1372,7 +1376,7 @@ impl AgentGeneration {
         if let Some(journal) = parent.and_then(|parent| {
             parent
                 .extensions
-                .get::<crate::continuation::ContinuationJournalService>()
+                .get::<ContinuationJournalService>()
         }) {
             request.extensions.insert((*journal).clone());
         }
@@ -1470,7 +1474,7 @@ impl AgentGeneration {
             && (parent.is_some_and(|p| p.session_id == request.session_id)
                 || request
                     .extensions
-                    .get::<crate::goals::GoalRunParent>()
+                    .get::<RunLineageOverride>()
                     .is_some())
         {
             request.execution_scope = Some(format!("execution/{run_id}"));
@@ -1521,12 +1525,12 @@ impl AgentGeneration {
                 RunLineage {
                     root_run_id: request
                         .extensions
-                        .get::<crate::goals::GoalRunParent>()
-                        .map_or(run_id, |p| p.root),
+                        .get::<RunLineageOverride>()
+                        .map_or(run_id, |p| p.root_run_id),
                     parent_run_id: request
                         .extensions
-                        .get::<crate::goals::GoalRunParent>()
-                        .map(|p| p.parent),
+                        .get::<RunLineageOverride>()
+                        .map(|p| p.parent_run_id),
                     depth: 0,
                 },
                 |p| RunLineage {
@@ -1556,6 +1560,7 @@ impl AgentGeneration {
             observers: None,
             run_id,
             session_id: request.session_id.clone(),
+            locale: request.locale.clone(),
             extensions: request.extensions.clone(),
             cancellation: cancellation.clone(),
             steering: steering.clone(),
@@ -1850,8 +1855,8 @@ impl AgentGeneration {
     ) -> Result<ChildRunHandle, AgentError> {
         self.start_child_mode(request, parent, false, false).await
     }
-    /// Continue the same goal without consuming a delegated-agent slot.
-    /// The continuation still inherits the parent's budget, deadline,
+    /// Continue an admitted execution without consuming a delegated-agent slot.
+    /// The continuation inherits the parent's budget, deadline,
     /// cancellation, lineage and resource ownership.
     pub async fn start_continuation_owned(
         &self,
@@ -1860,11 +1865,11 @@ impl AgentGeneration {
     ) -> Result<ChildRunHandle, AgentError> {
         if !parent
             .extensions
-            .get::<crate::continuation::GoalContinuationAdmission>()
+            .get::<ContinuationAdmission>()
             .is_some_and(|admission| admission.0 == parent.run_id)
         {
             return Err(AgentError::InvalidConfiguration(
-                "goal continuation parent required".into(),
+                "continuation admission required".into(),
             ));
         }
         self.start_child_mode(request, parent, false, true).await
@@ -1933,7 +1938,7 @@ impl AgentGeneration {
         request.extensions.insert(ChildRunIdentity(child_run_id));
         if let Some(journal) = parent
             .extensions
-            .get::<crate::continuation::ContinuationJournalService>()
+            .get::<ContinuationJournalService>()
         {
             journal.0.child_intent(parent, child_run_id).await?;
         }
@@ -2031,7 +2036,7 @@ impl AgentGeneration {
         Ok((child, output))
     }
 
-    /// Start a goal continuation and attach the requested output stream.
+    /// Start an admitted continuation and attach the requested output stream.
     pub async fn start_continuation_with_output_owned<T: Send + 'static>(
         &self,
         request: RunRequest,

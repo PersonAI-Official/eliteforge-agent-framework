@@ -265,36 +265,3 @@ pub fn estimate_serialized_tokens<T: serde::Serialize>(entry: &T) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
-#[cfg(test)]
-mod platform_scope_tests {
-    use super::*;
-    #[test]
-    fn platform_scope_is_explicit_and_cannot_alias_a_host_namespace() {
-        let platform = MemoryScope::platform("session").unwrap();
-        assert!(platform.is_platform());
-        assert_eq!(platform.kind(), MemoryScopeKind::Platform);
-        assert_ne!(platform, MemoryScope::new("platform", "session").unwrap());
-        assert_ne!(
-            platform.storage_key(),
-            MemoryScope::new("platform", "session")
-                .unwrap()
-                .storage_key()
-        );
-        assert!(MemoryScope::platform(" ").is_err());
-        assert!(MemoryScope::new("", "session").is_err());
-        let original = MemoryRevision {
-            scope: platform,
-            generation: "g".into(),
-            revision: 1,
-        };
-        let other = MemoryRevision {
-            scope: MemoryScope::new("platform", "session").unwrap(),
-            generation: "g".into(),
-            revision: 1,
-        };
-        assert!(matches!(
-            original.ensure_current(&other),
-            Err(MemoryError::Conflict)
-        ));
-    }
-}

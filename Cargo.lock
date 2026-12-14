@@ -58,9 +58,6 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "24e082d84ccb4b6091095c82300ae47a90852f55172750b44400f2e56ce54afa"
 dependencies = [
- "futures-core",
- "futures-util",
- "json-patch",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -1007,32 +1004,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 
 [[package]]
-name = "eliteforge-agent-capability-auto-routing"
-version = "1.0.12"
-dependencies = [
- "eliteforge-agent-core",
- "serde_json",
-]
-
-[[package]]
-name = "eliteforge-agent-capability-development"
-version = "1.0.12"
-dependencies = [
- "eliteforge-agent-core",
-]
-
-[[package]]
-name = "eliteforge-agent-capability-external"
-version = "1.0.12"
-dependencies = [
- "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-agent-external",
-]
-
-[[package]]
 name = "eliteforge-agent-capability-macros"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
@@ -1043,18 +1016,63 @@ dependencies = [
 ]
 
 [[package]]
-name = "eliteforge-agent-capability-personai"
-version = "1.0.12"
+name = "eliteforge-agent-capability-official-auto-routing"
+version = "1.0.13"
+dependencies = [
+ "eliteforge-agent-core",
+ "serde_json",
+]
+
+[[package]]
+name = "eliteforge-agent-capability-official-development"
+version = "1.0.13"
+dependencies = [
+ "eliteforge-agent-core",
+]
+
+[[package]]
+name = "eliteforge-agent-capability-official-local-first"
+version = "1.0.13"
+dependencies = [
+ "async-trait",
+ "eliteforge-agent-capability-official-auto-routing",
+ "eliteforge-agent-context",
+ "eliteforge-agent-core",
+ "eliteforge-agent-framework",
+ "eliteforge-agent-memory",
+ "eliteforge-agent-official-plugin-agent-external",
+ "eliteforge-agent-official-plugin-agui",
+ "eliteforge-agent-official-plugin-goal",
+ "eliteforge-agent-official-plugin-model-genai",
+ "eliteforge-agent-official-plugin-otel",
+ "eliteforge-agent-official-plugin-react",
+ "eliteforge-agent-official-plugin-skills",
+ "eliteforge-agent-official-plugin-storage-local",
+ "eliteforge-agent-official-plugin-tools-agents",
+ "eliteforge-agent-official-plugin-tools-discovery",
+ "eliteforge-agent-official-plugin-tools-human",
+ "eliteforge-agent-official-plugin-tools-local",
+ "eliteforge-agent-official-plugin-tools-mcp",
+ "eliteforge-agent-official-plugin-tools-media",
+ "eliteforge-agent-official-plugin-tools-web",
+ "http",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "eliteforge-agent-capability-official-personai"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "crab-serverapi",
- "eliteforge-agent-capability-auto-routing",
+ "eliteforge-agent-capability-official-auto-routing",
  "eliteforge-agent-core",
  "eliteforge-agent-framework",
  "eliteforge-agent-official-plugin-tools-discovery",
  "eliteforge-agent-plugin-core",
- "eliteforge-agent-test-support",
  "futures",
  "rand 0.8.8",
  "reqwest 0.12.28",
@@ -1067,8 +1085,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "eliteforge-agent-capability-remote-access"
-version = "1.0.12"
+name = "eliteforge-agent-capability-official-remote-access"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
@@ -1078,16 +1096,14 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-capability-runtime"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "ed25519-dalek",
  "eliteforge-agent-context-contracts",
  "eliteforge-agent-core",
- "eliteforge-agent-official-plugin-tools-mcp",
  "eliteforge-agent-plugin-core",
- "eliteforge-agent-test-support",
  "fs2",
  "futures",
  "jsonschema",
@@ -1106,36 +1122,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "eliteforge-agent-capability-test-fixture"
-version = "1.0.12"
-dependencies = [
- "async-trait",
- "eliteforge-agent-core",
-]
-
-[[package]]
-name = "eliteforge-agent-capability-tools"
-version = "1.0.12"
-dependencies = [
- "async-trait",
- "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-tools-agents",
- "eliteforge-agent-official-plugin-tools-discovery",
- "eliteforge-agent-official-plugin-tools-human",
- "eliteforge-agent-official-plugin-tools-local",
- "eliteforge-agent-official-plugin-tools-mcp",
- "eliteforge-agent-official-plugin-tools-media",
- "eliteforge-agent-official-plugin-tools-web",
- "eliteforge-agent-test-support",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "eliteforge-agent-connector"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1148,20 +1136,16 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-context"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "eliteforge-agent-context-contracts",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-test-support",
  "image",
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "tokio",
  "tokio-util",
  "uuid",
@@ -1169,7 +1153,7 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-context-contracts"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
@@ -1181,8 +1165,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "eliteforge-agent-continuation"
+version = "1.0.13"
+dependencies = [
+ "async-trait",
+ "eliteforge-agent-core",
+ "eliteforge-agent-run-support",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "eliteforge-agent-core"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-capability-macros",
@@ -1199,28 +1195,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "eliteforge-agent-file-access"
+version = "1.0.13"
+dependencies = [
+ "eliteforge-agent-core",
+]
+
+[[package]]
 name = "eliteforge-agent-framework"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
- "eliteforge-agent-capability-auto-routing",
  "eliteforge-agent-capability-runtime",
- "eliteforge-agent-capability-test-fixture",
- "eliteforge-agent-context",
+ "eliteforge-agent-continuation",
  "eliteforge-agent-core",
- "eliteforge-agent-official-plugin-model-genai",
- "eliteforge-agent-official-plugin-model-http",
- "eliteforge-agent-official-plugin-skills",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-official-plugin-tools-local",
  "eliteforge-agent-plugin-core",
- "eliteforge-agent-test-support",
+ "eliteforge-agent-run-support",
  "futures",
  "jsonschema",
- "reqwest 0.12.28",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
@@ -1229,75 +1223,49 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-memory"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-context",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-model-genai",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-test-support",
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
-name = "eliteforge-agent-official-capability-pack"
-version = "1.0.12"
+name = "eliteforge-agent-model-protocols"
+version = "1.0.13"
 dependencies = [
  "async-trait",
- "eliteforge-agent-capability-auto-routing",
- "eliteforge-agent-capability-tools",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-agui",
- "eliteforge-agent-official-plugin-model-genai",
- "eliteforge-agent-official-plugin-otel",
- "eliteforge-agent-official-plugin-skills",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-official-plugin-tools-agents",
- "eliteforge-agent-official-plugin-tools-discovery",
- "eliteforge-agent-official-plugin-tools-human",
- "eliteforge-agent-official-plugin-tools-mcp",
- "eliteforge-agent-official-plugin-tools-media",
- "eliteforge-agent-official-plugin-tools-web",
- "eliteforge-agent-test-support",
- "opentelemetry",
- "opentelemetry_sdk",
+ "futures",
+ "genai",
+ "reqwest 0.13.4",
+ "serde",
  "serde_json",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
 name = "eliteforge-agent-official-plugin-a2ui"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-official-plugin-tools-discovery",
- "eliteforge-agent-test-support",
  "jsonschema",
  "serde",
  "serde_json",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
 name = "eliteforge-agent-official-plugin-agent-external"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
- "eliteforge-agent-official-plugin-tools-local",
+ "eliteforge-agent-process",
+ "eliteforge-agent-run-support",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -1308,28 +1276,21 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-official-plugin-agui"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "ag-ui",
  "async-trait",
- "eliteforge-agent-context",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-official-plugin-tools-discovery",
- "eliteforge-agent-test-support",
- "futures",
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "thiserror 2.0.20",
  "tokio",
 ]
 
 [[package]]
 name = "eliteforge-agent-official-plugin-connector-gitee"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1340,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-official-plugin-connector-github"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-connector",
@@ -1350,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-official-plugin-connector-gitlab"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-connector",
@@ -1359,31 +1320,39 @@ dependencies = [
 ]
 
 [[package]]
-name = "eliteforge-agent-official-plugin-model-genai"
-version = "1.0.12"
+name = "eliteforge-agent-official-plugin-goal"
+version = "1.0.13"
 dependencies = [
  "async-trait",
+ "eliteforge-agent-continuation",
  "eliteforge-agent-core",
  "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-test-support",
- "futures",
- "genai",
- "reqwest 0.13.4",
  "serde",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
+name = "eliteforge-agent-official-plugin-model-genai"
+version = "1.0.13"
+dependencies = [
+ "async-trait",
+ "eliteforge-agent-core",
+ "eliteforge-agent-model-protocols",
+ "futures",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "eliteforge-agent-official-plugin-model-http"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "crab-serverapi",
  "eliteforge-agent-core",
- "eliteforge-agent-official-plugin-model-genai",
+ "eliteforge-agent-model-protocols",
  "hex",
  "rand 0.8.8",
  "reqwest 0.12.28",
@@ -1396,78 +1365,74 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-official-plugin-otel"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-otel-collector",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-plugin-core",
- "eliteforge-agent-test-support",
- "futures",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "reqwest 0.13.4",
  "serde_json",
  "sysinfo",
- "tempfile",
  "tokio",
  "tokio-util",
 ]
 
 [[package]]
 name = "eliteforge-agent-official-plugin-otel-collector"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "axum",
  "eliteforge-agent-core",
- "eliteforge-agent-official-plugin-storage-local",
  "flate2",
  "hex",
  "opentelemetry-proto",
  "prost",
- "reqwest 0.12.28",
  "serde_json",
  "sha2",
- "tempfile",
  "tokio",
  "tokio-util",
 ]
 
 [[package]]
-name = "eliteforge-agent-official-plugin-skills"
-version = "1.0.12"
+name = "eliteforge-agent-official-plugin-react"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
  "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-test-support",
+ "eliteforge-agent-run-support",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "eliteforge-agent-official-plugin-skills"
+version = "1.0.13"
+dependencies = [
+ "async-trait",
+ "eliteforge-agent-core",
  "serde",
  "serde_json",
  "serde_norway",
  "sha2",
- "tempfile",
  "tokio",
 ]
 
 [[package]]
 name = "eliteforge-agent-official-plugin-storage-local"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "cap-fs-ext",
  "cap-std",
  "eliteforge-agent-context-contracts",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-agui",
- "eliteforge-agent-official-plugin-tools-human",
  "eliteforge-agent-plugin-core",
- "eliteforge-agent-test-support",
  "futures",
  "rusqlite",
  "serde",
@@ -1484,27 +1449,22 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-official-plugin-tools-agents"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-tools-human",
- "eliteforge-agent-test-support",
  "serde",
  "serde_json",
- "tokio",
  "uuid",
 ]
 
 [[package]]
 name = "eliteforge-agent-official-plugin-tools-discovery"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
  "eliteforge-agent-framework",
- "eliteforge-agent-test-support",
  "serde",
  "serde_json",
  "tokio",
@@ -1512,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-official-plugin-tools-human"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
@@ -1523,12 +1483,14 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-official-plugin-tools-local"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "diffy",
  "eliteforge-agent-core",
+ "eliteforge-agent-file-access",
+ "eliteforge-agent-process",
  "globset",
  "ignore",
  "libc",
@@ -1547,14 +1509,11 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-official-plugin-tools-mcp"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
- "axum",
+ "eliteforge-agent-capability-runtime",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-storage-local",
- "eliteforge-agent-test-support",
  "http",
  "libc",
  "reqwest 0.13.4",
@@ -1562,7 +1521,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
@@ -1570,14 +1528,13 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-official-plugin-tools-media"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "eliteforge-agent-core",
+ "eliteforge-agent-file-access",
  "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-tools-local",
- "eliteforge-agent-test-support",
  "image",
  "pdf-extract",
  "serde",
@@ -1588,12 +1545,11 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-official-plugin-tools-web"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
  "eliteforge-agent-framework",
- "eliteforge-agent-test-support",
  "reqwest 0.12.28",
  "scraper",
  "serde",
@@ -1603,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-plugin-core"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "futures",
@@ -1612,8 +1568,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "eliteforge-agent-process"
+version = "1.0.13"
+dependencies = [
+ "libc",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "eliteforge-agent-remote-protocol"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -1627,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-remote-rpc"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-remote-protocol",
@@ -1640,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "eliteforge-agent-remote-server"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "async-trait",
  "axum",
@@ -1662,16 +1627,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "eliteforge-agent-test-support"
-version = "1.0.12"
+name = "eliteforge-agent-run-support"
+version = "1.0.13"
 dependencies = [
  "async-trait",
- "eliteforge-agent-framework",
- "eliteforge-agent-official-plugin-storage-local",
- "serde_json",
- "tempfile",
+ "eliteforge-agent-core",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -2669,28 +2630,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "json-patch"
-version = "4.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7421438de105a0827e44fadd05377727847d717c80ce29a229f85fd04c427b72"
-dependencies = [
- "jsonptr",
- "serde",
- "serde_json",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "jsonptr"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5a3cc660ba5d72bce0b3bb295bf20847ccbb40fd423f3f05b61273672e561fe"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "jsonschema"
 version = "0.52.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3241,7 +3180,6 @@ dependencies = [
  "portable-atomic",
  "rand 0.9.5",
  "thiserror 2.0.20",
- "tokio",
 ]
 
 [[package]]
@@ -3953,21 +3891,15 @@ version = "3.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42b6914fac0be956fe704a38239c3f44a9f841d1b06a5713d2f638065593f5b5"
 dependencies = [
- "async-trait",
  "base64 0.23.1",
  "bytes",
  "chrono",
  "futures",
  "http",
- "http-body",
- "http-body-util",
  "indexmap 2.14.1",
- "pastey",
  "pin-project-lite",
  "process-wrap",
- "rand 0.10.2",
  "reqwest 0.13.4",
- "schemars 1.2.2",
  "serde",
  "serde_json",
  "sse-stream",
@@ -3975,9 +3907,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-util",
- "tower-service",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -4176,24 +4106,10 @@ version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "687274d293b6cdc6e73e0fee520bf2049650090d7164f87672d212a3c530cf4a"
 dependencies = [
- "chrono",
  "dyn-clone",
  "ref-cast",
- "schemars_derive",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "schemars_derive"
-version = "1.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d98c67716b46af2f0b8cf752abc930f6f9aecfbf671ecfb531db8a31dbe4e2ba"
-dependencies = [
- "proc-macro2",
- "quote",
- "serde_derive_internals",
- "syn 3.0.4",
 ]
 
 [[package]]
@@ -4293,17 +4209,6 @@ name = "serde_derive"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.4",
-]
-
-[[package]]
-name = "serde_derive_internals"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",

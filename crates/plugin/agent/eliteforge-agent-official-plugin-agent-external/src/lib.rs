@@ -6,12 +6,14 @@ mod cli;
 pub use bridge::JsonAgentBridge;
 mod adapter;
 pub use adapter::*;
-mod output;
 mod dsh;
 mod opencode;
+mod output;
+mod external_loop;
+pub use cli::ExternalCli;
 pub use dsh::{DshCliOptions, DshModelProbe, DshModelRecord, DshWorkspaceOptions};
 pub use opencode::OpenCodeOptions;
-pub use cli::ExternalCli;
+pub use external_loop::ExternalAgentLoop;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -115,6 +117,10 @@ pub type ExternalAgentSink = Arc<dyn Fn(ExternalAgentEvent) + Send + Sync>;
 #[derive(Debug)]
 pub enum TransportError {
     PromptRequired,
+    /// Framework-authored, locale-independent message for the host to translate.
+    I18n(eliteforge_agent_core::I18nMessage),
+    /// Localizable failure known to occur before the external process starts.
+    NotStartedI18n(eliteforge_agent_core::I18nMessage),
     /// Validation or process spawn failed before the CLI could execute.
     NotStarted(String),
     Failed(String),
@@ -130,6 +136,8 @@ impl std::fmt::Display for TransportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::PromptRequired => f.write_str("prompt is required"),
+            Self::I18n(message) => write!(f, "{}", message.key),
+            Self::NotStartedI18n(message) => write!(f, "{}", message.key),
             Self::NotStarted(message) | Self::Failed(message) => f.write_str(message),
             Self::Rejected { kind, message, .. } => write!(f, "[{kind}] {message}"),
         }

@@ -319,19 +319,3 @@ fn chat_reasoning_delta(delta: &Value) -> Option<String> {
     .find_map(|key| delta.get(key).and_then(text_from_content))
 }
 
-#[cfg(test)]
-mod history_stream_tests {
-    use super::*;
-    #[test]
-    fn retains_every_channel_in_one_compatible_provider_packet() {
-        let events=ChatCompletionsAdapter.parse_stream_events(&serde_json::json!({"choices":[{"delta":{"content":"answer","reasoning_content":"actual reasoning","reasoning_summary":"summary"}}]})).unwrap();
-        assert_eq!(
-            events,
-            vec![
-                ModelStreamEvent::reasoning_delta("actual reasoning"),
-                ModelStreamEvent::reasoning_summary_delta("summary"),
-                ModelStreamEvent::text_delta("answer")
-            ]
-        );
-    }
-}

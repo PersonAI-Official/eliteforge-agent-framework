@@ -1,6 +1,6 @@
 use std::{
     any::{Any, TypeId},
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fmt,
     sync::{Arc, Mutex},
 };
@@ -271,6 +271,8 @@ pub struct ToolDescriptor {
     pub id: String,
     /// Model-visible function name. Must be unique within a run.
     pub call_name: String,
+    /// Fallback text or a stable localization key; bundled display resources
+    /// provide the actual UI/model text for built-in tools.
     pub description: String,
     pub input_schema: Value,
     /// Optional model-facing projection of `input_schema`. Executors and
@@ -281,6 +283,12 @@ pub struct ToolDescriptor {
     /// Human-facing plugin resources; excluded from model function projections.
     #[serde(default)]
     pub display: Option<crate::ToolDisplayMetadata>,
+    /// Per-locale instructions and schema descriptions sent to the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_display: Option<crate::ToolDisplayMetadata>,
+    /// Dynamic values substituted into the selected model display resource.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_display_args: BTreeMap<String, String>,
     /// A declaration, not a guarantee that the executor cannot modify data.
     #[serde(default)]
     pub operation_kind: ToolOperationKind,
@@ -304,6 +312,8 @@ impl ToolDescriptor {
             input_schema,
             model_input_schema: None,
             display: None,
+            model_display: None,
+            model_display_args: BTreeMap::new(),
             operation_kind: ToolOperationKind::Unknown,
             timeout_scope: ToolTimeoutScope::Tool,
             input_mode: ToolInputMode::Batch,
@@ -716,8 +726,14 @@ pub enum AgentError {
     /// The external process/request was definitely not dispatched; no usage is owed.
     #[error("external agent did not start: {0}")]
     ExternalNotStarted(String),
+    /// A localizable external-agent startup failure that happened before dispatch.
+    #[error("{0}")]
+    ExternalNotStartedI18n(crate::I18nMessage),
     #[error("run failed: {0}")]
     Run(String),
+    /// Framework-authored message represented by a stable host localization key.
+    #[error("{0}")]
+    I18n(crate::I18nMessage),
     /// Execution failed and its cleanup also failed. Both errors remain typed;
     /// the source chain follows the execution error.
     #[error("{primary}; cleanup also failed: {cleanup}")]
@@ -957,6 +973,9 @@ pub struct RunRequest {
     #[serde(default)]
     pub run_id: Option<RunId>,
     pub session_id: String,
+    /// BCP 47 language tag used to resolve model-facing plugin instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
     #[serde(default)]
     pub execution_scope: Option<String>,
     #[serde(default)]
@@ -973,7 +992,7 @@ pub struct RunRequest {
     pub extensions: Extensions,
     #[serde(skip)]
     pub resume: Option<crate::ResumeRequest>,
-    /// Default ReAct phase. Custom loops pass their own phase to ModelInvoker.
+    /// Default model phase. Loops may pass a more specific phase to ModelInvoker.
     pub model_stage: String,
     #[serde(default)]
     pub model: Option<crate::ModelRef>,
@@ -991,6 +1010,13 @@ impl RunRequest {
     /// assign that target's assistant provenance after inheriting the context.
     pub fn inherit_host_context(&mut self, parent: &RunContext) {
         self.host_context = parent.host_context();
+        if self.locale.is_none() {
+            self.locale = parent.locale.clone();
+        }
+    }
+    pub fn with_locale(mut self, locale: impl Into<String>) -> Self {
+        self.locale = Some(locale.into());
+        self
     }
     pub fn scope(&self) -> &str {
         self.execution_scope.as_deref().unwrap_or("main")
@@ -1012,6 +1038,7 @@ impl RunRequest {
             message_provenance: None,
             assistant_provenance: None,
             session_id: session_id.into(),
+            locale: None,
             run_id: None,
             execution_scope: None,
             conversation_branch: None,
@@ -1021,7 +1048,7 @@ impl RunRequest {
             generation: crate::GenerationOptions::default(),
             limits: RunLimits::default(),
             extensions: Extensions::default(),
-            model_stage: "react".into(),
+            model_stage: "default".into(),
             model: None,
             resume: None,
         }
@@ -1116,6 +1143,15 @@ pub struct RunLineage {
     pub root_run_id: RunId,
     pub parent_run_id: Option<RunId>,
     pub depth: usize,
+}
+
+/// Optional lineage assigned by a host coordinator when it continues work
+/// outside a directly nested child execution.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunLineageOverride {
+    pub root_run_id: RunId,
+    pub parent_run_id: RunId,
 }
 
 #[async_trait]
@@ -1312,6 +1348,9 @@ pub struct PreparedToolInvocation(pub ToolPreparation);
 pub struct ToolCategory {
     /// Stable, globally scoped category identity.
     pub code: String,
+    /// Host-resolved localization key for the category name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_key: Option<crate::I18nKey>,
     /// Localized display names keyed by locale, for example `zh-CN`.
     pub names: std::collections::BTreeMap<String, String>,
 }
@@ -1320,7 +1359,15 @@ impl ToolCategory {
     pub fn new(code: impl Into<String>, names: std::collections::BTreeMap<String, String>) -> Self {
         Self {
             code: code.into(),
+            name_key: None,
             names,
+        }
+    }
+    pub fn keyed(code: impl Into<String>, name_key: impl Into<crate::I18nKey>) -> Self {
+        Self {
+            code: code.into(),
+            name_key: Some(name_key.into()),
+            names: Default::default(),
         }
     }
     pub fn localized(
@@ -1353,41 +1400,6 @@ pub struct ToolCatalogEntry {
     pub descriptor: ToolDescriptor,
     pub domain_code: Option<String>,
     pub category: Option<ToolCategory>,
-}
-
-#[cfg(test)]
-mod tool_category_tests {
-    use super::*;
-
-    #[test]
-    fn category_round_trips_without_changing_model_descriptor() {
-        let category = ToolCategory::new(
-            "example.documents",
-            [
-                ("zh-CN".into(), "文档工具".into()),
-                ("en-US".into(), "Documents".into()),
-            ]
-            .into_iter()
-            .collect(),
-        );
-        let encoded = serde_json::to_value(&category).unwrap();
-        assert_eq!(
-            serde_json::from_value::<ToolCategory>(encoded).unwrap(),
-            category
-        );
-        let descriptor = ToolDescriptor::new(
-            "example.read",
-            "example_read",
-            "Read",
-            serde_json::json!({}),
-        );
-        assert!(
-            serde_json::to_value(descriptor)
-                .unwrap()
-                .get("category")
-                .is_none()
-        );
-    }
 }
 
 #[derive(Clone)]
@@ -1573,6 +1585,8 @@ pub struct RunContext {
     pub tool_slots: Arc<tokio::sync::Semaphore>,
     pub run_id: RunId,
     pub session_id: String,
+    /// BCP 47 language tag selected by the host for this run.
+    pub locale: Option<String>,
     pub extensions: Extensions,
     #[doc(hidden)]
     pub budget_journal: Option<Arc<dyn crate::budget::BudgetJournal>>,

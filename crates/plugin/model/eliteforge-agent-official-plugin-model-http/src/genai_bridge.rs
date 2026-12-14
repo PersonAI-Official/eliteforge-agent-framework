@@ -3,7 +3,7 @@
 use crate::*;
 use async_trait::async_trait;
 use eliteforge_agent_core as fw;
-use eliteforge_agent_official_plugin_model_genai::{
+use eliteforge_agent_model_protocols::{
     AdapterKind, AuthData, ChatOptions, GenaiChatAdapter,
 };
 use std::sync::Arc;

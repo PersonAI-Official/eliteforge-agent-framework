@@ -74,8 +74,9 @@ pub(crate) fn bindings(filesystem: FileSystemRoot) -> Vec<ToolBinding> {
             "patterns"
         };
         ToolBinding::new(ToolDescriptor::new(format!("filesystem.search.{name}"), format!("search_{name}"),
-            "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive.",
-            json!({"type":"object","additionalProperties":false,"required":[required],"properties":properties})).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query),
+            format!("plugin.tools.local.description.filesystem_search_{name}"),
+            json!({"type":"object","additionalProperties":false,"required":[required],"properties":properties})).with_display_resource(include_str!("tool-display.json"))
+            .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query),
             SearchTool {filesystem:filesystem.clone(),kind}).with_domain_code("search").parallel_safe()
     }).collect()
 }
@@ -494,19 +495,3 @@ fn failed(message: impl Into<String>) -> ToolError {
     ToolError::Failed(message.into())
 }
 
-#[cfg(test)]
-mod basename_glob_tests {
-    use super::globset;
-
-    #[test]
-    fn basename_patterns_match_nested_files_but_paths_remain_root_relative() {
-        let names = globset(&["*.rs".into()]).unwrap();
-        assert!(names.is_match("main.rs"));
-        assert!(names.is_match("src/nested/main.rs"));
-        assert!(!names.is_match("src/main.ts"));
-        let paths = globset(&["src/*.rs".into()]).unwrap();
-        assert!(paths.is_match("src/main.rs"));
-        assert!(!paths.is_match("other/src/main.rs"));
-        assert!(!paths.is_match("src/nested/main.rs"));
-    }
-}

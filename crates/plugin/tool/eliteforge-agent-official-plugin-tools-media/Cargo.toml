@@ -8,7 +8,7 @@ description = "Directory-confined local image and PDF text readers"
 
 [dependencies]
 eliteforge-agent-core = { path = "../../../framework/eliteforge-agent-core" }
-eliteforge-agent-official-plugin-tools-local = { path = "../eliteforge-agent-official-plugin-tools-local" }
+eliteforge-agent-file-access = { path = "../../../support/eliteforge-agent-file-access" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -19,5 +19,4 @@ pdf-extract = "0.12"
 
 [dev-dependencies]
 eliteforge-agent-framework = { path = "../../../framework/eliteforge-agent-framework", default-features = false }
-eliteforge-agent-test-support = { path = "../../../testing/eliteforge-agent-test-support" }
 tempfile = "3"

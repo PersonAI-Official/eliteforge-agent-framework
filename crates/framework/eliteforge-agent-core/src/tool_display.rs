@@ -31,6 +31,20 @@ pub struct ResolvedToolDisplay {
 }
 
 impl ToolDisplayMetadata {
+    fn replace_text(&mut self, from: &str, to: &str) {
+        for text in self.locales.values_mut() {
+            if let Some(name) = &mut text.name {
+                *name = name.replace(from, to);
+            }
+            if let Some(description) = &mut text.description {
+                *description = description.replace(from, to);
+            }
+            for description in text.parameters.values_mut() {
+                *description = description.replace(from, to);
+            }
+        }
+    }
+
     fn texts(&self, accept_language: &str) -> Vec<&ToolDisplayText> {
         let mut preferences = accept_language
             .split(',')
@@ -81,10 +95,13 @@ impl ToolDisplayMetadata {
         // Lower-priority resources first, so missing fields fall back separately.
         for text in texts.iter().rev() {
             for (pointer, description) in &text.parameters {
-                if let Some(node) = input_schema
-                    .pointer_mut(pointer)
-                    .and_then(Value::as_object_mut)
-                {
+                let item_pointer = format!("/properties/items/items{pointer}");
+                let node = if input_schema.pointer(pointer).is_some() {
+                    input_schema.pointer_mut(pointer)
+                } else {
+                    input_schema.pointer_mut(&item_pointer)
+                };
+                if let Some(node) = node.and_then(Value::as_object_mut) {
                     node.insert("description".into(), description.clone().into());
                 }
             }
@@ -106,6 +123,18 @@ impl ToolDisplayMetadata {
 }
 
 impl ToolDescriptor {
+    /// Replace references in localized model/UI text as well as the fallback.
+    /// Hosts use this when a stable tool call name is assigned an alias.
+    pub fn replace_display_text(&mut self, from: &str, to: &str) {
+        self.description = self.description.replace(from, to);
+        if let Some(display) = &mut self.display {
+            display.replace_text(from, to);
+        }
+        if let Some(display) = &mut self.model_display {
+            display.replace_text(from, to);
+        }
+    }
+
     pub fn with_display(mut self, display: ToolDisplayMetadata) -> Self {
         self.display = Some(display);
         self
@@ -120,6 +149,8 @@ impl ToolDescriptor {
             tools: BTreeMap<String, BTreeMap<String, ToolDisplayText>>,
             #[serde(default)]
             parameters: BTreeMap<String, BTreeMap<String, String>>,
+            #[serde(default)]
+            tool_parameters: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
         }
         // Only immutable bundled resources are cached. Localized results are
         // always resolved per request and are never shared between languages.
@@ -152,10 +183,16 @@ impl ToolDescriptor {
             for (locale, parameters) in &resource.parameters {
                 let text = locales.entry(locale.clone()).or_default();
                 for (pointer, description) in parameters {
-                    if self.input_schema.pointer(pointer).is_some() {
-                        text.parameters
-                            .entry(pointer.clone())
-                            .or_insert_with(|| description.clone());
+                    text.parameters
+                        .entry(pointer.clone())
+                        .or_insert_with(|| description.clone());
+                }
+            }
+            if let Some(parameters_by_locale) = resource.tool_parameters.get(&self.id) {
+                for (locale, parameters) in parameters_by_locale {
+                    let text = locales.entry(locale.clone()).or_default();
+                    for (pointer, description) in parameters {
+                        text.parameters.insert(pointer.clone(), description.clone());
                     }
                 }
             }
@@ -165,6 +202,50 @@ impl ToolDescriptor {
             });
         }
         self
+    }
+    /// Keep English model instructions separate from translated UI text.
+    pub fn with_model_display(mut self, mut display: ToolDisplayMetadata) -> Self {
+        display.locales.retain(|locale, _| locale == "en-US");
+        display.default_locale = "en-US".into();
+        self.model_display = Some(display);
+        self
+    }
+    /// Add a per-run value for a `%{name}` placeholder in model display text.
+    pub fn with_model_display_arg(mut self, name: impl Into<String>, value: impl ToString) -> Self {
+        self.model_display_args
+            .insert(name.into(), value.to_string());
+        self
+    }
+    pub fn with_model_display_resource(mut self, resource: &'static str) -> Self {
+        match self.clone().with_display_resource(resource).display {
+            Some(display) => self.with_model_display(display),
+            None => {
+                self.model_display = None;
+                self
+            }
+        }
+    }
+    /// Resolve model descriptions and substitute per-call arguments.
+    pub fn resolve_model_display(&self, locale: &str) -> Self {
+        let Some(display) = &self.model_display else {
+            return self.clone();
+        };
+        let mut resolved = self.clone();
+        let schema = self
+            .model_input_schema
+            .as_ref()
+            .unwrap_or(&self.input_schema);
+        let mut text = display.resolve(locale, &self.call_name, &self.description, schema);
+        resolved.description = substitute_model_args(&text.description, &self.model_display_args);
+        substitute_schema_descriptions(&mut text.input_schema, &self.model_display_args);
+        if self.model_input_schema.is_some() {
+            resolved.model_input_schema = Some(text.input_schema);
+        } else {
+            resolved.input_schema = text.input_schema;
+        }
+        resolved.model_display = None;
+        resolved.model_display_args.clear();
+        resolved
     }
     pub fn resolve_display(&self, locale: &str) -> ResolvedToolDisplay {
         match &self.display {
@@ -180,5 +261,35 @@ impl ToolDescriptor {
                 input_schema: self.input_schema.clone(),
             },
         }
+    }
+}
+
+fn substitute_model_args(text: &str, args: &std::collections::BTreeMap<String, String>) -> String {
+    args.iter().fold(text.to_owned(), |text, (name, value)| {
+        let placeholder = format!("%{{{name}}}");
+        let quoted_value = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into());
+        text.replace(&placeholder, &quoted_value)
+    })
+}
+
+fn substitute_schema_descriptions(
+    schema: &mut Value,
+    args: &std::collections::BTreeMap<String, String>,
+) {
+    match schema {
+        Value::Object(object) => {
+            if let Some(Value::String(description)) = object.get_mut("description") {
+                *description = substitute_model_args(description, args);
+            }
+            for value in object.values_mut() {
+                substitute_schema_descriptions(value, args);
+            }
+        }
+        Value::Array(items) => {
+            for value in items {
+                substitute_schema_descriptions(value, args);
+            }
+        }
+        _ => {}
     }
 }

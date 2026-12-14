@@ -1,5 +1,5 @@
 //! The single native PTY boundary shared by command tools and terminal sessions.
-use crate::process_tree::ProcessTree;
+use eliteforge_agent_process::ProcessTree;
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use std::{
     collections::BTreeMap,

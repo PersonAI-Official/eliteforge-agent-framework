@@ -207,3 +207,10 @@ pub trait TelemetryStore: Send + Sync {
 }
 #[derive(Clone)]
 pub struct TelemetryStoreService(pub Arc<dyn TelemetryStore>);
+
+/// Host supplied endpoint and authorization for a telemetry collector plugin.
+#[derive(Clone)]
+pub struct TelemetryCollectorEndpoint {
+    pub endpoint: String,
+    pub authorization: String,
+}

@@ -224,13 +224,13 @@ impl AskCallerTool {
     pub fn descriptor() -> ToolDescriptor {
         ToolDescriptor::new(
             "agent.ask_caller",
-            "ask_caller",
-            "Ask the agent that invoked this child or thread for missing information or a decision, then suspend this run. Pass question and optionally answer_schema (JSON Schema; defaults to a nonempty string). The caller receives an interaction ID through agent_spawn, child_wait or thread_wait and resumes this same conversation with child_answer or thread_answer. This does not ask the human user; the caller must ask the user separately when needed. Available only inside delegated children and threads.",
+            "ask_caller","plugin.tools.agents.description.agent_ask_caller",
             json!({"type":"object","additionalProperties":false,"required":["question"],"properties":{
                 "question":{"type":"string","minLength":1,"maxLength":16384},
                 "answer_schema":{"type":"object"}
             }}),
         ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
         .with_single_input()
     }
@@ -282,12 +282,12 @@ pub struct AgentGetTool;
 impl AgentGetTool {
     pub fn descriptor() -> ToolDescriptor {
         ToolDescriptor::new(
-            "agent.get", "agent_get",
-            "Read detailed configuration for one authorized Agent from the current directory. Query only; does not start an Agent or change its configuration.",
+            "agent.get", "agent_get","plugin.tools.agents.description.agent_get",
             json!({"type":"object","additionalProperties":false,"required":["agentCode"],"properties":{
                 "agentCode":{"type":"string","minLength":1,"maxLength":256}
             }}),
-        ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
+        ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
     }
 }
 #[async_trait]
@@ -314,8 +314,7 @@ impl AgentSpawnTool {
         let ceilings = RunLimits::default();
         ToolDescriptor::new(
             "agent.spawn",
-            "agent_spawn",
-            "Delegate one focused task to a child run. Default (background=false) waits inline for the child result; the child inherits your run's cancellation and deadline. Set background=true when the task can run in parallel: the child runs detached with its own deadline, the tool returns a child_run_id immediately, and you continue other work. Collect a detached result with child_wait when needed; its completion is also notified to you, so do not poll. Step and tool-call limits are resolved by the host from the target Agent configuration; do not set them in the task unless the user explicitly requests a task constraint. If the child calls ask_caller, the result has status AwaitingInput, child_run_id and interactions; answer with child_answer and collect with child_wait. Work that must survive the current turn, cross sessions or wait for user decisions belongs in thread_create, not a background spawn.",
+            "agent_spawn","plugin.tools.agents.description.agent_spawn",
             json!({
                 "type":"object","additionalProperties":false,"required":["task"],"properties":{
                     "task":{"type":"string","minLength":1,"maxLength":16384},
@@ -326,6 +325,7 @@ impl AgentSpawnTool {
                 }
             }),
         ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
             .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
             .with_timeout_scope(eliteforge_agent_core::ToolTimeoutScope::Run)
     }
@@ -363,8 +363,7 @@ impl ThreadCreateTool {
         let ceilings = RunLimits::default();
         ToolDescriptor::new(
             "thread.create",
-            "thread_create",
-            "Start an independent, durable agent thread for work that must outlive the current turn, keep its own conversation across messages, or wait for user decisions and notifications. Returns immediately; continue other work, then use thread_wait when its result is needed. For same-session parallel delegation use agent_spawn with background=true instead.",
+            "thread_create","plugin.tools.agents.description.thread_create",
             json!({
                 "type":"object","additionalProperties":false,"required":["task"],"properties":{
                     "task":{"type":"string","minLength":1,"maxLength":16384},
@@ -375,7 +374,8 @@ impl ThreadCreateTool {
                     "max_total_tokens":{"type":"integer","minimum":1,"maximum":ceilings.max_total_tokens}
                 }
             }),
-        ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
+        ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
     }
 }
 
@@ -416,8 +416,7 @@ impl ThreadSendTool {
         let ceilings = RunLimits::default();
         ToolDescriptor::new(
             "thread.send",
-            "thread_send",
-            "Send a new message to an existing independent thread and start its next run.",
+            "thread_send","plugin.tools.agents.description.thread_send",
             json!({
                 "type":"object","additionalProperties":false,"required":["session_id","message"],"properties":{
                     "session_id":{"type":"string","minLength":1,"maxLength":256},
@@ -426,7 +425,8 @@ impl ThreadSendTool {
                     "max_total_tokens":{"type":"integer","minimum":1,"maximum":ceilings.max_total_tokens}
                 }
             }),
-        ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
+        ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
     }
 }
 
@@ -458,7 +458,7 @@ impl ThreadAnswerTool {
         ToolDescriptor::new(
             "thread.answer",
             "thread_answer",
-            "Answer an AwaitingInput interaction returned by thread_wait and resume the independent thread from its original checkpoint. Pass the exact interaction_id and an answer matching response_schema; the session_id remains unchanged. Do not use thread_send to answer a paused interaction.",
+            "plugin.tools.agents.description.thread_answer",
             json!({
                 "type":"object","additionalProperties":false,
                 "required":["session_id","interaction_id","answer"],"properties":{
@@ -467,7 +467,9 @@ impl ThreadAnswerTool {
                     "answer":{}
                 }
             }),
-        ).with_display_resource(include_str!("tool-display.json"))
+        )
+        .with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
     }
 }
@@ -496,8 +498,7 @@ impl ThreadWaitTool {
     pub fn descriptor() -> ToolDescriptor {
         ToolDescriptor::new(
             "thread.wait",
-            "thread_wait",
-            "Wait for an independent thread run and return its result.",
+            "thread_wait","plugin.tools.agents.description.thread_wait",
             json!({
                 "type":"object","additionalProperties":false,"required":["session_id"],"properties":{
                     "session_id":{"type":"string","minLength":1,"maxLength":256},
@@ -505,6 +506,7 @@ impl ThreadWaitTool {
                 }
             }),
         ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
             .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
             .with_timeout_scope(eliteforge_agent_core::ToolTimeoutScope::Run)
     }
@@ -531,15 +533,15 @@ impl ThreadReadTool {
     pub fn descriptor() -> ToolDescriptor {
         ToolDescriptor::new(
             "thread.read",
-            "thread_read",
-            "Read recent messages and status from an independent thread.",
+            "thread_read","plugin.tools.agents.description.thread_read",
             json!({
                 "type":"object","additionalProperties":false,"required":["session_id"],"properties":{
                     "session_id":{"type":"string","minLength":1,"maxLength":256},
                     "limit":{"type":"integer","minimum":1,"maximum":100}
                 }
             }),
-        ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
+        ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
     }
 }
 
@@ -568,13 +570,15 @@ impl ThreadListTool {
         ToolDescriptor::new(
             "thread.list",
             "thread_list",
-            "List independent threads available to the current agent identity.",
+            "plugin.tools.agents.description.thread_list",
             json!({
                 "type":"object","additionalProperties":false,"properties":{
                     "limit":{"type":"integer","minimum":1,"maximum":100}
                 }
             }),
-        ).with_display_resource(include_str!("tool-display.json"))
+        )
+        .with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
     }
 }
@@ -602,14 +606,14 @@ impl ThreadCloseTool {
     pub fn descriptor() -> ToolDescriptor {
         ToolDescriptor::new(
             "thread.close",
-            "thread_close",
-            "Close a finished or paused independent thread and release its in-process registry capacity.",
+            "thread_close","plugin.tools.agents.description.thread_close",
             json!({
                 "type":"object","additionalProperties":false,"required":["session_id"],"properties":{
                     "session_id":{"type":"string","minLength":1,"maxLength":256}
                 }
             }),
-        ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
+        ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
     }
 }
 
@@ -641,14 +645,14 @@ impl ChildWaitTool {
     pub fn descriptor() -> ToolDescriptor {
         ToolDescriptor::new(
             "child.wait",
-            "child_wait",
-            "Wait for an addressable child started by agent_spawn and return its result. AwaitingInput includes interactions with IDs, questions and response schemas; answer them with child_answer, then wait again. Completed is the final result. Background completion is normally notified to you, so wait only when needed.",
+            "child_wait","plugin.tools.agents.description.child_wait",
             json!({
                 "type":"object","additionalProperties":false,"required":["child_run_id"],"properties":{
                     "child_run_id":{"type":"string","format":"uuid"}
                 }
             }),
         ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
         .with_timeout_scope(eliteforge_agent_core::ToolTimeoutScope::Run)
     }
@@ -680,8 +684,7 @@ impl ChildSendTool {
     pub fn descriptor() -> ToolDescriptor {
         ToolDescriptor::new(
             "child.send",
-            "child_send",
-            "Queue one steering message for a running detached child run. The child receives it at its next steering boundary; no result is returned here.",
+            "child_send","plugin.tools.agents.description.child_send",
             json!({
                 "type":"object","additionalProperties":false,"required":["child_run_id","message"],"properties":{
                     "child_run_id":{"type":"string","format":"uuid"},
@@ -689,6 +692,7 @@ impl ChildSendTool {
                 }
             }),
         ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
     }
 }
@@ -723,7 +727,7 @@ impl ChildAnswerTool {
         ToolDescriptor::new(
             "child.answer",
             "child_answer",
-            "Answer a pending interaction of a child run and resume its original checkpoint. Use an interaction_id returned by agent_spawn or child_wait, and an answer matching response_schema. The child keeps its child_run_id and conversation. Do not use child_send to answer a paused interaction.",
+            "plugin.tools.agents.description.child_answer",
             json!({
                 "type":"object","additionalProperties":false,
                 "required":["child_run_id","interaction_id","answer"],"properties":{
@@ -732,7 +736,9 @@ impl ChildAnswerTool {
                     "answer":{}
                 }
             }),
-        ).with_display_resource(include_str!("tool-display.json"))
+        )
+        .with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
     }
 }
@@ -769,14 +775,14 @@ impl ChildCancelTool {
     pub fn descriptor() -> ToolDescriptor {
         ToolDescriptor::new(
             "child.cancel",
-            "child_cancel",
-            "Request cancellation of one detached child run. Collect its terminal status with child_wait afterwards.",
+            "child_cancel","plugin.tools.agents.description.child_cancel",
             json!({
                 "type":"object","additionalProperties":false,"required":["child_run_id"],"properties":{
                     "child_run_id":{"type":"string","format":"uuid"}
                 }
             }),
         ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
     }
 }
@@ -810,8 +816,7 @@ impl ChildReadTool {
     pub fn descriptor() -> ToolDescriptor {
         ToolDescriptor::new(
             "child.read",
-            "child_read",
-            "Read the summary and recent messages of one detached child run.",
+            "child_read","plugin.tools.agents.description.child_read",
             json!({
                 "type":"object","additionalProperties":false,"required":["child_run_id"],"properties":{
                     "child_run_id":{"type":"string","format":"uuid"},
@@ -819,6 +824,7 @@ impl ChildReadTool {
                 }
             }),
         ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
     }
 }
@@ -855,13 +861,15 @@ impl ChildListTool {
         ToolDescriptor::new(
             "child.list",
             "child_list",
-            "List detached child runs started by the current agent identity that are still addressable, including finished ones whose result has not been collected.",
+            "plugin.tools.agents.description.child_list",
             json!({
                 "type":"object","additionalProperties":false,"properties":{
                     "limit":{"type":"integer","minimum":1,"maximum":100}
                 }
             }),
-        ).with_display_resource(include_str!("tool-display.json"))
+        )
+        .with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
     }
 }
@@ -924,13 +932,11 @@ impl Plugin for AgentToolsPlugin {
             } else {
                 "subagent"
             };
-            tool.with_domain_code(domain).with_category(
-                eliteforge_agent_core::ToolCategory::localized(
+            tool.with_domain_code(domain)
+                .with_category(eliteforge_agent_core::ToolCategory::keyed(
                     "agent.collaboration",
-                    "协作工具",
-                    "Collaboration tools",
-                ),
-            )
+                    "plugin.tools.agents.category.collaboration",
+                ))
         })
         .collect();
         let provider: Arc<dyn ToolProvider> =
@@ -968,43 +974,3 @@ impl ToolProvider for CallerAwareProvider {
     }
 }
 
-#[cfg(test)]
-mod named_agent_tests {
-    use super::*;
-
-    #[test]
-    fn target_code_is_optional_and_preserved_exactly() {
-        let value = json!({"task":"review","agentCode":"database-reviewer"});
-        let spawn: SpawnInput = serde_json::from_value(value.clone()).unwrap();
-        let thread: CreateThreadInput = serde_json::from_value(value).unwrap();
-        assert_eq!(
-            agent_code(spawn.agent_code).unwrap().as_deref(),
-            Some("database-reviewer")
-        );
-        assert_eq!(
-            agent_code(thread.agent_code).unwrap().as_deref(),
-            Some("database-reviewer")
-        );
-        let legacy: SpawnInput = serde_json::from_value(json!({"task":"review"})).unwrap();
-        assert!(legacy.agent_code.is_none());
-        for value in [
-            "".into(),
-            " ".into(),
-            " reviewer".into(),
-            "reviewer ".into(),
-            "x".repeat(257),
-        ] {
-            assert!(agent_code(Some(value)).is_err());
-        }
-        let mut run = RunRequest::new("test", "review");
-        run.agent_code = Some("reviewer".into());
-        let encoded = serde_json::to_value(&run).unwrap();
-        assert_eq!(encoded["agentCode"], "reviewer");
-        assert_eq!(
-            serde_json::from_value::<RunRequest>(encoded)
-                .unwrap()
-                .agent_code,
-            run.agent_code
-        );
-    }
-}

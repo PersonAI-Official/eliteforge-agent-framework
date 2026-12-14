@@ -3,12 +3,31 @@ use crate::*;
 use async_trait::async_trait;
 use std::{collections::BTreeMap, sync::Arc};
 
-pub const CHAT_AUTO_ROUTE_NAME: &str = "对话自动路由";
-pub const TEXT_GENERATION_AUTO_ROUTE_NAME: &str = "文本生成自动路由";
-pub const TEXT_EMBEDDING_AUTO_ROUTE_NAME: &str = "文本向量自动路由";
-pub const MULTIMODAL_EMBEDDING_AUTO_ROUTE_NAME: &str = "多模态向量自动路由";
-pub const RERANK_AUTO_ROUTE_NAME: &str = "文本重排自动路由";
-pub const MULTIMODAL_RERANK_AUTO_ROUTE_NAME: &str = "多模态重排自动路由";
+/// Closed set of automatic routing operations exposed by the Framework.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoRouteKind {
+    Chat,
+    TextGeneration,
+    TextEmbedding,
+    MultimodalEmbedding,
+    Rerank,
+    MultimodalRerank,
+}
+
+impl AutoRouteKind {
+    /// Stable localization key for host-rendered labels.
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Chat => "framework.auto_route.chat",
+            Self::TextGeneration => "framework.auto_route.text_generation",
+            Self::TextEmbedding => "framework.auto_route.text_embedding",
+            Self::MultimodalEmbedding => "framework.auto_route.multimodal_embedding",
+            Self::Rerank => "framework.auto_route.rerank",
+            Self::MultimodalRerank => "framework.auto_route.multimodal_rerank",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AutoRouteCandidate {
@@ -75,11 +94,11 @@ macro_rules! router_contract {
 }
 router_contract!(
     ChatAutoRouter,
-    "对话自动路由。Model compatibility is enforced by the invoker."
+    "Select a chat model. Model compatibility is enforced by the invoker."
 );
 router_contract!(
     TextGenerationAutoRouter,
-    "文本生成自动路由。Independent of Agent conversation affinity and chat policies."
+    "Select a text-generation model independently of chat affinity and policies."
 );
 router_contract!(
     TextEmbeddingAutoRouter,
@@ -93,7 +112,7 @@ router_contract!(
 );
 router_contract!(
     MultimodalEmbeddingAutoRouter,
-    "多模态向量自动路由。The host supplies candidates for the requested input modalities."
+    "Select an embedding model from candidates for the requested input modalities."
 );
 
 /// Opt-in policies, independently replaceable by the host or a capability pack.
@@ -129,9 +148,9 @@ impl AutoRouters {
         available: &[AutoRouteCandidate],
     ) -> Result<ModelRef, AgentError> {
         if context.operation != ModelOperation::Chat {
-            return Err(AgentError::InvalidConfiguration(
-                "text generation route requires a chat model operation".into(),
-            ));
+            return Err(AgentError::I18n(I18nMessage::new(
+                "framework.auto_route.error.text_generation_requires_chat",
+            )));
         }
         self.select_inner(context, available, RouteKind::TextGeneration)
     }
@@ -142,9 +161,9 @@ impl AutoRouters {
         available: &[AutoRouteCandidate],
     ) -> Result<ModelRef, AgentError> {
         if context.operation != ModelOperation::Embedding {
-            return Err(AgentError::InvalidConfiguration(
-                "multimodal embedding route requires an embedding operation".into(),
-            ));
+            return Err(AgentError::I18n(I18nMessage::new(
+                "framework.auto_route.error.multimodal_embedding_requires_embedding",
+            )));
         }
         self.select_inner(context, available, RouteKind::MultimodalEmbedding)
     }
@@ -154,9 +173,9 @@ impl AutoRouters {
         available: &[AutoRouteCandidate],
     ) -> Result<ModelRef, AgentError> {
         if context.operation != ModelOperation::Rerank {
-            return Err(AgentError::InvalidConfiguration(
-                "multimodal rerank route requires a rerank operation".into(),
-            ));
+            return Err(AgentError::I18n(I18nMessage::new(
+                "framework.auto_route.error.multimodal_rerank_requires_rerank",
+            )));
         }
         self.select_inner(context, available, RouteKind::MultimodalRerank)
     }
@@ -175,41 +194,57 @@ impl AutoRouters {
             .map(|c| &c.model)
             .collect::<std::collections::BTreeSet<_>>();
         if candidates.iter().any(|c| !available.contains(&c.model)) {
-            return Err(AgentError::InvalidConfiguration(
-                "automatic route data source returned an unauthorized model".into(),
-            ));
+            return Err(AgentError::I18n(I18nMessage::new(
+                "framework.auto_route.error.source_returned_unavailable_model",
+            )));
         }
         let selected = match context.operation {
             ModelOperation::Chat if matches!(kind, RouteKind::TextGeneration) => self
                 .text_generation
                 .as_ref()
-                .ok_or(AgentError::MissingService("TextGenerationAutoRouter"))?
+                .ok_or_else(|| {
+                    AgentError::I18n(I18nMessage::new(
+                        "framework.auto_route.error.text_generation_router_missing",
+                    ))
+                })?
                 .select(context, &candidates)?,
             ModelOperation::Chat => self
                 .chat
                 .as_ref()
-                .ok_or(AgentError::MissingService("ChatAutoRouter"))?
+                .ok_or_else(|| {
+                    AgentError::I18n(I18nMessage::new(
+                        "framework.auto_route.error.chat_router_missing",
+                    ))
+                })?
                 .select(context, &candidates)?,
             ModelOperation::Embedding => match (&self.embedding, &self.multimodal_embedding) {
                 (Some(router), _) => router.select(context, &candidates)?,
                 (None, Some(router)) => router.select(context, &candidates)?,
-                _ => return Err(AgentError::MissingService("EmbeddingAutoRouter")),
+                _ => {
+                    return Err(AgentError::I18n(I18nMessage::new(
+                        "framework.auto_route.error.embedding_router_missing",
+                    )));
+                }
             },
             ModelOperation::Rerank => match (&self.rerank, &self.multimodal_rerank) {
                 (Some(router), _) => router.select(context, &candidates)?,
                 (None, Some(router)) => router.select(context, &candidates)?,
-                _ => return Err(AgentError::MissingService("RerankAutoRouter")),
+                _ => {
+                    return Err(AgentError::I18n(I18nMessage::new(
+                        "framework.auto_route.error.rerank_router_missing",
+                    )));
+                }
             },
             _ => {
-                return Err(AgentError::InvalidConfiguration(
-                    "operation has no automatic router".into(),
-                ));
+                return Err(AgentError::I18n(I18nMessage::new(
+                    "framework.auto_route.error.operation_not_supported",
+                )));
             }
         };
         if !candidates.iter().any(|c| c.model == selected) {
-            return Err(AgentError::InvalidConfiguration(
-                "automatic router selected a model outside its candidates".into(),
-            ));
+            return Err(AgentError::I18n(I18nMessage::new(
+                "framework.auto_route.error.router_selected_unavailable_model",
+            )));
         }
         Ok(selected)
     }
@@ -226,7 +261,7 @@ impl Plugin for AutoRoutersPlugin {
     }
 }
 
-/// Adapts 对话自动路由 to Agent model selection. Explicit defaults/stages keep
+/// Adapts chat routing to Agent model selection. Explicit defaults/stages keep
 /// their normal precedence; RunRequest.model is handled before this strategy.
 pub struct ChatAutoRoutingStrategy {
     pub routers: AutoRouters,

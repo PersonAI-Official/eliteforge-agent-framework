@@ -4,7 +4,7 @@
     "filesystem.read_text": {
       "en-US": {
         "name": "File Read Text",
-        "description": null
+        "description": "Read UTF-8 text from a file below the configured filesystem root."
       },
       "zh-CN": {
         "name": "读取文件",
@@ -14,7 +14,7 @@
     "filesystem.list": {
       "en-US": {
         "name": "File List",
-        "description": null
+        "description": "List files and directories below the configured filesystem root without following symlinks."
       },
       "zh-CN": {
         "name": "列出文件",
@@ -24,7 +24,7 @@
     "filesystem.stat": {
       "en-US": {
         "name": "File Stat",
-        "description": null
+        "description": "Read metadata for a filesystem file or directory without following symlinks."
       },
       "zh-CN": {
         "name": "查看文件信息",
@@ -34,7 +34,7 @@
     "filesystem.write_text": {
       "en-US": {
         "name": "File Write Text",
-        "description": null
+        "description": "Batch independent file creations, complete overwrites or appends in items. mode is required. Create requires absence; overwrite requires a complete current read; append uses the latest existing content. For small edits prefer fs_apply_patch mode=text; for related multi-file edits use mode=patch. No model-supplied versions."
       },
       "zh-CN": {
         "name": "写入文件",
@@ -44,7 +44,7 @@
     "filesystem.search.grep": {
       "en-US": {
         "name": "File Search Grep",
-        "description": null
+        "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
       },
       "zh-CN": {
         "name": "搜索文件内容",
@@ -54,7 +54,7 @@
     "filesystem.search.glob": {
       "en-US": {
         "name": "File Search Glob",
-        "description": null
+        "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
       },
       "zh-CN": {
         "name": "按规则查找文件",
@@ -64,7 +64,7 @@
     "filesystem.search.path": {
       "en-US": {
         "name": "File Search Path",
-        "description": null
+        "description": "Search below the configured root using full glob syntax (**/braces/classes), excludes and .gitignore/.ignore rules. Results use a bounded snapshot: repeat the same query with nextCursor within 120 seconds for stable pages. Inspect complete, skipped and limitReason before treating a scan as exhaustive."
       },
       "zh-CN": {
         "name": "查找文件路径",
@@ -74,7 +74,7 @@
     "system.command.exec": {
       "en-US": {
         "name": "System Command Exec",
-        "description": null
+        "description": "Run a complete command string in the authorized working directory. Use lifecycle=service for servers or watchers that should survive this run; it returns immediately and never wakes the Agent on exit. The default lifecycle=task is for builds, tests and finite commands; tasks wait for completion or resume the Agent after moving to the background. The host shell interprets chaining, pipes, redirections, quoting and paths with spaces. Returns taskId and up to a 16 KiB preview per stream. Streams exceeding 16 KiB or with captureToFile=true save session attachments; inspect fileCapture.fileRef with fs_read_text when full logs are needed. Use command_exec_stop to terminate a running task. A nonzero exit code is a command result, not a tool failure. This is not a sandbox. For sudo=true supply the command without sudo; never put a password in tool arguments. args is not accepted."
       },
       "zh-CN": {
         "name": "执行命令",
@@ -84,7 +84,7 @@
     "system.command.task.stop": {
       "en-US": {
         "name": "System Command Task Stop",
-        "description": null
+        "description": "Stop a running command task from this session and return its status and the next stdout/stderr bytes."
       },
       "zh-CN": {
         "name": "停止命令",
@@ -94,7 +94,7 @@
     "system.command.task.write": {
       "en-US": {
         "name": "System Command Task Write",
-        "description": null
+        "description": "Write stdin to an interactive command from this session. closeStdin sends EOF after the data. Input may be partially delivered on failure; inspect the returned output before retrying."
       },
       "zh-CN": {
         "name": "发送命令输入",
@@ -104,7 +104,7 @@
     "system.command.list": {
       "en-US": {
         "name": "System Command List",
-        "description": null
+        "description": "Read the command inventory for this session, including command IDs and status. Completed records are optional and bounded by the Agent retention limit."
       },
       "zh-CN": {
         "name": "列出命令任务",
@@ -118,7 +118,7 @@
       },
       "en-US": {
         "name": "Start terminal",
-        "description": null
+        "description": "Start a persistent, interactive, human-agent shared PTY session in a host-authorized directory. ONLY use terminal_* when the user explicitly asks for an interactive or human-agent shared PTY terminal; for regular commands, builds, tests, or scripts, use command_exec instead. Choose exactly one mode: interactive:true with no command or args starts the host-configured shell; command with interactive omitted or false runs a command. In command mode, omit args for a shell string or supply args for literal argv. Returns a terminal ID for later reads, input and stop."
       }
     },
     "framework.terminal.read": {
@@ -128,7 +128,7 @@
       },
       "en-US": {
         "name": "Read terminal output",
-        "description": null
+        "description": "Read retained terminal output with a byte cursor. Sessions are scoped to the host-issued owner."
       }
     },
     "framework.terminal.write": {
@@ -138,7 +138,7 @@
       },
       "en-US": {
         "name": "Write terminal input",
-        "description": null
+        "description": "Write input to an owned terminal."
       }
     },
     "framework.terminal.stop": {
@@ -148,7 +148,7 @@
       },
       "en-US": {
         "name": "Stop terminal",
-        "description": null
+        "description": "Stop an owned terminal and its managed child processes."
       }
     },
     "framework.terminal.list": {
@@ -158,13 +158,13 @@
       },
       "en-US": {
         "name": "List terminals",
-        "description": null
+        "description": "List terminal sessions belonging to the current owner."
       }
     },
     "filesystem.apply_patch": {
       "en-US": {
         "name": "File Patch",
-        "description": null
+        "description": "Use mode=text for exact targeted replacements in one file; use mode=patch with a *** Begin Patch envelope for related multi-file add/update/delete/move operations. Read old text/context first. Unrelated concurrent edits are preserved when exact context still matches. Ambiguous contexts are rejected. replaceAll=true requires expectedCount equal to the exact match count. For a move use *** Update File: old/path followed by *** Move to: new/path. dryRun only previews patch mode. No items wrapper or version fields."
       },
       "zh-CN": {
         "name": "编辑文件",

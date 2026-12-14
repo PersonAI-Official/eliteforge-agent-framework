@@ -9,7 +9,6 @@ repository.workspace = true
 [dependencies]
 eliteforge-agent-context-contracts = { path = "../eliteforge-agent-context-contracts" }
 jsonschema = { version = "0.52.1", default-features = false }
-eliteforge-agent-official-plugin-tools-mcp = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-mcp" }
 eliteforge-agent-plugin-core = { path = "../eliteforge-agent-plugin-core" }
 eliteforge-agent-core = { path = "../eliteforge-agent-core" }
 async-trait.workspace = true
@@ -30,5 +29,4 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
-eliteforge-agent-test-support = { path = "../../testing/eliteforge-agent-test-support" }
 tempfile = "3"

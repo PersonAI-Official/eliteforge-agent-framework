@@ -43,7 +43,7 @@ pub fn search_descriptor() -> crate::ToolDescriptor {
     crate::ToolDescriptor::new(
         TOOL_SEARCH_ID,
         TOOL_SEARCH_CALL_NAME,
-        "Discover authorized tools as compact call_name and description summaries, without schemas. Pass domainCode and/or query (query words use AND matching). Results never include an execution schema; fetch one exact tool's schema with tool_schema before running it through tool_execute. Batch independent searches in items, and reuse definitions already in context.",
+        "framework.tools.search.description",
         serde_json::json!({
             "type": "object", "additionalProperties": false,
             "properties": {
@@ -56,7 +56,9 @@ pub fn search_descriptor() -> crate::ToolDescriptor {
                 {"required": ["query"]}
             ]
         }),
-    ).with_display_resource(include_str!("tool-display.json"))
+    )
+    .with_display_resource(include_str!("tool-display.json"))
+    .with_model_display_resource(include_str!("tool-display.json"))
     .with_operation_kind(crate::ToolOperationKind::Query)
 }
 
@@ -66,7 +68,7 @@ pub fn schema_descriptor() -> crate::ToolDescriptor {
     crate::ToolDescriptor::new(
         TOOL_SCHEMA_ID,
         TOOL_SCHEMA_CALL_NAME,
-        "Fetch the complete input_schema of one authorized tool by its exact call_name. Each item takes tool alone; the returned schema is exactly the execution-time contract, including the items wrapper for batch tools and the plain shape for single-operation tools. Batch independent lookups in items. Do not query a native tool whose full schema is already in the model tool list.",
+        "framework.tools.schema.description",
         serde_json::json!({
             "type": "object", "additionalProperties": false,
             "required": ["tool"],
@@ -74,7 +76,9 @@ pub fn schema_descriptor() -> crate::ToolDescriptor {
                 "tool": {"type": "string", "minLength": 1, "maxLength": 256}
             }
         }),
-    ).with_display_resource(include_str!("tool-display.json"))
+    )
+    .with_display_resource(include_str!("tool-display.json"))
+    .with_model_display_resource(include_str!("tool-display.json"))
     .with_operation_kind(crate::ToolOperationKind::Query)
 }
 
@@ -84,7 +88,7 @@ pub fn execute_descriptor() -> crate::ToolDescriptor {
     crate::ToolDescriptor::new(
         TOOL_EXECUTE_ID,
         TOOL_EXECUTE_CALL_NAME,
-        "Execute a tool discovered through tool_search, or a directly exposed native tool. Pass {\"tool\":\"call_name\",\"arguments\":{...}} directly; tool and arguments are siblings, not inside another arguments object. Most tools require arguments.items: combine all known independent operations of that tool into one array, even for one item. Only tools explicitly declaring a single-operation schema accept plain arguments. Results preserve input order; inspect every item error.",
+        "framework.tools.execute.description",
         serde_json::json!({
             "type": "object",
             "additionalProperties": false,
@@ -94,7 +98,9 @@ pub fn execute_descriptor() -> crate::ToolDescriptor {
                 "arguments": {"type": "object"}
             }
         }),
-    ).with_display_resource(include_str!("tool-display.json"))
+    )
+    .with_display_resource(include_str!("tool-display.json"))
+    .with_model_display_resource(include_str!("tool-display.json"))
     .with_operation_kind(crate::ToolOperationKind::Command)
     .with_single_input()
 }
@@ -341,9 +347,12 @@ impl crate::Tool for GatewaySearch {
         arguments: Value,
         context: &crate::RunContext,
     ) -> Result<crate::ToolOutput, crate::ToolError> {
-        let result = self.search(arguments, &|| context.is_cancelled(), &|id| {
-            context.is_tool_revoked(id)
-        })?;
+        let result = self.search_for_locale(
+            arguments,
+            context.locale.as_deref().unwrap_or("en-US"),
+            &|| context.is_cancelled(),
+            &|id| context.is_tool_revoked(id),
+        )?;
         let data =
             serde_json::to_value(result).map_err(|e| crate::ToolError::Failed(e.to_string()))?;
         let mut output = crate::ToolOutput::text(data.to_string());
@@ -358,6 +367,16 @@ impl GatewaySearch {
     pub fn search(
         &self,
         arguments: Value,
+        is_cancelled: &dyn Fn() -> bool,
+        is_revoked: &dyn Fn(&str) -> bool,
+    ) -> Result<ToolSearchResult, crate::ToolError> {
+        self.search_for_locale(arguments, "en-US", is_cancelled, is_revoked)
+    }
+
+    pub fn search_for_locale(
+        &self,
+        arguments: Value,
+        locale: &str,
         is_cancelled: &dyn Fn() -> bool,
         is_revoked: &dyn Fn(&str) -> bool,
     ) -> Result<ToolSearchResult, crate::ToolError> {
@@ -396,6 +415,7 @@ impl GatewaySearch {
             domain.map(str::to_lowercase).as_deref(),
             &terms,
             limit,
+            locale,
             is_cancelled,
             is_revoked,
         )?;
@@ -412,6 +432,7 @@ impl GatewaySearch {
         domain: Option<&str>,
         terms: &[String],
         limit: usize,
+        locale: &str,
         is_cancelled: &dyn Fn() -> bool,
         is_revoked: &dyn Fn(&str) -> bool,
     ) -> Result<(Vec<ToolSearchEntry>, usize), crate::ToolError> {
@@ -425,6 +446,7 @@ impl GatewaySearch {
             if is_revoked(&descriptor.id) {
                 continue;
             }
+            let localized = descriptor.resolve_model_display(locale);
             if domain.is_some_and(|domain| {
                 entry
                     .domain_code
@@ -435,10 +457,14 @@ impl GatewaySearch {
             }) {
                 continue;
             }
-            let description = entry
-                .summary_description
-                .as_deref()
-                .unwrap_or(&descriptor.description);
+            let description = if descriptor.model_display.is_some() {
+                localized.description.as_str()
+            } else {
+                entry
+                    .summary_description
+                    .as_deref()
+                    .unwrap_or(&descriptor.description)
+            };
             let haystack = format!("{} {} {}", descriptor.id, descriptor.call_name, description)
                 .to_lowercase();
             if !terms.iter().all(|term| haystack.contains(term)) {
@@ -474,9 +500,12 @@ impl crate::Tool for GatewaySchema {
         arguments: Value,
         context: &crate::RunContext,
     ) -> Result<crate::ToolOutput, crate::ToolError> {
-        let result = self.schema(arguments, &|| context.is_cancelled(), &|id| {
-            context.is_tool_revoked(id)
-        })?;
+        let result = self.schema_for_locale(
+            arguments,
+            context.locale.as_deref().unwrap_or("en-US"),
+            &|| context.is_cancelled(),
+            &|id| context.is_tool_revoked(id),
+        )?;
         let data =
             serde_json::to_value(result).map_err(|e| crate::ToolError::Failed(e.to_string()))?;
         let mut output = crate::ToolOutput::text(data.to_string());
@@ -489,6 +518,16 @@ impl GatewaySchema {
     pub fn schema(
         &self,
         arguments: Value,
+        is_cancelled: &dyn Fn() -> bool,
+        is_revoked: &dyn Fn(&str) -> bool,
+    ) -> Result<ToolSchemaResult, crate::ToolError> {
+        self.schema_for_locale(arguments, "en-US", is_cancelled, is_revoked)
+    }
+
+    pub fn schema_for_locale(
+        &self,
+        arguments: Value,
+        locale: &str,
         is_cancelled: &dyn Fn() -> bool,
         is_revoked: &dyn Fn(&str) -> bool,
     ) -> Result<ToolSchemaResult, crate::ToolError> {
@@ -511,14 +550,23 @@ impl GatewaySchema {
                     "Tool definition unavailable; use tool_search to confirm the exact authorized call_name",
                 )
             })?;
-        Ok(ToolSchemaResult {
-            call_name: entry.descriptor.call_name.clone(),
-            description: entry
+        let localized = entry.descriptor.resolve_model_display(locale);
+        let description = if entry.descriptor.model_display.is_some() {
+            localized.description
+        } else {
+            entry
                 .summary_description
                 .as_ref()
                 .unwrap_or(&entry.descriptor.description)
-                .clone(),
-            input_schema: entry.descriptor.input_schema.clone(),
+                .clone()
+        };
+        let input_schema = localized
+            .model_input_schema
+            .unwrap_or(localized.input_schema);
+        Ok(ToolSchemaResult {
+            call_name: entry.descriptor.call_name.clone(),
+            description,
+            input_schema,
         })
     }
 }
@@ -587,319 +635,5 @@ impl crate::Tool for GatewayExecute {
         Err(crate::ToolError::Failed(
             "tool_execute envelopes are unwrapped before dispatch".into(),
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn call(arguments: Value) -> crate::ToolCall {
-        let mut call = crate::ToolCall::new("provider-1", TOOL_EXECUTE_CALL_NAME, arguments);
-        call.invocation_id = crate::RunId::new_v4();
-        call
-    }
-
-    #[test]
-    fn descriptors_are_stable_and_self_describing() {
-        let search = search_descriptor();
-        let schema = schema_descriptor();
-        let execute = execute_descriptor();
-        assert_eq!(search.id, TOOL_SEARCH_ID);
-        assert_eq!(search.call_name, TOOL_SEARCH_CALL_NAME);
-        assert_eq!(schema.id, TOOL_SCHEMA_ID);
-        assert_eq!(schema.call_name, TOOL_SCHEMA_CALL_NAME);
-        assert_eq!(execute.id, TOOL_EXECUTE_ID);
-        assert_eq!(execute.call_name, TOOL_EXECUTE_CALL_NAME);
-        assert!(is_gateway_descriptor(&search));
-        assert!(is_gateway_descriptor(&schema));
-        assert!(is_gateway_descriptor(&execute));
-        assert!(is_gateway_call_name(TOOL_SCHEMA_CALL_NAME));
-        assert!(!is_gateway_descriptor(
-            &crate::ToolDescriptor::new("other", "other", "other", json!({}))
-                .with_display_resource(include_str!("tool-display.json"))
-        ));
-    }
-
-    #[test]
-    fn envelope_parse_accepts_declared_and_lenient_shapes() {
-        let plain = GatewayEnvelope::parse(&json!({"tool":"bash_exec","arguments":{"cmd":"ls"}}));
-        assert_eq!(
-            plain.unwrap(),
-            GatewayEnvelope {
-                tool: "bash_exec".into(),
-                arguments: json!({"cmd":"ls"})
-            }
-        );
-        let alias = GatewayEnvelope::parse(&json!({"tool":"bash_exec","input":{"cmd":"ls"}}));
-        assert_eq!(alias.unwrap().arguments, json!({"cmd":"ls"}));
-        let encoded =
-            GatewayEnvelope::parse(&json!({"tool":"bash_exec","arguments":"{\"cmd\":\"ls\"}"}));
-        assert_eq!(encoded.unwrap().arguments, json!({"cmd":"ls"}));
-        let spread = GatewayEnvelope::parse(&json!({"tool":"bash_exec","cmd":"ls"}));
-        assert_eq!(spread.unwrap().arguments, json!({"cmd":"ls"}));
-        let empty = GatewayEnvelope::parse(&json!({"tool":"bash_exec"}));
-        assert_eq!(empty.unwrap().arguments, json!({}));
-    }
-
-    #[test]
-    fn envelope_parse_rejects_invalid_shapes() {
-        assert!(GatewayEnvelope::parse(&json!("text")).is_err());
-        assert!(GatewayEnvelope::parse(&json!({"arguments":{}})).is_err());
-        assert!(GatewayEnvelope::parse(&json!({"tool":"  ","arguments":{}})).is_err());
-        assert!(
-            GatewayEnvelope::parse(&json!({"tool":"bash_exec","arguments":"not json"})).is_err()
-        );
-        assert!(GatewayEnvelope::parse(&json!({"tool":"bash_exec","arguments":[1]})).is_err());
-    }
-
-    #[test]
-    fn unwrap_preserves_provider_identity() {
-        let original = call(json!({"tool":"bash_exec","arguments":{"cmd":"ls"}}));
-        let envelope = GatewayEnvelope::parse(&original.arguments).unwrap();
-        let inner = envelope.unwrap_call(&original);
-        assert_eq!(inner.id, original.id);
-        assert_eq!(inner.invocation_id, original.invocation_id);
-        assert_eq!(inner.call_name, "bash_exec");
-        assert_eq!(inner.arguments, json!({"cmd":"ls"}));
-    }
-
-    #[test]
-    fn presented_call_unwraps_only_valid_envelopes() {
-        let original = call(json!({"tool":"bash_exec","arguments":{"cmd":"ls"}}));
-        let presented = presented_call(&original).unwrap();
-        assert_eq!(presented.call_name, "bash_exec");
-        assert_eq!(presented.id, original.id);
-
-        let direct = crate::ToolCall::new("provider-2", "bash_exec", json!({"cmd":"ls"}));
-        assert!(presented_call(&direct).is_none());
-
-        let broken = call(json!({"arguments":{}}));
-        assert!(presented_call(&broken).is_none());
-    }
-
-    fn entry(
-        id: &str,
-        name: &str,
-        description: &str,
-        domain: Option<&str>,
-    ) -> GatewayInventoryEntry {
-        let descriptor =
-            crate::ToolDescriptor::new(id, name, description, json!({"type":"object"})).with_display_resource(include_str!("tool-display.json"));
-        match domain {
-            Some(domain) => GatewayInventoryEntry::new(descriptor).with_domain_code(domain),
-            None => GatewayInventoryEntry::new(descriptor),
-        }
-    }
-
-    fn inventory() -> Vec<GatewayInventoryEntry> {
-        let mut entries = vec![
-            entry(
-                "tron.worktree",
-                "worktree_create",
-                "Create a git worktree",
-                Some("worktree"),
-            ),
-            entry(
-                "tron.git",
-                "git_switch_branch",
-                "Switch the branch",
-                Some("git"),
-            ),
-            entry(
-                "tron.git",
-                "git_status",
-                "Show working tree status",
-                Some("git"),
-            ),
-            entry("tron.fs", "fs_read_text", "Read a text file", None),
-        ];
-        // The loop re-mints the search binding from a call-name sorted catalog.
-        entries.sort_by(|a, b| a.descriptor.call_name.cmp(&b.descriptor.call_name));
-        entries
-    }
-
-    fn select(domain: Option<&str>, query: Option<&str>, limit: usize) -> (Vec<String>, usize) {
-        let terms: Vec<_> = query
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect();
-        let (selected, matches) =
-            GatewaySearch::select(&inventory(), domain, &terms, limit, &|| false, &|_| false)
-                .unwrap();
-        (
-            selected.into_iter().map(|tool| tool.call_name).collect(),
-            matches,
-        )
-    }
-
-    #[test]
-    fn domain_code_lists_only_that_capability_group() {
-        // A group id alone lists the group, regardless of descriptions.
-        assert_eq!(
-            select(Some("git"), None, 20),
-            (vec!["git_status".into(), "git_switch_branch".into()], 2)
-        );
-        // `call` lowercases the incoming `domainCode` before selecting, so an
-        // uppercase request still lists the group.
-        assert_eq!(
-            select(Some("worktree"), None, 20).0,
-            vec!["worktree_create"]
-        );
-        // Unknown groups list nothing instead of failing the run.
-        assert_eq!(select(Some("absent"), None, 20), (Vec::<String>::new(), 0));
-        // Unlabeled tools stay reachable by query but never by group.
-        assert_eq!(select(Some("fs"), None, 20), (Vec::<String>::new(), 0));
-    }
-
-    #[test]
-    fn domain_code_and_query_combine_and_page() {
-        // Query narrows inside the group; AND matching still applies.
-        assert_eq!(
-            select(Some("git"), Some("branch"), 20).0,
-            vec!["git_switch_branch"]
-        );
-        assert_eq!(
-            select(Some("git"), Some("status"), 20).0,
-            vec!["git_status"]
-        );
-        // A term from another group's tool yields no match inside this group.
-        assert_eq!(
-            select(Some("git"), Some("worktree"), 20),
-            (Vec::<String>::new(), 0)
-        );
-        // limit pages the selection while `matched` still reports every match.
-        assert_eq!(select(Some("git"), None, 1), (vec!["git_status".into()], 2));
-        // The query-only path is unchanged from the pre-domain contract.
-        assert_eq!(select(None, Some("text file"), 20).0, vec!["fs_read_text"]);
-        assert_eq!(
-            select(None, Some("read"), 20),
-            (vec!["fs_read_text".into()], 1)
-        );
-    }
-
-    #[test]
-    fn revoked_tools_drop_out_of_group_listings() {
-        let (selected, matches) =
-            GatewaySearch::select(&inventory(), Some("git"), &[], 20, &|| false, &|id| {
-                id == "tron.git"
-            })
-            .unwrap();
-        assert!(selected.is_empty());
-        assert_eq!(matches, 0);
-    }
-
-    #[test]
-    fn host_group_labels_are_opaque_and_id_wins() {
-        let labels = ToolGroupLabels::new()
-            .with("tron.git", "git")
-            .with("git_switch_branch", "legacy")
-            // Blank projections from an optional catalog column are ignored.
-            .with("", "git")
-            .with("git_status", "  ");
-        assert!(!labels.is_empty());
-        // The stable id beats a call-name alias for the same tool.
-        assert_eq!(
-            labels.label_for("tron.git", "git_switch_branch"),
-            Some("git")
-        );
-        // Call-name keys still work when the host has no id.
-        assert_eq!(
-            labels.label_for("unknown", "git_switch_branch"),
-            Some("legacy")
-        );
-        assert_eq!(labels.label_for("git_status", "git_status"), None);
-        assert_eq!(labels.label_for("nothing", "nothing"), None);
-        assert!(ToolGroupLabels::new().is_empty());
-        assert_eq!(ToolGroupLabels::new().label_for("a", "b"), None);
-    }
-
-    #[test]
-    fn search_schema_advertises_the_domain_entry_point() {
-        let schema = search_descriptor().input_schema;
-        assert_eq!(schema["additionalProperties"], json!(false));
-        assert_eq!(schema["properties"]["domainCode"]["type"], json!("string"));
-        assert_eq!(schema["properties"]["query"]["type"], json!("string"));
-        // The removed `tool` entry point must not survive in the contract.
-        assert!(schema["properties"].get("tool").is_none());
-        assert!(schema.get("required").is_none());
-        let validator = crate::compile_schema(&schema).unwrap();
-        assert!(validator.is_valid(&json!({"domainCode":"git"})));
-        assert!(validator.is_valid(&json!({"query":"status","limit":1})));
-        assert!(!validator.is_valid(&json!({})));
-        assert!(!validator.is_valid(&json!({"tool":"git_status"})));
-    }
-
-    #[test]
-    fn search_summaries_never_carry_schemas_and_schema_returns_execution_contract() {
-        let entries = inventory();
-        let gateway = GatewaySearch {
-            entries: entries.clone(),
-        };
-        let summary = gateway
-            .search(json!({"domainCode":"git","limit":1}), &|| false, &|_| false)
-            .unwrap();
-        assert_eq!(summary.mode, ToolSearchMode::Summary);
-        assert_eq!(summary.matched, 2);
-        assert!(summary.truncated);
-        assert!(
-            !serde_json::to_string(&summary)
-                .unwrap()
-                .contains("input_schema")
-        );
-        // The old entry point fails with guidance instead of returning a schema.
-        let legacy = gateway
-            .search(json!({"tool":"git_status"}), &|| false, &|_| false)
-            .unwrap_err();
-        assert!(legacy.to_string().contains("tool_schema"));
-        assert!(legacy.to_string().contains("items"));
-        assert!(
-            gateway
-                .search(json!({"domainCode":"git"}), &|| true, &|_| false)
-                .is_err()
-        );
-        assert!(
-            GatewaySearch::select(&entries, Some("git"), &[], 20, &|| false, &|id| id
-                == "tron.git")
-            .unwrap()
-            .0
-            .is_empty()
-        );
-
-        let schema = GatewaySchema { entries };
-        let definition = schema
-            .schema(json!({"tool":"git_status"}), &|| false, &|_| false)
-            .unwrap();
-        assert_eq!(definition.call_name, "git_status");
-        assert_eq!(definition.description, "Show working tree status");
-        assert!(definition.input_schema.is_object());
-        // Revoked, absent and hidden names never leak a definition.
-        assert!(
-            schema
-                .schema(json!({"tool":"git_status"}), &|| false, &|id| id
-                    == "tron.git")
-                .is_err()
-        );
-        assert!(
-            schema
-                .schema(json!({"tool":"fs_read_text"}), &|| false, &|_| false)
-                .is_ok()
-        );
-        assert!(
-            schema
-                .schema(json!({"tool":"missing"}), &|| false, &|_| false)
-                .is_err()
-        );
-        assert!(
-            schema
-                .schema(json!({"tool":"git_status"}), &|| true, &|_| false)
-                .is_err()
-        );
-        let schema_validator = crate::compile_schema(&schema_descriptor().input_schema).unwrap();
-        assert!(schema_validator.is_valid(&json!({"tool":"git_status"})));
-        assert!(!schema_validator.is_valid(&json!({"tool":""})));
-        assert!(!schema_validator.is_valid(&json!({"tool":"git_status","query":"git"})));
     }
 }

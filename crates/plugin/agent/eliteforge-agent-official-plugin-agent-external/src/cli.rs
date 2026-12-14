@@ -136,7 +136,7 @@ impl ExternalCli {
             .filter(|value| !value.is_empty());
 
         let mut command = Command::new(&self.command_name);
-        eliteforge_agent_official_plugin_tools_local::process_tree::prepare(&mut command);
+        eliteforge_agent_process::prepare(&mut command);
         command.env("NO_COLOR", "1");
         let working_directory = self.working_directory.as_deref().ok_or_else(|| {
             TransportError::NotStarted("configured working directory is required".into())
@@ -221,7 +221,7 @@ impl ExternalCli {
         })?;
 
         let mut tree =
-            eliteforge_agent_official_plugin_tools_local::process_tree::ProcessTree::attach(
+            eliteforge_agent_process::ProcessTree::attach(
                 child.id().ok_or_else(|| {
                     TransportError::Failed("CLI child has no process identity".into())
                 })?,

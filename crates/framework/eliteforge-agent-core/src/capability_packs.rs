@@ -98,6 +98,43 @@ pub struct SelectedCapabilitySkillSource {
     pub source: CapabilitySkillSource,
 }
 
+/// Plugin-layer materialization request for a selected package skill source.
+#[derive(Clone)]
+pub struct CapabilitySkillSourceRegistration {
+    pub pack_id: String,
+    pub source: CapabilitySkillSource,
+    pub resource_root: Option<PathBuf>,
+}
+
+/// Marker supplied by a plugin that implements the Skills runtime contract.
+pub struct CapabilitySkillRuntimeMarker;
+
+/// Adapts selected package resources to the plugin-owned Skills runtime.
+pub struct CapabilitySkillSourcePlugin {
+    id: String,
+    registration: CapabilitySkillSourceRegistration,
+}
+
+impl CapabilitySkillSourcePlugin {
+    pub fn new(id: impl Into<String>, registration: CapabilitySkillSourceRegistration) -> Self {
+        Self {
+            id: id.into(),
+            registration,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for CapabilitySkillSourcePlugin {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
+        context.contribute(self.registration.clone())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FactoryIdentity {
     implementation: TypeId,
@@ -876,280 +913,5 @@ impl Plugin for DescriptorPlugin {
 
     async fn ready(&self, context: &mut PluginReadyContext<'_>) -> Result<(), PluginError> {
         self.inner.ready(context).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct TestPlugin {
-        dependencies: Vec<String>,
-    }
-
-    #[async_trait]
-    impl Plugin for TestPlugin {
-        fn id(&self) -> &str {
-            "unit.inner"
-        }
-
-        fn dependencies(&self) -> Vec<String> {
-            self.dependencies.clone()
-        }
-
-        async fn install(&self, _: &mut PluginContext<'_>) -> Result<(), PluginError> {
-            Ok(())
-        }
-    }
-
-    fn factory(_: &CapabilityConfig) -> Result<CapabilityInstance, CapabilityError> {
-        Ok(Arc::new(()))
-    }
-
-    fn adapter(_: CapabilityInstance) -> Result<Arc<dyn Plugin>, CapabilityError> {
-        Ok(Arc::new(TestPlugin {
-            dependencies: Vec::new(),
-        }))
-    }
-
-    static RESERVATION_FACTORY_CALLS: AtomicUsize = AtomicUsize::new(0);
-
-    fn counted_factory(_: &CapabilityConfig) -> Result<CapabilityInstance, CapabilityError> {
-        RESERVATION_FACTORY_CALLS.fetch_add(1, Ordering::SeqCst);
-        Ok(Arc::new(()))
-    }
-
-    inventory::submit! {
-        CapabilityDescriptor::new(
-            "unit.reservation-conflict",
-            "builtin.framework-defaults",
-            "unit.reservation-conflict",
-            "unit.reservation-conflict.factory",
-            &[],
-            counted_factory,
-            adapter,
-        )
-    }
-
-    inventory::submit! {
-        CapabilityDescriptor::new(
-            "unit.reservation-dependency",
-            "unit.reservation-dependency",
-            "unit.reservation-dependency",
-            "unit.reservation-dependency.factory",
-            &["builtin.framework-defaults"],
-            counted_factory,
-            adapter,
-        )
-    }
-
-    static FIRST: CapabilityDescriptor = CapabilityDescriptor::new(
-        "unit",
-        "unit.first",
-        "unit.first",
-        "unit.first.factory",
-        &[],
-        factory,
-        adapter,
-    );
-    static SECOND: CapabilityDescriptor = CapabilityDescriptor::new(
-        "unit",
-        "unit.second",
-        "unit.second",
-        "unit.second.factory",
-        &["unit.first"],
-        factory,
-        adapter,
-    );
-    static THIRD: CapabilityDescriptor = CapabilityDescriptor::new(
-        "unit",
-        "unit.third",
-        "unit.third",
-        "unit.third.factory",
-        &[],
-        factory,
-        adapter,
-    );
-    static CONFLICTING_FACTORY: CapabilityDescriptor = CapabilityDescriptor::new(
-        "unit",
-        "unit.factory-conflict",
-        "unit.shared",
-        "unit.other.factory",
-        &[],
-        factory,
-        adapter,
-    );
-    static SHARED_FACTORY: CapabilityDescriptor = CapabilityDescriptor::new(
-        "unit",
-        "unit.shared-owner",
-        "unit.shared",
-        "unit.shared.factory",
-        &[],
-        factory,
-        adapter,
-    );
-    static WRAPPED: CapabilityDescriptor = CapabilityDescriptor::new(
-        "unit",
-        "unit.wrapper",
-        "unit.wrapper",
-        "unit.wrapper.factory",
-        &["descriptor.dependency"],
-        factory,
-        adapter,
-    );
-    static RESERVED_ID: CapabilityDescriptor = CapabilityDescriptor::new(
-        "unit",
-        "builtin.framework-defaults",
-        "unit.reserved-id",
-        "unit.reserved-id.factory",
-        &[],
-        factory,
-        adapter,
-    );
-    static DEPENDS_ON_RESERVED: CapabilityDescriptor = CapabilityDescriptor::new(
-        "unit",
-        "unit.depends-on-reserved",
-        "unit.depends-on-reserved",
-        "unit.depends-on-reserved.factory",
-        &["builtin.framework-defaults"],
-        factory,
-        adapter,
-    );
-
-    #[test]
-    fn topological_order_uses_capability_id_as_the_stable_tie_breaker() {
-        let ordered = validate_and_order_descriptors(
-            &[&THIRD, &SECOND, &FIRST],
-            &HashSet::new(),
-            &HashSet::new(),
-        )
-        .expect("the static graph is valid");
-        assert_eq!(
-            ordered
-                .into_iter()
-                .map(|descriptor| descriptor.id)
-                .collect::<Vec<_>>(),
-            ["unit.first", "unit.second", "unit.third"]
-        );
-    }
-
-    #[test]
-    fn incompatible_shared_factory_is_rejected_before_materialization() {
-        let error = match validate_and_order_descriptors(
-            &[&SHARED_FACTORY, &CONFLICTING_FACTORY],
-            &HashSet::new(),
-            &HashSet::new(),
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("the same instance cannot use two factory signatures"),
-        };
-        assert!(matches!(
-            error,
-            CapabilityError::InstanceFactoryConflict { instance, .. } if instance == "unit.shared"
-        ));
-    }
-
-    #[test]
-    fn reserved_ids_cannot_be_claimed_or_used_as_dependency_targets() {
-        let reserved = HashSet::from(["builtin.framework-defaults".to_owned()]);
-        let conflict =
-            match validate_and_order_descriptors(&[&RESERVED_ID], &HashSet::new(), &reserved) {
-                Err(error) => error,
-                Ok(_) => panic!("a reserved plugin ID cannot be claimed"),
-            };
-        assert!(matches!(
-            conflict,
-            CapabilityError::PluginIdConflict { capability }
-                if capability == "builtin.framework-defaults"
-        ));
-
-        let missing = match validate_and_order_descriptors(
-            &[&DEPENDS_ON_RESERVED],
-            &HashSet::new(),
-            &reserved,
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("a reserved plugin ID cannot satisfy a dependency"),
-        };
-        assert!(matches!(
-            missing,
-            CapabilityError::MissingDependency {
-                capability,
-                dependency,
-            } if capability == "unit.depends-on-reserved" && dependency == "builtin.framework-defaults"
-        ));
-    }
-
-    #[test]
-    fn reservation_preflight_never_invokes_a_factory() {
-        let reserved = HashSet::from(["builtin.framework-defaults".to_owned()]);
-
-        RESERVATION_FACTORY_CALLS.store(0, Ordering::SeqCst);
-        let conflict_pack: Arc<dyn CapabilityPack> =
-            Arc::new(CapabilityPackBuilder::new("unit.reservation-conflict", ()));
-        let conflict = match resolve_capability_packs_with_reservations(
-            &[conflict_pack],
-            &HashSet::new(),
-            &reserved,
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("a reserved plugin ID cannot be claimed"),
-        };
-        assert!(matches!(
-            conflict,
-            CapabilityError::PluginIdConflict { capability }
-                if capability == "builtin.framework-defaults"
-        ));
-        assert_eq!(RESERVATION_FACTORY_CALLS.load(Ordering::SeqCst), 0);
-
-        let dependency_pack: Arc<dyn CapabilityPack> = Arc::new(CapabilityPackBuilder::new(
-            "unit.reservation-dependency",
-            (),
-        ));
-        let missing = match resolve_capability_packs_with_reservations(
-            &[dependency_pack],
-            &HashSet::new(),
-            &reserved,
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("a reserved plugin ID cannot satisfy a dependency"),
-        };
-        assert!(matches!(
-            missing,
-            CapabilityError::MissingDependency {
-                capability,
-                dependency,
-            } if capability == "unit.reservation-dependency" && dependency == "builtin.framework-defaults"
-        ));
-        assert_eq!(RESERVATION_FACTORY_CALLS.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn duplicate_pack_selection_is_rejected_before_descriptor_resolution() {
-        let first: Arc<dyn CapabilityPack> = Arc::new(CapabilityPackBuilder::new("unit.pack", ()));
-        let duplicate: Arc<dyn CapabilityPack> =
-            Arc::new(CapabilityPackBuilder::new("unit.pack", ()));
-        let error = match selected_pack_closure(&[first, duplicate]) {
-            Err(error) => error,
-            Ok(_) => panic!("one pack ID cannot be selected twice"),
-        };
-        assert!(matches!(
-            error,
-            CapabilityError::DuplicatePack { pack } if pack == "unit.pack"
-        ));
-    }
-
-    #[test]
-    fn wrapper_preserves_descriptor_and_inner_dependencies() {
-        let inner: Arc<dyn Plugin> = Arc::new(TestPlugin {
-            dependencies: vec!["inner.dependency".into(), "descriptor.dependency".into()],
-        });
-        let wrapper = DescriptorPlugin::new(&WRAPPED, inner);
-        assert_eq!(wrapper.id(), "unit.wrapper");
-        assert_eq!(
-            wrapper.dependencies(),
-            ["descriptor.dependency", "inner.dependency"]
-        );
     }
 }

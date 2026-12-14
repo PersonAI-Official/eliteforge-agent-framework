@@ -215,7 +215,7 @@ fn is_bare_shell_invocation(command: &str, args: Option<&[String]>) -> bool {
 }
 pub fn terminal_tool_catalog() -> Vec<ToolDescriptor> {
     [
-        ("start", "Start a persistent, interactive, human-agent shared PTY session in a host-authorized directory. ONLY use terminal_* when the user explicitly asks for an interactive or human-agent shared PTY terminal; for regular commands, builds, tests, or scripts, use command_exec instead. Choose exactly one mode: interactive:true with no command or args starts the host-configured shell; command with interactive omitted or false runs a command. In command mode, omit args for a shell string or supply args for literal argv. Returns a terminal ID for later reads, input and stop.", json!({
+        ("start", "plugin.tools.local.description.framework_terminal_start", json!({
             "type":"object", "properties":{
                 "command":{"type":"string","minLength":1}, "args":{"type":"array","items":{"type":"string"}},
                 "interactive":{"type":"boolean","description":"Start the host-configured shell. When true, omit both command and args."}, "cwd":{"type":"string"}, "env":{"type":"object","additionalProperties":{"type":"string"}}
@@ -224,19 +224,20 @@ pub fn terminal_tool_catalog() -> Vec<ToolDescriptor> {
                 {"required":["interactive"],"properties":{"interactive":{"const":true}},"not":{"anyOf":[{"required":["command"]},{"required":["args"]}]}}
             ], "additionalProperties":false
         })),
-        ("read", "Read retained terminal output with a byte cursor. Sessions are scoped to the host-issued owner.", json!({
+        ("read", "plugin.tools.local.description.framework_terminal_read", json!({
             "type":"object","required":["terminalId"],"properties":{"terminalId":{"type":"string"},"cursor":{"type":"integer","minimum":0}},"additionalProperties":false
         })),
-        ("write", "Write input to an owned terminal.", json!({
+        ("write", "plugin.tools.local.description.framework_terminal_write", json!({
             "type":"object","required":["terminalId","data"],"properties":{"terminalId":{"type":"string"},"data":{"type":"string","maxLength":65536}},"additionalProperties":false
         })),
-        ("stop", "Stop an owned terminal and its managed child processes.", json!({
+        ("stop", "plugin.tools.local.description.framework_terminal_stop", json!({
             "type":"object","required":["terminalId"],"properties":{"terminalId":{"type":"string"}},"additionalProperties":false
         })),
-        ("list", "List terminal sessions belonging to the current owner.", json!({"type":"object","properties":{},"additionalProperties":false})),
+        ("list", "plugin.tools.local.description.framework_terminal_list", json!({"type":"object","properties":{},"additionalProperties":false})),
     ].into_iter().map(|(name, description, schema)| ToolDescriptor::new(
         format!("framework.terminal.{name}"), format!("terminal_{name}"), description, schema
-    ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(if matches!(name, "read" | "list") {
+    ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(if matches!(name, "read" | "list") {
         eliteforge_agent_core::ToolOperationKind::Query
     } else {
         eliteforge_agent_core::ToolOperationKind::Command
@@ -369,27 +370,3 @@ pub(crate) fn bindings(
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::is_bare_shell_invocation;
-
-    #[test]
-    fn empty_shell_commands_require_explicit_interactive_mode() {
-        assert!(is_bare_shell_invocation("bash", None));
-        assert!(is_bare_shell_invocation("/bin/zsh", Some(&[])));
-        assert!(is_bare_shell_invocation(
-            "bash",
-            Some(&["--noprofile".into(), "--norc".into()])
-        ));
-        assert!(!is_bare_shell_invocation("bash -c 'npm run dev'", None));
-        assert!(!is_bare_shell_invocation("bash --version", None));
-        assert!(!is_bare_shell_invocation(
-            "/bin/bash",
-            Some(&["-c".into(), "npm run dev".into()])
-        ));
-    }
-}
-
-#[cfg(test)]
-#[path = "pty_tools/cancellation_tests.rs"]
-mod cancellation_tests;

@@ -1,7 +1,7 @@
 use crate::{ModelError, Usage};
 use std::sync::{Arc, Mutex};
 
-/// Shared logical ReAct admission across parallel nodes of one DAG run.
+/// Shared logical execution admission across parallel nodes of one run.
 #[doc(hidden)]
 pub struct ExecutionCounters {
     pub steps: std::sync::atomic::AtomicUsize,

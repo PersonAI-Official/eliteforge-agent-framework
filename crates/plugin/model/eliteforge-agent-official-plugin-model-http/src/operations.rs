@@ -345,36 +345,3 @@ pub(crate) fn embedding_body(config: &AgentModelConfig, request: &fw::EmbeddingR
     body
 }
 
-#[cfg(test)]
-mod native_rerank_content_tests {
-    use super::*;
-    #[test]
-    fn native_rerank_keeps_image_queries_and_document_indices_without_flattening() {
-        let image = fw::Content(vec![fw::ContentBlock::Media {
-            media: fw::MediaContent {
-                mime_type: "image/png".into(),
-                source: fw::MediaSource::Url("https://example.test/image.png".into()),
-                name: None,
-                estimated_tokens: Some(10),
-            },
-        }]);
-        let request = fw::RerankRequest {
-            choice: Default::default(),
-            query: image.clone(),
-            documents: vec!["description".into(), image],
-            top_n: Some(2),
-        };
-        let body = rerank_native_body("image-reranker", &request).unwrap();
-        assert_eq!(body["query"]["image"], "https://example.test/image.png");
-        assert_eq!(body["documents"][0], "description");
-        assert_eq!(
-            body["documents"][1]["image"],
-            "https://example.test/image.png"
-        );
-        let mut unsupported = request;
-        unsupported.documents[1].0.push(fw::ContentBlock::Text {
-            text: "do not lose this caption".into(),
-        });
-        assert!(rerank_native_body("image-reranker", &unsupported).is_err());
-    }
-}

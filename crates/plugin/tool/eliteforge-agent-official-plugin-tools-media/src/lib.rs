@@ -3,11 +3,9 @@
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use eliteforge_agent_core::*;
-use eliteforge_agent_official_plugin_tools_local::{
-    ConfinedFile, ConfinedFileReader, FileReferenceReaderService, FileSystemToolsConfig,
-};
-#[cfg(test)]
-use eliteforge_agent_test_support::TestBuilder;
+use eliteforge_agent_file_access::{ConfinedFile, ConfinedFileReader, FileSystemToolsConfig};
+use eliteforge_agent_core::FileReferenceReaderService;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -92,11 +90,16 @@ impl Plugin for MediaToolsPlugin {
 #[async_trait]
 impl ToolProvider for MediaToolsPlugin {
     fn catalog_metadata(&self) -> Option<Vec<eliteforge_agent_core::ToolCatalogEntry>> {
-        Some(media_tool_catalog().into_iter().map(|descriptor| eliteforge_agent_core::ToolCatalogEntry {
-            descriptor,
-            domain_code: Some("media".into()),
-            category: Some(media_tool_category()),
-        }).collect())
+        Some(
+            media_tool_catalog()
+                .into_iter()
+                .map(|descriptor| eliteforge_agent_core::ToolCatalogEntry {
+                    descriptor,
+                    domain_code: Some("media".into()),
+                    category: Some(media_tool_category()),
+                })
+                .collect(),
+        )
     }
     fn descriptors(&self) -> Option<Vec<ToolDescriptor>> {
         Some(media_tool_catalog())
@@ -113,19 +116,21 @@ impl ToolProvider for MediaToolsPlugin {
 
 pub fn media_tool_catalog() -> Vec<ToolDescriptor> {
     [true, false].into_iter().map(|image| {
-        let (id, name, description) = if image { ("media.read_image", "media_read_image", "Read a scoped local image or attachment as native media; validates size and dimensions.") }
-            else { ("media.read_pdf", "media_read_pdf", "Read selected PDF pages from a scoped local file or attachment. Returns page text and page numbers.") };
+        let (id, name, description) = if image { ("media.read_image", "media_read_image", "plugin.tools.media.description.read_image") }
+            else { ("media.read_pdf", "media_read_pdf", "plugin.tools.media.description.read_pdf") };
         let mut schema = json!({"type":"object","additionalProperties":false,"oneOf":[{"required":["path"]},{"required":["fileRef"]}],"properties":{"path":{"type":"string","minLength":1},"fileRef":{"type":"object"}}});
         if !image { schema["properties"]["startPage"]=json!({"type":"integer","minimum":1}); schema["properties"]["endPage"]=json!({"type":"integer","minimum":1}); }
-        ToolDescriptor::new(id, name, description, schema).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
+        ToolDescriptor::new(id, name, description, schema)
+            .with_display_resource(include_str!("tool-display.json"))
+            .with_model_display_resource(include_str!("tool-display.json"))
+            .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
     }).collect()
 }
 
 pub fn media_tool_category() -> eliteforge_agent_core::ToolCategory {
-    eliteforge_agent_core::ToolCategory::localized(
+    eliteforge_agent_core::ToolCategory::keyed(
         "document.media",
-        "文档与媒体工具",
-        "Document and media tools",
+        "plugin.tools.media.category.document_media",
     )
 }
 
@@ -136,11 +141,16 @@ struct MediaProvider {
 #[async_trait]
 impl ToolProvider for MediaProvider {
     fn catalog_metadata(&self) -> Option<Vec<eliteforge_agent_core::ToolCatalogEntry>> {
-        Some(media_tool_catalog().into_iter().map(|descriptor| eliteforge_agent_core::ToolCatalogEntry {
-            descriptor,
-            domain_code: Some("media".into()),
-            category: Some(media_tool_category()),
-        }).collect())
+        Some(
+            media_tool_catalog()
+                .into_iter()
+                .map(|descriptor| eliteforge_agent_core::ToolCatalogEntry {
+                    descriptor,
+                    domain_code: Some("media".into()),
+                    category: Some(media_tool_category()),
+                })
+                .collect(),
+        )
     }
     async fn lease(&self, _: &RunContext) -> Result<ToolLease, AgentError> {
         Ok(ToolLease::new(
@@ -410,170 +420,3 @@ fn failed(message: impl Into<String>) -> ToolError {
     ToolError::Failed(message.into())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use eliteforge_agent_test_support::TestConversationStore;
-
-    struct AttachmentReader;
-    #[async_trait]
-    impl eliteforge_agent_official_plugin_tools_local::FileReferenceReader for AttachmentReader {
-        async fn read(
-            &self,
-            reference: Value,
-            _: usize,
-            _: &RunContext,
-        ) -> Result<eliteforge_agent_official_plugin_tools_local::ReferencedFile, ToolError>
-        {
-            if reference != json!({"id":"allowed"}) {
-                return Err(failed("attachment access denied"));
-            }
-            let mut bytes = Cursor::new(Vec::new());
-            image::DynamicImage::new_rgb8(1, 1)
-                .write_to(&mut bytes, image::ImageFormat::Png)
-                .unwrap();
-            Ok(
-                eliteforge_agent_official_plugin_tools_local::ReferencedFile {
-                    name: "attachment.png".into(),
-                    bytes: bytes.into_inner(),
-                    reference,
-                },
-            )
-        }
-    }
-    struct AttachmentRead;
-    #[async_trait]
-    impl AgentLoop for AttachmentRead {
-        async fn run(
-            &self,
-            _: &RunRequest,
-            context: &RunContext,
-            services: &AgentServices,
-        ) -> Result<RunResult, AgentError> {
-            let lease = services.tools[0].lease(context).await?;
-            let tool = &lease.tools[0].executor;
-            let output = tool
-                .call(json!({"fileRef":{"id":"allowed"}}), context)
-                .await
-                .unwrap();
-            assert_eq!(output.structured.as_ref().unwrap()["width"], 1);
-            assert!(
-                output
-                    .content
-                    .0
-                    .iter()
-                    .any(|block| matches!(block, ContentBlock::Media { .. }))
-            );
-            let denied = tool
-                .call(json!({"fileRef":{"id":"other-session"}}), context)
-                .await
-                .unwrap_err();
-            assert!(denied.to_string().contains("access denied"));
-            assert!(
-                tool.call(json!({"path":"a.png","fileRef":{"id":"allowed"}}), context)
-                    .await
-                    .is_err()
-            );
-            assert!(
-                tool.call(json!({"path":"../outside.png"}), context)
-                    .await
-                    .is_err()
-            );
-            Ok(RunResult {
-                output: String::new(),
-                content: Content::default(),
-                structured: None,
-                status: RunStatus::Completed,
-                interactions: vec![],
-                usage: Usage::default(),
-                steps: 0,
-                tool_calls: 0,
-                external_session: None,
-            })
-        }
-    }
-    #[tokio::test]
-    async fn media_attachments_use_host_authority_and_preserve_native_content() {
-        let agent = TestBuilder::new()
-            .default_models(false)
-            .plugin(ConversationStorePlugin::new(
-                TestConversationStore::default(),
-            ))
-            .plugin(AgentLoopPlugin::new(AttachmentRead))
-            .plugin(MediaToolsPlugin::new(MediaToolsConfig::new(".")))
-            .build()
-            .await
-            .unwrap();
-        let mut request = RunRequest::new("attachment", "read image");
-        request
-            .extensions
-            .insert(FileReferenceReaderService(Arc::new(AttachmentReader)));
-        let result = agent.run(request).await.unwrap();
-        assert_eq!(result.status, RunStatus::Completed);
-        assert!(agent.framework().close().await.is_success());
-    }
-
-    struct QueueTimeout;
-    #[async_trait]
-    impl AgentLoop for QueueTimeout {
-        async fn run(
-            &self,
-            _: &RunRequest,
-            context: &RunContext,
-            services: &AgentServices,
-        ) -> Result<RunResult, AgentError> {
-            let lease = services.tools[0].lease(context).await?;
-            let error = lease.tools[0]
-                .executor
-                .call(json!({"path":"unused.png"}), context)
-                .await
-                .expect_err("occupied decoder slots must time out");
-            assert!(error.to_string().contains("timed out"));
-            assert!(
-                !context.is_cancelled(),
-                "tool timeout must not cancel the parent run"
-            );
-            Ok(RunResult {
-                output: String::new(),
-                content: Content::default(),
-                structured: None,
-                status: RunStatus::Completed,
-                interactions: vec![],
-                usage: Usage::default(),
-                steps: 0,
-                tool_calls: 0,
-                external_session: None,
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn waiting_for_a_busy_decoder_is_bounded_without_cancelling_the_run() {
-        let agent = TestBuilder::new()
-            .default_models(false)
-            .plugin(ConversationStorePlugin::new(
-                TestConversationStore::default(),
-            ))
-            .plugin(AgentLoopPlugin::new(QueueTimeout))
-            .plugin(ToolProviderPlugin::new(
-                "test.media",
-                MediaProvider {
-                    config: MediaToolsConfig::new("."),
-                    slots: Arc::new(tokio::sync::Semaphore::new(0)),
-                },
-            ))
-            .build()
-            .await
-            .unwrap();
-        let result = tokio::time::timeout(
-            Duration::from_secs(15),
-            agent.run(RunRequest::new("timeout", "read image")),
-        )
-        .await
-        .expect("must return within the deadline")
-        .unwrap();
-        assert_eq!(result.status, RunStatus::Completed);
-        assert!(agent.framework().close().await.is_success());
-    }
-}

@@ -58,11 +58,9 @@ pub(crate) fn system_command_bindings(
                     .configured_shell()
                     .map(std::path::Path::to_path_buf)
                     .unwrap_or_else(crate::command_shell::default_shell_program);
-                descriptor.description.push_str(&format!(
-                    " Host shell mode: command is one complete command string interpreted by the host shell; lists, pipes and redirections use that shell's syntax and are not translated between operating systems. Host OS: {}; shell: {}.",
-                    std::env::consts::OS,
-                    shell.display()
-                ));
+                descriptor = descriptor
+                    .with_model_display_arg("host_os", std::env::consts::OS)
+                    .with_model_display_arg("shell", shell.display());
                 descriptor
             },
             SystemCommandTool {
@@ -90,14 +88,16 @@ pub(crate) fn system_command_bindings(
             SystemCommandListTool { tasks, config },
         )
         .parallel_safe(),
-    ].into_iter().map(|tool| tool.with_domain_code("command")).collect()
+    ]
+    .into_iter()
+    .map(|tool| tool.with_domain_code("command"))
+    .collect()
 }
 
 fn read_text_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "filesystem.read_text",
-        "fs_read_text",
-        "Read UTF-8 text from a file below the configured filesystem root.",
+        "fs_read_text","plugin.tools.local.description.filesystem_read_text",
         json!({
             "type":"object", "additionalProperties":false, "oneOf":[{"required":["path"],"not":{"required":["fileRef"]}},{"required":["fileRef"],"not":{"required":["path"]}}],
             "properties": {
@@ -108,14 +108,15 @@ fn read_text_descriptor() -> ToolDescriptor {
                 "maxBytes":{"type":"integer", "minimum":1}
             }
         }),
-    ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
+    ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
 }
 
 fn list_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "filesystem.list",
         "fs_list",
-        "List files and directories below the configured filesystem root without following symlinks.",
+        "plugin.tools.local.description.filesystem_list",
         json!({
             "type":"object", "additionalProperties":false, "required":["path"],
             "properties": {
@@ -128,34 +129,36 @@ fn list_descriptor() -> ToolDescriptor {
                 "maxResults":{"type":"integer", "minimum":1}
             }
         }),
-    ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
+    )
+    .with_display_resource(include_str!("tool-display.json"))
+    .with_model_display_resource(include_str!("model-tool-display.json"))
+    .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
 }
 
 fn stat_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "filesystem.stat",
-        "fs_stat",
-        "Read metadata for a filesystem file or directory without following symlinks.",
+        "fs_stat","plugin.tools.local.description.filesystem_stat",
         json!({
             "type":"object", "additionalProperties":false, "required":["path"],
             "properties": { "path":{"type":"string", "minLength":1}, "followSymlink":{"type":"boolean"} }
         }),
-    ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
+    ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
 }
 
 fn write_text_descriptor() -> ToolDescriptor {
-    ToolDescriptor::new("filesystem.write_text", "fs_write_text",
-        "Batch independent file creations, complete overwrites or appends in items. mode is required. Create requires absence; overwrite requires a complete current read; append uses the latest existing content. For small edits prefer fs_apply_patch mode=text; for related multi-file edits use mode=patch. No model-supplied versions.",
+    ToolDescriptor::new("filesystem.write_text", "fs_write_text","plugin.tools.local.description.filesystem_write_text",
         json!({"type":"object","additionalProperties":false,"required":["path","content","mode"],"properties":{
             "path":{"type":"string","minLength":1},"content":{"type":"string"},
             "mode":{"type":"string","enum":["create","overwrite","append"]}
         }}))
         .with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
 }
 fn patch_descriptor() -> ToolDescriptor {
-    ToolDescriptor::new("filesystem.apply_patch", "fs_apply_patch",
-        "Use mode=text for exact targeted replacements in one file; use mode=patch with a *** Begin Patch envelope for related multi-file add/update/delete/move operations. Read old text/context first. Unrelated concurrent edits are preserved when exact context still matches. Ambiguous contexts are rejected. replaceAll=true requires expectedCount equal to the exact match count. For a move use *** Update File: old/path followed by *** Move to: new/path. dryRun only previews patch mode. No items wrapper or version fields.",
+    ToolDescriptor::new("filesystem.apply_patch", "fs_apply_patch","plugin.tools.local.description.filesystem_apply_patch",
         json!({"type":"object","oneOf":[
             {"type":"object","additionalProperties":false,"required":["mode","path","oldText","newText"],"properties":{
                 "mode":{"const":"text"},"path":{"type":"string","minLength":1},"oldText":{"type":"string","minLength":1},"newText":{"type":"string"},
@@ -164,6 +167,7 @@ fn patch_descriptor() -> ToolDescriptor {
                 "mode":{"const":"patch"},"patch":{"type":"string","minLength":1,"maxLength":4194304,"description":"For a move use *** Update File: old/path followed by *** Move to: new/path inside the patch envelope."},"cwd":{"type":"string","minLength":1},"dryRun":{"type":"boolean"}}}
         ]}))
         .with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
         .with_single_input()
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
 }
@@ -172,6 +176,7 @@ fn system_command_descriptor() -> ToolDescriptor {
     let input_schema = json!({
         "type":"object", "additionalProperties":false, "required":["command"],
         "properties": {
+            "lifecycle":{"type":"string","enum":["task","service"],"default":"task","description":"Use service for long-lived servers or watchers that should survive this run. It returns immediately and has no command timeout; task waits for completion and may resume the Agent."},
             "command":{"type":"string", "minLength":1, "description":"Complete command text. The host shell interprets quoting, lists, pipes, redirections and paths with spaces."},
             "captureToFile":{"type":"boolean", "default":false, "description":"Save raw output as host-managed session files independently of the preview ring buffer."},
             "args":{"type":"array", "items":{"type":"string"}, "description":"Removed from the model contract. Kept only so legacy calls fail with an explicit retry message."},
@@ -188,11 +193,12 @@ fn system_command_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "system.command.exec",
         "command_exec",
-        "Run a complete command string in the authorized working directory. The host shell interprets chaining, pipes, redirections, quoting and paths with spaces. Returns taskId and up to a 16 KiB preview per stream. Commands running past 10 seconds automatically move to the background and return taskId, status=\"running\", and completionNotification=\"registered\" so you can run other tools in parallel; when you have no more independent work, briefly report progress and end your turn with no tool calls (do NOT poll with sleep/ps or status loops) and the runtime will automatically resume you with the exit result. Streams exceeding 16 KiB or with captureToFile=true save session attachments; inspect fileCapture.fileRef with fs_read_text when full logs are needed. Use command_exec_stop to terminate a running task. A nonzero exit code is a command result, not a tool failure. This is not a sandbox. For sudo=true supply the command without sudo; never put a password in tool arguments. args is not accepted.",
+        "plugin.tools.local.description.system_command_exec",
         input_schema.clone(),
     )
     .with_model_input_schema(command_model_schema(input_schema))
     .with_display_resource(include_str!("tool-display.json"))
+    .with_model_display_resource(include_str!("model-tool-display.json"))
     .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
 }
 
@@ -207,7 +213,7 @@ fn system_command_task_stop_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "system.command.task.stop",
         "command_exec_stop",
-        "Stop a running command task from this session and return its status and the next stdout/stderr bytes.",
+        "plugin.tools.local.description.system_command_task_stop",
         json!({
             "type":"object", "additionalProperties":false, "required":["taskId"],
             "properties": {
@@ -217,31 +223,37 @@ fn system_command_task_stop_descriptor() -> ToolDescriptor {
                 "maxBytes":{"type":"integer", "minimum":1, "maximum":65536}
             }
         }),
-    ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
+    )
+    .with_display_resource(include_str!("tool-display.json"))
+    .with_model_display_resource(include_str!("model-tool-display.json"))
+    .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
 }
 
 fn system_command_task_write_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "system.command.task.write",
-        "command_exec_write",
-        "Write stdin to an interactive command from this session. closeStdin sends EOF after the data. Input may be partially delivered on failure; inspect the returned output before retrying.",
+        "command_exec_write","plugin.tools.local.description.system_command_task_write",
         json!({"type":"object", "additionalProperties":false, "required":["taskId"], "properties":{
             "taskId":{"type":"string", "minLength":1}, "data":{"type":"string", "maxLength":65536},
             "closeStdin":{"type":"boolean"}, "stdoutCursor":{"type":"integer", "minimum":0},
             "stderrCursor":{"type":"integer", "minimum":0}, "waitMs":{"type":"integer", "minimum":0, "maximum":10000}
         }}),
-    ).with_display_resource(include_str!("tool-display.json")).with_single_input().with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
+    ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_single_input().with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
 }
 
 fn system_command_list_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "system.command.list",
         "command_exec_list",
-        "Read the command inventory (命令清单) for this session, including command IDs and status. Completed records are optional and bounded by the Agent retention limit.",
+        "plugin.tools.local.description.system_command_list",
         json!({"type":"object", "additionalProperties":false, "properties":{
             "includeCompleted":{"type":"boolean"}
         }}),
-    ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
+    )
+    .with_display_resource(include_str!("tool-display.json"))
+    .with_model_display_resource(include_str!("model-tool-display.json"))
+    .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
 }
 
 #[derive(Clone)]
@@ -583,6 +595,8 @@ struct SystemCommandTool {
 struct SystemCommandInput {
     command: String,
     #[serde(default)]
+    lifecycle: CommandLifecycle,
+    #[serde(default)]
     capture_to_file: bool,
     #[serde(default)]
     args: Option<Vec<String>>,
@@ -597,6 +611,14 @@ struct SystemCommandInput {
     rows: Option<u16>,
     cols: Option<u16>,
     env: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CommandLifecycle {
+    #[default]
+    Task,
+    Service,
 }
 
 #[async_trait]
@@ -682,7 +704,9 @@ impl Tool for SystemCommandTool {
                 false,
             )
         } else if self.config.auto_capture_overflow()
-            && let Some(provider) = context.extensions.get::<crate::CommandOutputCaptureService>()
+            && let Some(provider) = context
+                .extensions
+                .get::<crate::CommandOutputCaptureService>()
         {
             match (
                 provider.0.create("stdout", context).await,
@@ -694,6 +718,7 @@ impl Tool for SystemCommandTool {
         } else {
             (None, false)
         };
+        let service = matches!(input.lifecycle, CommandLifecycle::Service);
         let task = self.tasks.start(
             CommandRequest {
                 capture,
@@ -713,6 +738,7 @@ impl Tool for SystemCommandTool {
                 cols: input.cols.unwrap_or(80),
             },
             self.config.timeout(),
+            service,
             self.config.max_output_bytes(),
         )?;
         // A task may outlive its run only after the caller accepts its taskId.
@@ -736,7 +762,11 @@ impl Tool for SystemCommandTool {
             let progress = context
                 .extensions
                 .get::<crate::CommandProgressSinkService>();
-            let deadline = tokio::time::Instant::now() + self.config.async_after();
+            let deadline = if service {
+                tokio::time::Instant::now()
+            } else {
+                tokio::time::Instant::now() + self.config.async_after()
+            };
             let (mut stdout_cursor, mut stderr_cursor) = (0, 0);
             loop {
                 task.supply_sudo_password(context).await?;
@@ -761,26 +791,48 @@ impl Tool for SystemCommandTool {
             }
             Ok::<_, ToolError>((stdout_cursor, stderr_cursor))
         };
-        let (mut stdout_cursor, mut stderr_cursor) = tokio::select! {
-            result = waiting => result?,
-            _ = context.cancellation.cancelled() => {
-                task.request_stop();
-                task.wait_for_terminal(std::time::Duration::from_secs(3)).await;
-                return Err(ToolError::Failed("command was stopped because its Agent run was cancelled".into()));
+        let (mut stdout_cursor, mut stderr_cursor) = if service {
+            // A service's startup response must not race run cancellation and
+            // accidentally stop the process while the Agent is finishing.
+            waiting.await?
+        } else {
+            tokio::select! {
+                result = waiting => result?,
+                _ = context.cancellation.cancelled() => {
+                    task.request_stop();
+                    task.wait_for_terminal(std::time::Duration::from_secs(3)).await;
+                    return Err(ToolError::Failed("command was stopped because its Agent run was cancelled".into()));
+                }
             }
         };
         let output = task.view(0, 0, INITIAL_READ_BYTES);
         let running = !output.progress().4;
-        let completions = context.extensions.get::<crate::CommandCompletions>()
-            .filter(|service| {
-                running && service.session_id == context.session_id
-                    && !input.interactive && !input.tty && (!input.sudo || !task.stdin_open())
-            });
-        let mut output = serde_json::to_value(output)
-            .map_err(|error| ToolError::Failed(error.to_string()))?;
+        let completions = (!service)
+            .then(|| {
+                context
+                    .extensions
+                    .get::<crate::CommandCompletions>()
+                    .filter(|service| {
+                        running
+                            && service.session_id == context.session_id
+                            && !input.interactive
+                            && !input.tty
+                            && (!input.sudo || !task.stdin_open())
+                    })
+            })
+            .flatten();
+        let mut output =
+            serde_json::to_value(output).map_err(|error| ToolError::Failed(error.to_string()))?;
         if completions.is_some() {
             output["completionNotification"] = json!("registered");
-            output["followUp"] = json!("Automatic completion notification is registered. Continue independent work in parallel, or briefly report progress and end your turn with no tool calls (do NOT poll with sleep/ps) — the runtime will automatically resume you when the command exits.");
+            output["followUp"] = json!(
+                "Automatic completion notification is registered. Continue independent work in parallel, or briefly report progress and end your turn with no tool calls (do NOT poll with sleep/ps) — the runtime will automatically resume you when the command exits."
+            );
+        }
+        if service {
+            output["followUp"] = json!(
+                "This command is a long-running service and will continue after your response. Check readiness using its output or a health check, then finish the turn without waiting for process exit."
+            );
         }
         if let Some(completions) = completions {
             let mut run = context.clone();

@@ -17,10 +17,15 @@ pub enum ContextBlockUpdateMode {
 }
 
 /// Display metadata for a context contributor in host layout controls.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextBlockMetadata {
     pub display_name: String,
     pub description: String,
+    /// Stable host localization keys for built-in Framework metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name_key: Option<crate::I18nKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_key: Option<crate::I18nKey>,
     pub update_mode: ContextBlockUpdateMode,
     /// Provider-owned reduction semantics. Hosts must not infer these from block IDs.
     pub compression: ContextCompressionMetadata,
@@ -53,8 +58,41 @@ impl ContextBlockMetadata {
         Self {
             display_name: display_name.into(),
             description: description.into(),
+            display_name_key: None,
+            description_key: None,
             ..Self::default()
         }
+    }
+
+    /// Declare display text by stable localization key. The key is also used as
+    /// the fallback value until the host resolves it.
+    pub fn keyed(
+        display_name_key: impl Into<crate::I18nKey>,
+        description_key: impl Into<crate::I18nKey>,
+    ) -> Self {
+        let display_name_key = display_name_key.into();
+        let description_key = description_key.into();
+        Self {
+            display_name: display_name_key.to_string(),
+            description: description_key.to_string(),
+            display_name_key: Some(display_name_key),
+            description_key: Some(description_key),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_display_name_key(mut self, key: impl Into<crate::I18nKey>) -> Self {
+        let key = key.into();
+        self.display_name = key.to_string();
+        self.display_name_key = Some(key);
+        self
+    }
+
+    pub fn with_description_key(mut self, key: impl Into<crate::I18nKey>) -> Self {
+        let key = key.into();
+        self.description = key.to_string();
+        self.description_key = Some(key);
+        self
     }
 
     pub fn with_locale(
@@ -88,6 +126,10 @@ pub struct ContextCompressionMetadata {
     pub id: String,
     pub display_name: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name_key: Option<crate::I18nKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_key: Option<crate::I18nKey>,
     #[serde(default)]
     pub locales: BTreeMap<String, ContextBlockText>,
 }
@@ -102,6 +144,25 @@ impl ContextCompressionMetadata {
             id: id.into(),
             display_name: display_name.into(),
             description: description.into(),
+            display_name_key: None,
+            description_key: None,
+            locales: BTreeMap::new(),
+        }
+    }
+
+    pub fn keyed(
+        id: impl Into<String>,
+        display_name_key: impl Into<crate::I18nKey>,
+        description_key: impl Into<crate::I18nKey>,
+    ) -> Self {
+        let display_name_key = display_name_key.into();
+        let description_key = description_key.into();
+        Self {
+            id: id.into(),
+            display_name: display_name_key.to_string(),
+            description: description_key.to_string(),
+            display_name_key: Some(display_name_key),
+            description_key: Some(description_key),
             locales: BTreeMap::new(),
         }
     }
@@ -127,36 +188,43 @@ impl ContextCompressionMetadata {
     }
 
     pub fn keep() -> Self {
-        Self::new("keep", "Keep unchanged", "Preserve the complete block without calling a model. Exceeding its budget reports an error.")
-            .with_locale("zh-CN", "原样保留", "完整保留内容，不调用模型压缩；超出预算时报告错误。")
+        Self::keyed(
+            "keep",
+            "framework.context.compression.keep.name",
+            "framework.context.compression.keep.description",
+        )
     }
 
     pub fn bound() -> Self {
-        Self::new(
+        Self::keyed(
             "bound",
-            "Bound to budget",
-            "Trim or select content to fit the budget without calling a model.",
-        )
-        .with_locale(
-            "zh-CN",
-            "按预算裁剪",
-            "通过裁剪或筛选内容满足预算，不调用模型。",
+            "framework.context.compression.bound.name",
+            "framework.context.compression.bound.description",
         )
     }
 
     pub fn semantic() -> Self {
-        Self::new("semantic", "Semantic summary", "Use a model to summarize reference data within the budget, retaining relevant information.")
-            .with_locale("zh-CN", "语义摘要", "调用模型将参考数据概括到预算范围内，保留相关信息。")
+        Self::keyed(
+            "semantic",
+            "framework.context.compression.semantic.name",
+            "framework.context.compression.semantic.description",
+        )
     }
 
     pub fn history() -> Self {
-        Self::new("checkpoint", "History summary", "Use a model to summarize earlier conversation turns while retaining recent complete turns and tool-call boundaries. Compression follows the configured triggers and budget limits.")
-            .with_locale("zh-CN", "历史摘要", "调用模型概括较早对话，保留近期完整轮次及工具调用边界；按配置的触发条件和预算限制执行压缩。")
+        Self::keyed(
+            "checkpoint",
+            "framework.context.compression.history.name",
+            "framework.context.compression.history.description",
+        )
     }
 
     pub fn coordinated_summary() -> Self {
-        Self::new("coordinated-summary", "Updated with history", "The history compressor writes this summary within its own budget. It is not independently truncated.")
-            .with_locale("zh-CN", "随历史摘要更新", "由历史压缩流程按本块预算生成摘要，不再独立裁剪。")
+        Self::keyed(
+            "coordinated-summary",
+            "framework.context.compression.coordinated_summary.name",
+            "framework.context.compression.coordinated_summary.description",
+        )
     }
 }
 

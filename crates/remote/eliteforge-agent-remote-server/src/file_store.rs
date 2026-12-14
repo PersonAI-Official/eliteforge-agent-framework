@@ -51,6 +51,7 @@ impl FileRemoteStore {
         fs::write(&temp, &bytes)
             .await
             .map_err(|e| format!("write {}: {e}", temp.display()))?;
+        #[cfg(unix)]
         set_private_permissions(&temp).await?;
         fs::rename(&temp, path)
             .await
@@ -89,14 +90,10 @@ impl RemoteStore for FileRemoteStore {
     }
 }
 
+#[cfg(unix)]
 async fn set_private_permissions(path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let permissions = std::fs::Permissions::from_mode(0o600);
-        fs::set_permissions(path, permissions)
-            .await
-            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
-    }
-    Ok(())
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .await
+        .map_err(|e| format!("chmod {}: {e}", path.display()))
 }

@@ -59,8 +59,7 @@ impl AskUserTool {
         let text = |max| json!({"type":"string","minLength":1,"maxLength":max,"pattern":"\\S"});
         ToolDescriptor::new(
             "human.ask_user",
-            "ask_user",
-            "Ask the user 1-3 short questions with choices. This ends the current run. Use the answer to plan the next step.",
+            "ask_user","plugin.tools.human.description.human_ask_user",
             json!({
                 "type":"object","additionalProperties":false,"required":["intro","questions"],"properties":{
                     "intro":text(500),"questions":{"type":"array","minItems":1,"maxItems":3,"items":{
@@ -75,7 +74,8 @@ impl AskUserTool {
                     }}
                 }
             }),
-        ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command).with_single_input()
+        ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command).with_single_input()
     }
     pub fn binding() -> ToolBinding {
         ToolBinding::new(Self::descriptor(), Self)

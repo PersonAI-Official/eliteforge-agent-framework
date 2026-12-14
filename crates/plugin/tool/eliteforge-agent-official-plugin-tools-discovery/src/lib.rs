@@ -71,10 +71,9 @@ impl ToolProvider for ToolDiscoveryPlugin {
             .map(|descriptor| ToolCatalogEntry {
                 descriptor,
                 domain_code: Some("tool".into()),
-                category: Some(ToolCategory::localized(
+                category: Some(ToolCategory::keyed(
                     "execution",
-                    "执行工具",
-                    "Execution tools",
+                    "framework.tool_category.execution",
                 )),
             })
             .collect(),
@@ -149,28 +148,25 @@ impl ToolProvider for ToolDiscoveryPlugin {
                 },
             )
             .with_domain_code("tool")
-            .with_category(ToolCategory::localized(
+            .with_category(ToolCategory::keyed(
                 "execution",
-                "执行工具",
-                "Execution tools",
+                "framework.tool_category.execution",
             )),
         );
         tools.push(
             ToolBinding::new(schema_descriptor(), GatewaySchema { entries })
                 .with_domain_code("tool")
-                .with_category(ToolCategory::localized(
+                .with_category(ToolCategory::keyed(
                     "execution",
-                    "执行工具",
-                    "Execution tools",
+                    "framework.tool_category.execution",
                 )),
         );
         tools.push(
             ToolBinding::new(execute_descriptor(), GatewayExecute)
                 .with_domain_code("tool")
-                .with_category(ToolCategory::localized(
+                .with_category(ToolCategory::keyed(
                     "execution",
-                    "执行工具",
-                    "Execution tools",
+                    "framework.tool_category.execution",
                 )),
         );
         Ok(ToolLease::new(tools))

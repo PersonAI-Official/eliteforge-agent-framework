@@ -613,7 +613,7 @@ impl Plugin for NamedModelStrategyPlugin {
     }
 }
 
-/// Request for one model step. Custom AgentLoops reuse the same control path as ReAct.
+/// Request for one model step. Every AgentLoop uses the same model control path.
 pub struct ModelCall<'a> {
     pub stage: &'a str,
     pub step: usize,

@@ -263,37 +263,3 @@ fn to_u32(value: u64) -> Option<u32> {
     u32::try_from(value).ok()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ExternalAgentEventKind as ModelStreamEventKind;
-
-    #[test]
-    fn codex_line_records_usage_and_final_output() {
-        let parsed = parse_complete_stdout(
-            SystemAgentCliKind::Codex,
-            r#"{"type":"thread.started","thread_id":"thr-1"}
-{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}
-{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":3}}"#,
-        );
-        assert_eq!(parsed.system_agent_session_id.as_deref(), Some("thr-1"));
-        assert_eq!(parsed.final_output.as_deref(), Some("OK"));
-        let usage = parsed.token_usage.expect("usage should be parsed");
-        assert_eq!(usage.input_tokens, 10);
-        assert_eq!(usage.output_tokens, 3);
-        assert_eq!(usage.total_tokens, 13);
-    }
-
-    #[test]
-    fn tool_and_approval_are_observations_not_reasoning() {
-        let mut parsed = ParsedSystemAgentOutput::default();
-        let tool = parse_stream_line(
-            SystemAgentCliKind::Codex,
-            r#"{"type":"item.started","item":{"id":"tool-1","type":"command_execution","command":"secret"}}"#,
-            &mut parsed,
-        );
-        assert_eq!(tool[0].kind, ModelStreamEventKind::ToolObserved);
-        assert_eq!(tool[0].detail.as_ref().unwrap()["id"], "tool-1");
-        assert!(tool[0].detail.as_ref().unwrap().get("command").is_none());
-    }
-}

@@ -28,4 +28,3 @@ Native questions and approvals use their original interaction authority. Project
 
 Surface state uses SessionLifecycleStore under `framework.a2ui.v1`; interaction answers remain in InteractionStore. Events are emitted only after persistence. Removing or disabling this optional capability must preserve the host's original chat and interaction paths.
 
-Run the plugin tests with `cargo test -p eliteforge-agent-official-plugin-a2ui`. Tests cover capability/skill gating, operation with no A2UI installation, native approval outcomes, forms, durable surfaces and action receipts.

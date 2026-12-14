@@ -140,6 +140,9 @@ impl AgentSelection {
     }
     fn with_defaults(mut self, defaults: &Self) -> Self {
         macro_rules! fill { ($($field:ident),* $(,)?) => { $(if self.$field.is_none() { self.$field = defaults.$field.clone(); })* }; }
+        if !self.skills_from_host {
+            self.skills_from_host = defaults.skills_from_host;
+        }
         fill!(
             agent_loop,
             external_agent,
@@ -150,6 +153,7 @@ impl AgentSelection {
             context_reducer,
             tool_providers,
             tools,
+            tool_policies,
             skills,
             outputs,
             context_sources,
@@ -205,10 +209,6 @@ impl FrameworkBuilder {
         self.assembly = self.assembly.capability_skills_root(root);
         self
     }
-    pub fn default_models(mut self, enabled: bool) -> Self {
-        self.assembly = self.assembly.default_models(enabled);
-        self
-    }
     pub fn defaults(mut self, mut defaults: AgentSelection) -> Self {
         defaults.tool_providers.get_or_insert_with(Vec::new);
         defaults.skills.get_or_insert_with(Vec::new);
@@ -221,10 +221,11 @@ impl FrameworkBuilder {
         let packs = self.assembly.installed_packs()?;
         let mut container = self.assembly.install_plugins().await?;
         let registry = container.services().clone();
-        if self.defaults.agent_loop.is_none()
-            && registry.providers::<LoopService>() == ["builtin.framework-defaults"]
-        {
-            self.defaults.agent_loop = Some("builtin.framework-defaults".into());
+        if self.defaults.agent_loop.is_none() {
+            let loops = registry.providers::<LoopService>();
+            if let [only_loop] = loops.as_slice() {
+                self.defaults.agent_loop = Some((*only_loop).to_owned());
+            }
         }
         // Only explicitly configured defaults are resolved here. Candidate sets
         // without defaults can still be selected by individual Agents.
@@ -269,6 +270,16 @@ impl ToolProvider for SelectedTools {
     }
 }
 fn validate_registry(registry: &ServiceRegistry) -> Result<(), AgentError> {
+    if (!registry
+        .all::<CapabilitySkillSourceRegistration>()
+        .is_empty()
+        || !registry.extensions::<dyn SkillProvider>().is_empty())
+        && !registry.contains::<CapabilitySkillRuntimeMarker>()
+    {
+        return Err(AgentError::InvalidConfiguration(
+            "selected SkillProvider implementations require a Skills runtime plugin".into(),
+        ));
+    }
     macro_rules! unique_ids { ($($service:ty),*) => { $(
         let mut providers = std::collections::HashSet::new();
         if registry.providers::<$service>().iter().any(|id| !providers.insert(*id)) {
@@ -320,6 +331,9 @@ fn validate_defaults(
     if let Some(ids) = &defaults.tool_providers {
         registry.bind_many::<ToolProviderService>(ids)?;
     }
+    if let Some(ids) = &defaults.tool_policies {
+        registry.bind_many::<ToolPolicyService>(ids)?;
+    }
     if let Some(ids) = &defaults.outputs {
         registry.bind_many::<RunOutputService>(ids)?;
     }
@@ -344,21 +358,21 @@ struct FrameworkInner {
     drained: Notify,
     done: Notify,
     cancellation: CancellationToken,
-    active_goals: Mutex<std::collections::HashSet<String>>,
+    active_operations: Mutex<std::collections::HashSet<String>>,
 }
 /// Owns installed plugins and shared storage. Closing an Agent leaves these
 /// resources alive; closing the Framework drains every Agent before plugins.
 #[derive(Clone)]
 pub struct Framework(Arc<FrameworkInner>);
-pub(crate) struct GoalAdmission {
+pub struct FrameworkAdmissionGuard {
     framework: Framework,
     id: String,
 }
-impl Drop for GoalAdmission {
+impl Drop for FrameworkAdmissionGuard {
     fn drop(&mut self) {
         self.framework
             .0
-            .active_goals
+            .active_operations
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.id);
@@ -398,7 +412,7 @@ impl Framework {
             drained: Notify::new(),
             done: Notify::new(),
             cancellation: CancellationToken::new(),
-            active_goals: Mutex::default(),
+            active_operations: Mutex::default(),
         }))
     }
     pub(crate) fn capability_packs(&self) -> Vec<Arc<dyn CapabilityPack>> {
@@ -505,27 +519,29 @@ impl Framework {
                 .clone(),
         ))
     }
-    pub fn goals(&self) -> Result<GoalService, AgentError> {
-        Ok(GoalService(self.sessions()?.store))
-    }
-    pub(crate) fn admit_goal(&self, id: &str) -> Result<GoalAdmission, AgentError> {
+    /// Admit one exclusive coordinator operation for a host-defined key.
+    pub fn admit_exclusive_operation(
+        &self,
+        key: impl Into<String>,
+    ) -> Result<FrameworkAdmissionGuard, AgentError> {
         if self.is_closed() {
             return Err(AgentError::Closed);
         }
+        let id = key.into();
         if !self
             .0
-            .active_goals
+            .active_operations
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_owned())
         {
             return Err(AgentError::Run(
-                "goal already has an active coordinator".into(),
+                "coordinator operation is already active".into(),
             ));
         }
-        Ok(GoalAdmission {
+        Ok(FrameworkAdmissionGuard {
             framework: self.clone(),
-            id: id.into(),
+            id,
         })
     }
     pub fn runs(&self) -> Result<RunQueryService, AgentError> {

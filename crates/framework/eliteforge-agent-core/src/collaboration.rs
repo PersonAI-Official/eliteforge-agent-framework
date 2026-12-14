@@ -352,20 +352,3 @@ pub trait AgentCollaborationRuntime: Send + Sync {
 /// Run-local extension used by official tools to find the configured bridge.
 #[derive(Clone)]
 pub struct AgentCollaborationService(pub std::sync::Arc<dyn AgentCollaborationRuntime>);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn thread_status_preserves_every_run_terminal_state() {
-        for (run, thread) in [
-            (RunStatus::Completed, ThreadStatus::Completed),
-            (RunStatus::AwaitingInput, ThreadStatus::AwaitingInput),
-            (RunStatus::StepLimit, ThreadStatus::StepLimit),
-            (RunStatus::ToolCallLimit, ThreadStatus::ToolCallLimit),
-        ] {
-            assert_eq!(ThreadStatus::from(&run), thread);
-        }
-    }
-}

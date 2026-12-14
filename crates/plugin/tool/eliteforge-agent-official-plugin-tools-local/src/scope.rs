@@ -266,10 +266,9 @@ impl ToolProvider for ScopedLocalTools {
             )
             .map_err(|error| AgentError::ToolSetup(error.to_string()))?;
         for binding in &mut bindings {
-            binding.category = Some(eliteforge_agent_core::ToolCategory::localized(
+            binding.category = Some(eliteforge_agent_core::ToolCategory::keyed(
                 "system.command",
-                "系统命令工具",
-                "System command tools",
+                "plugin.tools.local.category.system_command",
             ));
             binding.executor = Arc::new(InvocationScopedTool {
                 descriptor: binding.descriptor.clone(),
@@ -351,7 +350,7 @@ fn grant_bindings(
             binding.descriptor.call_name = name.clone();
         }
         for (old, new) in &aliases {
-            binding.descriptor.description = binding.descriptor.description.replace(old, new);
+            binding.descriptor.replace_display_text(old, new);
         }
         if let Some(visible) = &grant.exposed_tool_ids {
             binding.exposed = visible.contains(&binding.descriptor.id);

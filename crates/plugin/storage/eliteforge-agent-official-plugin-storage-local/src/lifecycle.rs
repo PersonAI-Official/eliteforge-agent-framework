@@ -819,12 +819,12 @@ pub(crate) async fn cleanup_artifacts(database: &SqliteDatabase, files: &crate::
                         Ok(())
                     }).await.map_err(worker)?;
                 }
-                Err(error) => tracing::warn!(artifact_id=%id,%error,"session artifact cleanup will be retried"),
+                Err(error) => tracing::warn!(event_id="storage.session_artifact_cleanup_retry", artifact_id=%id, error=%error),
             }
         }
         Ok(())
     }).await;
     if let Err(error) = result {
-        tracing::warn!(%error,"session artifact cleanup will be retried");
+        tracing::warn!(event_id="storage.session_artifact_cleanup_retry", error=%error);
     }
 }

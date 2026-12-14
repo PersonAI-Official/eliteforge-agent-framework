@@ -1,0 +1,12 @@
+[package]
+name = "eliteforge-agent-run-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared fenced run lease lifecycle utilities"
+
+[dependencies]
+eliteforge-agent-core = { path = "../../framework/eliteforge-agent-core" }
+async-trait.workspace = true
+tokio.workspace = true

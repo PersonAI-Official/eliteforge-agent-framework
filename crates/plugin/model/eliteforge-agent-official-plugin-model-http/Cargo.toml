@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 eliteforge-agent-core = { path = "../../../framework/eliteforge-agent-core" }
-eliteforge-agent-official-plugin-model-genai = { path = "../eliteforge-agent-official-plugin-model-genai" }
+eliteforge-agent-model-protocols = { path = "../../../support/eliteforge-agent-model-protocols" }
 async-trait.workspace = true
 tokio.workspace = true
 serde.workspace = true

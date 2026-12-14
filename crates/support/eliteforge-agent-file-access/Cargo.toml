@@ -1,0 +1,10 @@
+[package]
+name = "eliteforge-agent-file-access"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared confined filesystem access contracts and implementation"
+
+[dependencies]
+eliteforge-agent-core = { path = "../../framework/eliteforge-agent-core" }

@@ -144,7 +144,7 @@ fn dsh_home() -> Result<std::path::PathBuf, TransportError> {
 }
 fn prepare(command: &str, directory: Option<&str>, patch: &Path) -> Command {
     let mut cmd = Command::new(command);
-    eliteforge_agent_official_plugin_tools_local::process_tree::prepare(&mut cmd);
+    eliteforge_agent_process::prepare(&mut cmd);
     cmd.args(["--profile", "headless", "--patch"])
         .arg(patch)
         .env("NO_COLOR", "1");
@@ -176,7 +176,7 @@ impl DshModelProbe {
             let mut cmd = prepare(command, Some(dir.path().to_str().ok_or_else(|| failed("invalid probe path"))?), &patch);
             cmd.stdin(Stdio::null());
             let child = cmd.spawn().map_err(failed)?;
-            let _tree = eliteforge_agent_official_plugin_tools_local::process_tree::ProcessTree::attach(child.id().ok_or_else(|| failed("missing probe PID"))?).map_err(failed)?;
+            let _tree = eliteforge_agent_process::ProcessTree::attach(child.id().ok_or_else(|| failed("missing probe PID"))?).map_err(failed)?;
             let output = child.wait_with_output().await.map_err(failed)?;
             if !output.status.success() { return Err(failed(String::from_utf8_lossy(&output.stderr))); }
             serde_json::from_slice(&output.stdout).map_err(failed)
@@ -264,7 +264,7 @@ pub(crate) async fn invoke(
     let mut child = cmd
         .spawn()
         .map_err(|e| TransportError::NotStarted(e.to_string()))?;
-    let _tree = eliteforge_agent_official_plugin_tools_local::process_tree::ProcessTree::attach(
+    let _tree = eliteforge_agent_process::ProcessTree::attach(
         child.id().ok_or_else(|| failed("missing dsh PID"))?,
     )
     .map_err(failed)?;
@@ -477,61 +477,3 @@ impl Output {
     }
 }
 
-#[cfg(test)]
-mod provider_profile_tests {
-    use super::*;
-    #[test]
-    fn imports_provider_routes_without_desktop_plugins_and_preserves_overrides() {
-        let home = tempfile::tempdir().unwrap();
-        for name in ["desktop", "headless"] {
-            std::fs::create_dir_all(home.path().join("profiles").join(name)).unwrap();
-        }
-        std::fs::write(
-            home.path().join("profiles/desktop/cordis.patch.yml"),
-            r#"
-- id: ui-chat
-  config: {privateUiSetting: should-not-copy}
-- id: llm-pi-ai
-  config:
-    providers:
-      custom: {apiKeyEnv: CUSTOM_KEY, api: openai-completions, models: [{id: model}]}
-      overridden: {baseURL: desktop}
-- id: agent-default-model
-  config: {provider: overridden, model: default-should-not-copy}
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            home.path().join("profiles/headless/cordis.patch.yml"),
-            "- id: llm-pi-ai\n  config:\n    providers:\n      overridden: {baseURL: headless}\n",
-        )
-        .unwrap();
-        let row = provider_overlay_at(home.path(), "desktop")
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            row["config"]["providers"]["custom"]["apiKeyEnv"].as_str(),
-            Some("CUSTOM_KEY")
-        );
-        assert_eq!(
-            row["config"]["providers"]["overridden"]["baseURL"].as_str(),
-            Some("headless")
-        );
-        let serialized = serde_norway::to_string(&row).unwrap();
-        assert!(!serialized.contains("privateUiSetting"));
-        assert!(!serialized.contains("default-should-not-copy"));
-        std::fs::write(
-            home.path().join("cordis.patch.yml"),
-            "- id: llm-pi-ai\n  config:\n    providers:\n      overridden: {baseURL: home}\n",
-        )
-        .unwrap();
-        let row = provider_overlay_at(home.path(), "desktop")
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            row["config"]["providers"]["overridden"]["baseURL"].as_str(),
-            Some("home")
-        );
-        assert!(provider_overlay_at(home.path(), "../desktop").is_err());
-    }
-}

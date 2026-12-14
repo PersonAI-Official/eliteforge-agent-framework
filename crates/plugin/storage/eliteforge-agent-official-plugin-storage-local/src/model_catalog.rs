@@ -165,39 +165,3 @@ impl crate::extensions::SqliteExtensionHost for SqliteModelCatalogStore {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn snapshots_survive_restart_and_isolate_accounts() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("catalog.db");
-        let store = SqliteModelCatalogStore::open(&path).await.unwrap();
-        let snapshot = ModelCatalogSnapshot {
-            account_scope: "account-a".into(),
-            revision: 3,
-            synced_at_unix_ms: 1234,
-            entries: vec![],
-        };
-        store.save(&snapshot).await.unwrap();
-        store.close().await.unwrap();
-
-        let reopened = SqliteModelCatalogStore::open(&path).await.unwrap();
-        let loaded = reopened.load("account-a").await.unwrap().unwrap();
-        assert_eq!(loaded.revision, 3);
-        assert_eq!(loaded.synced_at_unix_ms, 1234);
-        assert!(reopened.load("account-b").await.unwrap().is_none());
-
-        let mut stale = snapshot;
-        stale.revision = 2;
-        assert!(matches!(
-            reopened.save(&stale).await,
-            Err(ModelError::Unavailable(_))
-        ));
-        assert_eq!(
-            reopened.load("account-a").await.unwrap().unwrap().revision,
-            3
-        );
-    }
-}

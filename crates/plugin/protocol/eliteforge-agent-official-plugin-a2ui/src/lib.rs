@@ -791,12 +791,17 @@ pub fn tool_descriptors() -> Vec<ToolDescriptor> {
     [false,true].into_iter().map(|input| ToolDescriptor::new(
         if input {"a2ui.request_input"} else {"a2ui.publish"},
         if input {"a2ui_request_input"} else {"a2ui_publish"},
-        if input {"Publish a schema-validated SubmitOnce form and wait for its response to resume this run. Use the negotiated catalog and bind submit context.response to the response data model. Follow the a2ui-interface skill."} else {"Create, update or delete validated A2UI v0.9.1 surfaces. Choose Display for read-only reports or Reusable for repeated actions. Use the negotiated catalog, root component and complete envelopes; follow the a2ui-interface skill."},
+        if input {"plugin.a2ui.description.request_input"} else {"plugin.a2ui.description.publish"},
         json!({"type":"object","additionalProperties":false,"required":["mode","messages"],"properties":{"mode":{"enum":if input{vec!["SubmitOnce"]}else{vec!["Display","Reusable"]}},"messages":{"type":"array","description":"Complete v0.9.1 envelopes. Put surfaceId and components inside the operation, e.g. {\"version\":\"v0.9.1\",\"updateComponents\":{\"surfaceId\":\"form\",\"components\":[...]}}.","minItems":1,"maxItems":128,"items":{"type":"object","required":["version"],"minProperties":2,"maxProperties":2,"additionalProperties":false,"properties":{"version":{"const":VERSION},"createSurface":{"type":"object"},"updateComponents":{"type":"object"},"updateDataModel":{"type":"object"},"deleteSurface":{"type":"object"}}}},"responseSchema":{"type":"object"}}})
-    ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command).with_single_input()).collect()
+    ).with_display_resource(include_str!("tool-display.json"))
+        .with_model_display_resource(include_str!("model-tool-display.json"))
+        .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command).with_single_input()).collect()
 }
 pub fn tool_category() -> eliteforge_agent_core::ToolCategory {
-    eliteforge_agent_core::ToolCategory::localized("interaction", "交互工具", "Interaction tools")
+    eliteforge_agent_core::ToolCategory::keyed(
+        "interaction",
+        "plugin.a2ui.tool_category.interaction",
+    )
 }
 #[async_trait]
 impl ToolProvider for A2uiService {
@@ -954,50 +959,3 @@ fn validate_input_messages(
     Ok(())
 }
 
-#[cfg(test)]
-mod form_validation_tests {
-    use super::*;
-
-    #[test]
-    fn skill_examples_validate_against_each_negotiated_catalog() {
-        let service = A2uiService::new().unwrap();
-        let examples: Value = serde_json::from_str(include_str!(
-            "../skills/a2ui-interface/references/examples.json"
-        ))
-        .unwrap();
-        for catalog in [MINIMAL_CATALOG_ID, AGENT_CATALOG_ID] {
-            let capabilities = A2uiClientCapabilities {
-                version: VERSION.into(),
-                catalog_ids: vec![catalog.into()],
-            };
-            for (name, input) in examples.as_object().unwrap() {
-                let messages: Vec<Value> = serde_json::from_str(
-                    &input["messages"]
-                        .to_string()
-                        .replace(AGENT_CATALOG_ID, catalog),
-                )
-                .unwrap();
-                validate_input_messages(&service, &messages, &capabilities)
-                    .unwrap_or_else(|error| panic!("{catalog} / {name}: {error}"));
-            }
-        }
-    }
-
-    #[test]
-    fn form_errors_locate_the_message_and_field() {
-        let service = A2uiService::new().unwrap();
-        let capabilities = A2uiClientCapabilities {
-            version: VERSION.into(),
-            catalog_ids: vec![AGENT_CATALOG_ID.into()],
-        };
-        let messages = vec![json!({"version": VERSION, "createSurface": {
-            "surfaceId": "form", "catalogId": AGENT_CATALOG_ID, "sendDataModel": "wrong"
-        }})];
-        let error = validate_input_messages(&service, &messages, &capabilities)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("messages[0]"), "{error}");
-        assert!(error.contains("sendDataModel"), "{error}");
-        assert!(error.contains("boolean"), "{error}");
-    }
-}

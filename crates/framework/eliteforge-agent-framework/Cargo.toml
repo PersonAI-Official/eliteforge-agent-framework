@@ -1,21 +1,17 @@
 [package]
 name = "eliteforge-agent-framework"
-description = "Host-neutral pluggable ReAct agents with persistent execution and user interactions"
+description = "Host-neutral pluggable Agent runtime with persistent execution and user interactions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[features]
-default = ["genai"]
-genai = ["dep:eliteforge-agent-official-plugin-model-genai"]
-
 [dependencies]
 eliteforge-agent-capability-runtime = { path = "../eliteforge-agent-capability-runtime" }
 eliteforge-agent-core = { path = "../eliteforge-agent-core" }
-eliteforge-agent-official-plugin-skills = { path = "../../plugin/skill/eliteforge-agent-official-plugin-skills" }
-eliteforge-agent-official-plugin-model-genai = { path = "../../plugin/model/eliteforge-agent-official-plugin-model-genai", optional = true }
 eliteforge-agent-plugin-core = { path = "../eliteforge-agent-plugin-core" }
+eliteforge-agent-run-support = { path = "../../support/eliteforge-agent-run-support" }
+eliteforge-agent-continuation = { path = "../../support/eliteforge-agent-continuation" }
 async-trait.workspace = true
 futures.workspace = true
 serde.workspace = true
@@ -25,17 +21,3 @@ tokio.workspace = true
 tokio-util.workspace = true
 jsonschema = { version = "0.52.1", default-features = false }
 uuid = { version = "1", features = ["v4", "serde"] }
-
-[dev-dependencies]
-eliteforge-agent-capability-auto-routing = { path = "../../capability/eliteforge-agent-capability-auto-routing" }
-eliteforge-agent-capability-test-fixture = { path = "../../testing/eliteforge-agent-capability-test-fixture" }
-eliteforge-agent-context = { path = "../../plugin/context/eliteforge-agent-context" }
-eliteforge-agent-official-plugin-storage-local = { path = "../../plugin/storage/eliteforge-agent-official-plugin-storage-local" }
-eliteforge-agent-test-support = { path = "../../testing/eliteforge-agent-test-support" }
-
-eliteforge-agent-official-plugin-tools-local = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-local" }
-tempfile = "3"
-
-eliteforge-agent-official-plugin-model-http = { path = "../../plugin/model/eliteforge-agent-official-plugin-model-http" }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tokio = { workspace = true, features = ["net", "io-util"] }

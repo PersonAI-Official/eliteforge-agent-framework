@@ -1,0 +1,26 @@
+{
+  "defaultLocale": "en-US",
+  "tools": {
+    "skills.load": {
+      "en-US": {
+        "description": "Load one enabled skill's complete SKILL.md instructions and its resource file list. Load a skill before following its instructions."
+      }
+    },
+    "skills.read_resource": {
+      "en-US": {
+        "description": "Read one UTF-8 resource listed by an enabled skill. Use skill_load when you need the skill instructions or resource paths."
+      }
+    },
+    "skills.diagnostics": {
+      "en-US": {
+        "description": "Read non-fatal discovery problems for configured skill directories."
+      }
+    }
+  },
+  "parameters": {
+    "en-US": {
+      "/properties/path": "File path",
+      "/properties/name": "Resource name"
+    }
+  }
+}

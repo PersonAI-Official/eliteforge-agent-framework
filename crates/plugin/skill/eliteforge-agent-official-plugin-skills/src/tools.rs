@@ -41,10 +41,9 @@ pub(crate) fn bindings(
         .into_iter()
         .map(|tool| {
             tool.with_domain_code("skill").with_category(
-                eliteforge_agent_core::ToolCategory::localized(
+                eliteforge_agent_core::ToolCategory::keyed(
                     "execution",
-                    "执行工具",
-                    "Execution tools",
+                    "framework.tool_category.execution",
                 ),
             )
         })
@@ -52,35 +51,43 @@ pub(crate) fn bindings(
 }
 
 pub(crate) fn catalog_metadata() -> Vec<eliteforge_agent_core::ToolCatalogEntry> {
-    [load_descriptor(), read_resource_descriptor(), diagnostics_descriptor()]
-        .into_iter()
-        .map(|descriptor| eliteforge_agent_core::ToolCatalogEntry {
-            descriptor,
-            domain_code: Some("skill".into()),
-            category: Some(eliteforge_agent_core::ToolCategory::localized(
-                "execution", "执行工具", "Execution tools",
-            )),
-        })
-        .collect()
+    [
+        load_descriptor(),
+        read_resource_descriptor(),
+        diagnostics_descriptor(),
+    ]
+    .into_iter()
+    .map(|descriptor| eliteforge_agent_core::ToolCatalogEntry {
+        descriptor,
+        domain_code: Some("skill".into()),
+        category: Some(eliteforge_agent_core::ToolCategory::keyed(
+            "execution",
+            "framework.tool_category.execution",
+        )),
+    })
+    .collect()
 }
 
 fn load_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "skills.load",
         "skill_load",
-        "Load one enabled skill's complete SKILL.md instructions and its resource file list. Load a skill before following its instructions.",
+        "plugin.skills.description.skills_load",
         json!({
             "type":"object", "additionalProperties":false, "required":["name"],
             "properties":{"name":{"type":"string", "minLength":1}}
         }),
-    ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
+    )
+    .with_display_resource(include_str!("tool-display.json"))
+    .with_model_display_resource(include_str!("model-tool-display.json"))
+    .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
 }
 
 fn read_resource_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "skills.read_resource",
         "skill_read_resource",
-        "Read one UTF-8 resource listed by an enabled skill. Use skill_load when you need the skill instructions or resource paths.",
+        "plugin.skills.description.skills_read_resource",
         json!({
             "type":"object", "additionalProperties":false, "required":["name", "path"],
             "properties":{
@@ -88,16 +95,23 @@ fn read_resource_descriptor() -> ToolDescriptor {
                 "path":{"type":"string", "minLength":1}
             }
         }),
-    ).with_display_resource(include_str!("tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
+    )
+    .with_display_resource(include_str!("tool-display.json"))
+    .with_model_display_resource(include_str!("model-tool-display.json"))
+    .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
 }
 
 fn diagnostics_descriptor() -> ToolDescriptor {
     ToolDescriptor::new(
         "skills.diagnostics",
         "skill_diagnostics",
-        "Read non-fatal discovery problems for configured skill directories.",
-        json!({"type":"object", "additionalProperties":false}),
-    ).with_display_resource(include_str!("tool-display.json"))
+        "plugin.skills.description.skills_diagnostics",
+        json!({"type":"object", "additionalProperties":false,
+            "properties":{"name":{"type":"string","minLength":1}}
+        }),
+    )
+    .with_display_resource(include_str!("tool-display.json"))
+    .with_model_display_resource(include_str!("model-tool-display.json"))
     .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
 }
 
@@ -161,12 +175,22 @@ struct SkillDiagnosticsTool {
 #[async_trait]
 impl Tool for SkillDiagnosticsTool {
     async fn call(&self, arguments: Value, context: &RunContext) -> Result<ToolOutput, ToolError> {
-        parse::<serde_json::Map<String, Value>>(arguments)?;
-        let diagnostics = self
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Filter {
+            name: Option<String>,
+        }
+        let filter: Filter = parse(arguments)?;
+        let mut diagnostics = self
             .runtime
             .diagnostics(context)
             .await
             .map_err(tool_error)?;
+        if let Some(name) = filter.name {
+            diagnostics.retain(|item| {
+                item.location.split(['/', '\\']).any(|part| part == name)
+            });
+        }
         json_output(SkillDiagnosticsOutput { diagnostics })
     }
 }

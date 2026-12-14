@@ -1,0 +1,17 @@
+[package]
+license = "AGPL-3.0-only"
+name = "order-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+eliteforge-agent-core = { path = "../../../../../../framework/eliteforge-agent-core" }
+eliteforge-agent-framework = { path = "../../../../../../framework/eliteforge-agent-framework", default-features = false }
+eliteforge-agent-capability-official-local-first = { path = "../../../../../../capability/eliteforge-agent-capability-official-local-first" }
+async-trait = "0.1"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+# 模板复制后自成 workspace；合入已有 workspace 时删除本节并加入其 members。
+[workspace]

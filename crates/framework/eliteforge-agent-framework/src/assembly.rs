@@ -62,7 +62,6 @@ pub(crate) struct FrameworkAssembly {
     factories: Vec<ConfiguredPluginFactory>,
     capability_packs: Vec<Arc<dyn CapabilityPack>>,
     capability_skills_root: Option<PathBuf>,
-    default_models: bool,
 }
 impl Default for FrameworkAssembly {
     fn default() -> Self {
@@ -71,16 +70,11 @@ impl Default for FrameworkAssembly {
             factories: Vec::new(),
             capability_packs: Vec::new(),
             capability_skills_root: None,
-            default_models: true,
         }
     }
 }
 
 impl FrameworkAssembly {
-    pub fn default_models(mut self, enabled: bool) -> Self {
-        self.default_models = enabled;
-        self
-    }
     pub fn plugin(mut self, plugin: impl Plugin + 'static) -> Self {
         self.plugins.push(Arc::new(plugin));
         self
@@ -162,7 +156,7 @@ impl FrameworkAssembly {
         validate_capability_packs_with_plugins(
             &self.capability_packs,
             &plugins,
-            &HashSet::from(["builtin.framework-defaults".into()]),
+            &HashSet::new(),
         )
     }
     pub(crate) async fn install_plugins(mut self) -> Result<PluginContainer, AgentError> {
@@ -172,30 +166,16 @@ impl FrameworkAssembly {
             self.plugins.extend(pack.plugins());
         }
         let skill_sources = selected_capability_skill_sources(&self.capability_packs)?;
-        let capability_skill_provider =
-            selected_capability_requires_skills_runtime(&self.capability_packs)?;
-        let capability_skills_runtime =
-            selected_capability_provides_skills_runtime(&self.capability_packs)?;
-        if !skill_sources.is_empty() || capability_skill_provider {
-            let has_skills_runtime = self
-                .plugins
-                .iter()
-                .any(|plugin| plugin.id() == "skills.default");
-            for (index, source) in skill_sources.into_iter().enumerate() {
-                self.plugins.push(Arc::new(
-                    eliteforge_agent_official_plugin_skills::CapabilitySkillsSourcePlugin::new(
-                        format!("builtin.capability-skills.{}.{}", source.pack_id, index),
-                        source.pack_id,
-                        source.source,
-                        self.capability_skills_root.clone(),
-                    ),
-                ));
-            }
-            if !has_skills_runtime && !capability_skills_runtime {
-                self.plugins.push(Arc::new(
-                    eliteforge_agent_official_plugin_skills::SkillsPlugin::sources_only(),
-                ));
-            }
+        for (index, source) in skill_sources.into_iter().enumerate() {
+            let registration = CapabilitySkillSourceRegistration {
+                pack_id: source.pack_id,
+                source: source.source,
+                resource_root: self.capability_skills_root.clone(),
+            };
+            self.plugins.push(Arc::new(CapabilitySkillSourcePlugin::new(
+                format!("capability.skill-source.{index}"),
+                registration,
+            )));
         }
         let mut occupied_plugin_ids = HashSet::with_capacity(self.plugins.len() + 1);
         for (index, plugin) in self.plugins.iter().enumerate() {
@@ -207,28 +187,12 @@ impl FrameworkAssembly {
                 return Err(PluginError::DuplicatePluginId { id }.into());
             }
         }
-        // DefaultsPlugin joins the same graph below. Its ID must be reserved
-        // before capability factories run, but cannot satisfy a capability
-        // dependency because DefaultsPlugin is ordered after all capabilities.
-        let defaults_plugin_id = "builtin.framework-defaults".to_owned();
-        if occupied_plugin_ids.contains(&defaults_plugin_id) {
-            return Err(PluginError::DuplicatePluginId {
-                id: defaults_plugin_id,
-            }
-            .into());
-        }
-        let reserved_plugin_ids = HashSet::from([defaults_plugin_id]);
         let capability_plugins = resolve_capability_packs_with_plugins(
             &self.capability_packs,
             &self.plugins,
-            &reserved_plugin_ids,
+            &HashSet::new(),
         )?;
         self.plugins.extend(capability_plugins);
-        let after = self.plugins.iter().map(|p| p.id().to_owned()).collect();
-        self.plugins.push(Arc::new(crate::plugins::DefaultsPlugin {
-            after,
-            default_models: self.default_models,
-        }));
         PluginContainer::build(self.plugins)
             .await
             .map_err(Into::into)

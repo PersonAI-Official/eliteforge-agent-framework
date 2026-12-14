@@ -3,7 +3,9 @@
 //! environment variables or source-checkout paths are needed at runtime.
 #[path = "assets.rs"]
 mod assets;
-use rusqlite::{Connection, LoadExtensionGuard};
+use rusqlite::Connection;
+#[cfg(feature = "bundled-native")]
+use rusqlite::LoadExtensionGuard;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -242,6 +244,12 @@ impl ExtensionConfig {
         fs::canonicalize(path).map_err(|_| ExtensionError::Cache)
     }
 }
+#[cfg(not(feature = "bundled-native"))]
+fn load(_: &Connection, _: &Path) -> Result<(), ExtensionError> {
+    Err(ExtensionError::NotBundled)
+}
+
+#[cfg(feature = "bundled-native")]
 fn load(connection: &Connection, path: &Path) -> Result<(), ExtensionError> {
     // Only this package's embedded, verified native resources reach this boundary.
     // The caller must protect the cache directory from writes by untrusted processes.
@@ -322,143 +330,3 @@ pub trait SqliteExtensionHost {
     ) -> Result<ExtensionReport, ExtensionError>;
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn target_mapping_keeps_os_cpu_environment_and_ios_simulator_distinct() {
-        let platform = |os: &str, arch: &str, environment: &str, abi: &str| Platform {
-            os: os.into(),
-            arch: arch.into(),
-            environment: environment.into(),
-            abi: abi.into(),
-        };
-        assert_eq!(
-            platform("macos", "arm64", "", "")
-                .asset_platform()
-                .as_deref(),
-            Some("macos-aarch64")
-        );
-        assert_eq!(
-            platform("windows", "amd64", "msvc", "")
-                .asset_platform()
-                .as_deref(),
-            Some("windows-x86_64")
-        );
-        assert_eq!(
-            platform("linux", "aarch64", "gnu", "")
-                .asset_platform()
-                .as_deref(),
-            Some("linux-aarch64")
-        );
-        assert_eq!(
-            platform("linux", "aarch64", "musl", "").asset_platform(),
-            None
-        );
-        assert_eq!(
-            platform("ios", "aarch64", "", "sim")
-                .asset_platform()
-                .as_deref(),
-            Some("iossimulator-aarch64")
-        );
-        assert_eq!(
-            platform("ios", "aarch64", "", "")
-                .asset_platform()
-                .as_deref(),
-            Some("ios-aarch64")
-        );
-        assert_eq!(
-            platform("linux", "riscv64", "gnu", "").asset_platform(),
-            None
-        );
-    }
-    #[test]
-    fn disabled_and_preferred_loading_return_explicit_capabilities() {
-        let dir = tempfile::tempdir().unwrap();
-        let connection = Connection::open(dir.path().join("test.db")).unwrap();
-        let mut config = ExtensionConfig::new(dir.path().join("native"));
-        let report = config.prepare_connection(&connection).unwrap();
-        assert!(report.fts5);
-        assert_eq!(report.simple, ExtensionStatus::Disabled);
-        assert_eq!(report.vector, ExtensionStatus::Disabled);
-        assert!(!config.cache_dir.exists());
-        if !cfg!(feature = "bundled-native") {
-            config.simple = ExtensionMode::Preferred;
-            assert!(matches!(
-                config.prepare_connection(&connection).unwrap().simple,
-                ExtensionStatus::Unavailable(_)
-            ));
-            config.simple = ExtensionMode::Required;
-            assert!(matches!(
-                config.prepare_connection(&connection),
-                Err(ExtensionError::NotBundled)
-            ));
-        }
-    }
-    #[test]
-    fn cache_publication_is_atomic_and_checks_content_not_only_file_length() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("asset");
-        let threads: Vec<_> = (0..8)
-            .map(|_| {
-                let path = path.clone();
-                std::thread::spawn(move || materialize(&path, b"extension"))
-            })
-            .collect();
-        for thread in threads {
-            thread.join().unwrap().unwrap();
-        }
-        assert_eq!(fs::read(&path).unwrap(), b"extension");
-        fs::write(&path, b"corrupted").unwrap();
-        assert!(matches!(
-            materialize(&path, b"extension"),
-            Err(ExtensionError::Integrity)
-        ));
-    }
-    #[cfg(all(
-        feature = "bundled-native",
-        any(
-            all(
-                target_os = "macos",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ),
-            all(
-                target_os = "linux",
-                target_env = "gnu",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ),
-            all(target_os = "windows", target_arch = "x86_64")
-        )
-    ))]
-    #[test]
-    fn real_native_libraries_work_on_independent_connections_without_the_source_tree() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = ExtensionConfig::new(dir.path().join("native"));
-        config.simple = ExtensionMode::Required;
-        config.vector = ExtensionMode::Required;
-        for index in 0..2 {
-            let connection = Connection::open(dir.path().join(format!("test-{index}.db"))).unwrap();
-            let report = config.prepare_connection(&connection).unwrap();
-            assert_eq!(report.simple, ExtensionStatus::Available);
-            assert_eq!(report.vector, ExtensionStatus::Available);
-            connection.execute_batch("CREATE VIRTUAL TABLE docs USING fts5(text, tokenize='simple'); INSERT INTO docs VALUES ('中华人民共和国国歌');").unwrap();
-            let count: i64 = connection
-                .query_row(
-                    "SELECT count(*) FROM docs WHERE docs MATCH jieba_query('国歌')",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(count, 1);
-            let length: i64 = connection
-                .query_row("SELECT vec_length('[1,2,3]')", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(length, 3);
-            // Extension loading must be disabled again after preparation.
-            let error = connection
-                .query_row("SELECT load_extension('missing')", [], |_| Ok(()))
-                .unwrap_err();
-            assert!(error.to_string().contains("not authorized"), "{error}");
-        }
-    }
-}

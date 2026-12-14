@@ -164,7 +164,7 @@ impl WorkspaceRun {
             cmd.stdin(Stdio::null());
             let child = cmd.spawn().map_err(failed)?;
             let _tree =
-                eliteforge_agent_official_plugin_tools_local::process_tree::ProcessTree::attach(
+                eliteforge_agent_process::ProcessTree::attach(
                     child
                         .id()
                         .ok_or_else(|| failed("missing dsh inspection PID"))?,

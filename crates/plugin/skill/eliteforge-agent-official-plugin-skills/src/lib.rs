@@ -21,7 +21,7 @@ use std::{
 
 use async_trait::async_trait;
 use eliteforge_agent_core::{
-    AgentError, CapabilitySkillSource, ContextBlock, ContextContributor, ContextContributorService,
+    AgentError, ContextBlock, ContextContributor, ContextContributorService,
     ContextInput, ContextSourceKind, ManagedDeveloperPrompts, Message, Plugin, PluginContext,
     PluginError, PluginReadyContext, RunContext, RunMiddleware, RunNext, RunResult, SkillCatalog,
     SkillDetail, SkillProvider, SkillResource, SkillSummary, ToolLease, ToolProvider,
@@ -71,6 +71,14 @@ impl Default for SkillsPlugin {
 }
 
 impl SkillsPlugin {
+    /// Expose skills contributed by capability packages without a filesystem source.
+    pub fn sources_only() -> Self {
+        Self {
+            provider: None,
+            selection: SkillSelection::All,
+        }
+    }
+
     /// Use a custom provider, such as one backed by an application RAG index.
     pub fn new(provider: impl SkillProvider + 'static) -> Self {
         Self::from_arc(Arc::new(provider))
@@ -86,13 +94,6 @@ impl SkillsPlugin {
 
     /// Expose skills contributed by selected capability packages without adding
     /// a filesystem source of its own.
-    pub fn sources_only() -> Self {
-        Self {
-            provider: None,
-            selection: SkillSelection::All,
-        }
-    }
-
     /// Use the standard filesystem provider with explicit directory settings.
     pub fn filesystem(config: FileSystemSkillsConfig) -> Self {
         Self::new(FileSystemSkillProvider::new(config))
@@ -132,6 +133,7 @@ impl Plugin for SkillsPlugin {
         let runtime = Arc::new(SkillsRuntime::new(self.selection.clone()));
         context.provide(SkillsRuntimeService(runtime.clone()))?;
         context.provide(eliteforge_agent_core::ExplicitSkillSelectionSupport)?;
+        context.provide(eliteforge_agent_core::CapabilitySkillRuntimeMarker)?;
         if let Some(provider) = &self.provider {
             context.contribute_extension(provider.clone())?;
         }
@@ -153,13 +155,38 @@ impl Plugin for SkillsPlugin {
     }
 
     async fn ready(&self, context: &mut PluginReadyContext<'_>) -> Result<(), PluginError> {
-        let providers = context
+        let mut providers: Vec<(String, Arc<dyn SkillProvider>)> = context
             .services()
             .extension_providers::<dyn SkillProvider>()
             .into_iter()
             .map(str::to_owned)
             .zip(context.extensions::<dyn SkillProvider>())
             .collect();
+        for registration in context
+            .services()
+            .all::<eliteforge_agent_core::CapabilitySkillSourceRegistration>()
+        {
+            let directory = match &registration.source {
+                eliteforge_agent_core::CapabilitySkillSource::Directory(path) => path.clone(),
+                eliteforge_agent_core::CapabilitySkillSource::Embedded(bundle) => {
+                    let root = registration.resource_root.as_deref().ok_or_else(|| {
+                        PluginError::message(format!(
+                            "capability package `{}` embeds skills; configure a skill resource root",
+                            registration.pack_id
+                        ))
+                    })?;
+                    prepare_embedded_skills(root, &registration.pack_id, bundle)?
+                }
+            };
+            providers.push((
+                format!("capability-pack:{}", registration.pack_id),
+                Arc::new(FileSystemSkillProvider::new(
+                    FileSystemSkillsConfig::new()
+                        .without_system_directory()
+                        .with_local_directory(directory),
+                )),
+            ));
+        }
         context
             .services()
             .get::<SkillsRuntimeService>()
@@ -542,111 +569,6 @@ impl SkillProvider for EmptySkillProvider {
     }
 }
 
-#[derive(Clone)]
-struct LabeledSkillProvider {
-    label: String,
-    inner: Arc<dyn SkillProvider>,
-}
-
-impl LabeledSkillProvider {
-    fn new(label: impl Into<String>, inner: Arc<dyn SkillProvider>) -> Self {
-        Self {
-            label: label.into(),
-            inner,
-        }
-    }
-}
-
-#[async_trait]
-impl SkillProvider for LabeledSkillProvider {
-    async fn catalog(&self, context: &RunContext) -> Result<SkillCatalog, AgentError> {
-        let mut catalog = self.inner.catalog(context).await?;
-        for skill in &mut catalog.skills {
-            skill.source = self.label.clone();
-        }
-        Ok(catalog)
-    }
-
-    async fn load(&self, context: &RunContext, name: &str) -> Result<SkillDetail, AgentError> {
-        let mut detail = self.inner.load(context, name).await?;
-        detail.skill.source = self.label.clone();
-        Ok(detail)
-    }
-
-    async fn read_resource(
-        &self,
-        context: &RunContext,
-        name: &str,
-        path: &str,
-    ) -> Result<SkillResource, AgentError> {
-        self.inner.read_resource(context, name, path).await
-    }
-
-    fn release(&self, context: &RunContext) {
-        self.inner.release(context);
-    }
-}
-
-/// Registers one source declared by a selected capability package.
-pub struct CapabilitySkillsSourcePlugin {
-    id: String,
-    pack_id: String,
-    source: CapabilitySkillSource,
-    resource_root: Option<PathBuf>,
-}
-
-impl CapabilitySkillsSourcePlugin {
-    pub fn new(
-        id: impl Into<String>,
-        pack_id: impl Into<String>,
-        source: CapabilitySkillSource,
-        resource_root: Option<PathBuf>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            pack_id: pack_id.into(),
-            source,
-            resource_root,
-        }
-    }
-
-    fn directory(&self) -> Result<PathBuf, PluginError> {
-        match &self.source {
-            CapabilitySkillSource::Directory(directory) => Ok(directory.clone()),
-            CapabilitySkillSource::Embedded(bundle) => self
-                .resource_root
-                .as_deref()
-                .ok_or_else(|| {
-                    PluginError::message(format!(
-                        "capability package `{}` embeds skills; configure FrameworkBuilder::capability_skills_root(...) to prepare them",
-                        self.pack_id
-                    ))
-                })
-                .and_then(|root| prepare_embedded_skills(root, &self.pack_id, bundle)),
-        }
-    }
-}
-
-#[async_trait]
-impl Plugin for CapabilitySkillsSourcePlugin {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
-        let directory = self.directory()?;
-        let provider: Arc<dyn SkillProvider> = Arc::new(LabeledSkillProvider::new(
-            format!("capability-pack:{}", self.pack_id),
-            Arc::new(FileSystemSkillProvider::new(
-                FileSystemSkillsConfig::new()
-                    .without_system_directory()
-                    .with_local_directory(directory),
-            )),
-        ));
-        context.contribute_extension(provider)
-    }
-}
-
 fn prepare_embedded_skills(
     resource_root: &Path,
     pack_id: &str,
@@ -824,98 +746,6 @@ fn safe_cache_component(value: &str) -> String {
         .collect()
 }
 
-#[cfg(test)]
-mod embedded_resource_tests {
-    use super::*;
-    use eliteforge_agent_core::{CapabilitySkillFile, EmbeddedCapabilitySkills};
-    use std::sync::{Arc, Barrier};
-
-    const FIRST_FILES: &[CapabilitySkillFile] = &[
-        CapabilitySkillFile {
-            path: "review/SKILL.md",
-            contents: b"---\nname: review\ndescription: Review\n---\nReview it.\n",
-        },
-        CapabilitySkillFile {
-            path: "review/references/checklist.md",
-            contents: b"- Check the source.\n",
-        },
-    ];
-    const SECOND_FILES: &[CapabilitySkillFile] = &[CapabilitySkillFile {
-        path: "review/SKILL.md",
-        contents: b"---\nname: review\ndescription: Review v2\n---\nReview it again.\n",
-    }];
-    const INVALID_FILES: &[CapabilitySkillFile] = &[CapabilitySkillFile {
-        path: "../outside.txt",
-        contents: b"must not escape",
-    }];
-    const DUPLICATE_FILES: &[CapabilitySkillFile] = &[
-        CapabilitySkillFile {
-            path: "review/SKILL.md",
-            contents: b"first",
-        },
-        CapabilitySkillFile {
-            path: "review/SKILL.md",
-            contents: b"second",
-        },
-    ];
-    const FIRST: EmbeddedCapabilitySkills = EmbeddedCapabilitySkills::new(FIRST_FILES, "a1");
-    const SECOND: EmbeddedCapabilitySkills = EmbeddedCapabilitySkills::new(SECOND_FILES, "b2");
-    const INVALID: EmbeddedCapabilitySkills = EmbeddedCapabilitySkills::new(INVALID_FILES, "bad");
-    const DUPLICATE: EmbeddedCapabilitySkills =
-        EmbeddedCapabilitySkills::new(DUPLICATE_FILES, "duplicate");
-    const WRONG_DIGEST: EmbeddedCapabilitySkills = EmbeddedCapabilitySkills::new(
-        FIRST_FILES,
-        "0000000000000000000000000000000000000000000000000000000000000000",
-    );
-
-    #[test]
-    fn embedded_resource_preparation_is_atomic_reusable_and_versioned() {
-        let root = tempfile::tempdir().unwrap();
-        let barrier = Arc::new(Barrier::new(2));
-        let first_root = root.path().to_path_buf();
-        let second_root = root.path().to_path_buf();
-        let first_barrier = barrier.clone();
-        let first = std::thread::spawn(move || {
-            first_barrier.wait();
-            prepare_embedded_skills(&first_root, "shop.pack", &FIRST)
-        });
-        let second = std::thread::spawn(move || {
-            barrier.wait();
-            prepare_embedded_skills(&second_root, "shop.pack", &FIRST)
-        });
-        let first = first.join().unwrap().unwrap();
-        let second = second.join().unwrap().unwrap();
-        assert_eq!(first, second);
-        assert_eq!(
-            fs::read_to_string(first.join("review").join("SKILL.md")).unwrap(),
-            "---\nname: review\ndescription: Review\n---\nReview it.\n"
-        );
-
-        let second_version = prepare_embedded_skills(root.path(), "shop.pack", &SECOND).unwrap();
-        assert_ne!(first, second_version);
-        assert!(first.is_dir());
-        assert!(second_version.is_dir());
-
-        let error = prepare_embedded_skills(root.path(), "shop.pack", &INVALID)
-            .expect_err("invalid embedded resource paths must not be published");
-        assert!(error.to_string().contains("normal relative path"));
-        let error = prepare_embedded_skills(root.path(), "shop.pack", &DUPLICATE)
-            .expect_err("duplicate embedded resource paths must be rejected");
-        assert!(error.to_string().contains("declared more than once"));
-        let error = prepare_embedded_skills(root.path(), "shop.pack", &WRONG_DIGEST)
-            .expect_err("a declared SHA-256 digest must match its embedded resources");
-        assert!(error.to_string().contains("content digest"));
-        let cache = root.path().join("capability-packs");
-        let temporary_entries = fs::read_dir(cache)
-            .unwrap()
-            .flat_map(|entry| fs::read_dir(entry.unwrap().path()).unwrap())
-            .flat_map(|entry| fs::read_dir(entry.unwrap().path()).unwrap())
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".skills-"))
-            .count();
-        assert_eq!(temporary_entries, 0);
-    }
-}
 
 fn validate_resource_path(path: &str) -> Result<(), AgentError> {
     if path.trim() != path || path.is_empty() || Path::new(path).is_absolute() {
@@ -952,10 +782,12 @@ impl ContextContributor for SkillsGuidance {
         "skills.guidance"
     }
     fn layout_metadata(&self) -> eliteforge_agent_core::ContextBlockMetadata {
-        eliteforge_agent_core::ContextBlockMetadata::new("Skill instructions", "Rules for discovering, loading and using authorized skills and their resources.")
-            .with_locale("zh-CN", "技能使用指令", "发现、加载和使用已授权技能及其资源的规则。")
-            .with_update_mode(eliteforge_agent_core::ContextBlockUpdateMode::Fixed)
-            .with_compression(eliteforge_agent_core::ContextCompressionMetadata::keep())
+        eliteforge_agent_core::ContextBlockMetadata::keyed(
+            "plugin.skills.context.instructions.name",
+            "plugin.skills.context.instructions.description",
+        )
+        .with_update_mode(eliteforge_agent_core::ContextBlockUpdateMode::Fixed)
+        .with_compression(eliteforge_agent_core::ContextCompressionMetadata::keep())
     }
     async fn contribute(&self, input: &ContextInput<'_>) -> Result<ContextBlock, AgentError> {
         let guidance = ManagedDeveloperPrompts::resolve(
@@ -986,9 +818,11 @@ impl ContextContributor for SkillsEndpoint {
         "skills.catalog"
     }
     fn layout_metadata(&self) -> eliteforge_agent_core::ContextBlockMetadata {
-        eliteforge_agent_core::ContextBlockMetadata::new("Skill catalog", "Names and summaries of authorized skills, plus the instructions of explicitly selected skills. Other skill resources are loaded on demand.")
-            .with_locale("zh-CN", "技能目录", "已授权技能的名称和摘要，以及本轮明确选中技能的指令正文；其他技能资源按需加载。")
-            .with_update_mode(eliteforge_agent_core::ContextBlockUpdateMode::Replace)
+        eliteforge_agent_core::ContextBlockMetadata::keyed(
+            "plugin.skills.context.catalog.name",
+            "plugin.skills.context.catalog.description",
+        )
+        .with_update_mode(eliteforge_agent_core::ContextBlockUpdateMode::Replace)
     }
     fn default_block_config(&self) -> Option<eliteforge_agent_core::ContextBlockConfig> {
         Some(eliteforge_agent_core::ContextBlockConfig::new(

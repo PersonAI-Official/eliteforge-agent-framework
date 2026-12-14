@@ -8,7 +8,8 @@ description = "External Agent CLI and JSON bridge transports"
 
 [dependencies]
 eliteforge-agent-core = { path = "../../../framework/eliteforge-agent-core" }
-eliteforge-agent-official-plugin-tools-local = { path = "../../tool/eliteforge-agent-official-plugin-tools-local" }
+eliteforge-agent-process = { path = "../../../support/eliteforge-agent-process" }
+eliteforge-agent-run-support = { path = "../../../support/eliteforge-agent-run-support" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

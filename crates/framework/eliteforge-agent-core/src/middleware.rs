@@ -766,7 +766,7 @@ impl ToolInvoker {
         }
         let context = &prepared_context;
         // This gate belongs to the run, so parallel DAG nodes obey the same
-        // tool-safety contract as calls within a single ReAct batch. Children
+        // tool-safety contract as calls within a single tool batch. Children
         // own separate gates to permit a tool to await a delegated Agent.
         let admission = async {
             let gate = if binding.parallel_safe {

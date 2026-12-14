@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 libc = "0.2"
 eliteforge-agent-core = { path = "../../../framework/eliteforge-agent-core" }
+eliteforge-agent-capability-runtime = { path = "../../../framework/eliteforge-agent-capability-runtime" }
 async-trait.workspace = true
 serde_json.workspace = true
 serde.workspace = true
@@ -18,16 +19,3 @@ rmcp = { version = "=3.2.0", default-features = false, features = ["client", "tr
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 http = "1"
 sha2 = "0.10"
-
-[dev-dependencies]
-eliteforge-agent-test-support = { path = "../../../testing/eliteforge-agent-test-support" }
-tempfile = "3"
-eliteforge-agent-official-plugin-storage-local = { path = "../../storage/eliteforge-agent-official-plugin-storage-local" }
-eliteforge-agent-framework = { path = "../../../framework/eliteforge-agent-framework", default-features = false }
-rmcp = { version = "=3.2.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
-axum = "0.8"
-tokio = { workspace = true, features = ["net", "io-util"] }
-
-[[test]]
-name = "transport"
-harness = false

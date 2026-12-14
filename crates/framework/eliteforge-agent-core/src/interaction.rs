@@ -118,6 +118,14 @@ impl Plugin for InteractionStorePlugin {
 
 #[derive(Clone)]
 pub struct InteractionManager(pub Arc<dyn InteractionStore>);
+
+/// Strategy-neutral interaction data prepared by the loop that owns its state.
+#[derive(Debug, Clone)]
+pub struct InteractionPublication {
+    pub request: InteractionRequest,
+    pub tool_call: Option<ToolCall>,
+}
+
 impl InteractionManager {
     pub async fn pending(&self, session: &str) -> Result<Vec<InteractionRecord>, AgentError> {
         Ok(self.0.pending(session).await?)
@@ -143,24 +151,18 @@ impl InteractionManager {
     #[doc(hidden)]
     pub async fn publish(
         &self,
-        requests: &[InteractionRequest],
-        cursor: &ReactCursor,
+        publications: &[InteractionPublication],
         context: &RunContext,
     ) -> Result<(), AgentError> {
-        let mut publications = Vec::new();
-        let ids = requests
+        let ids = publications
             .iter()
-            .map(|request| request.id)
+            .map(|publication| publication.request.id)
             .collect::<Vec<_>>();
         let previous = self.0.find_many(&context.session_id, &ids).await?;
-        for (request, previous) in requests.iter().zip(previous) {
-            let call = match cursor {
-                ReactCursor::Tools { executions, .. } => executions.iter().find(|e| match request.kind {
-                    InteractionKind::Approval { invocation_id } => e.invocation_id == invocation_id,
-                    InteractionKind::Input => matches!(&e.state, ToolExecutionState::Finished(output) if matches!(&output.effect, ToolEffect::RequestInput(r) if r.id == request.id)),
-                }).map(|e| e.call.clone()),
-                ReactCursor::Model => None,
-            };
+        let mut records = Vec::new();
+        for (publication, previous) in publications.iter().zip(previous) {
+            let request = &publication.request;
+            let call = publication.tool_call.clone();
             // A previously published question may already have left the tool cursor.
             if call.is_none() {
                 match previous {
@@ -173,7 +175,7 @@ impl InteractionManager {
                     None => {}
                 }
             }
-            publications.push(InteractionRecord {
+            records.push(InteractionRecord {
                 session_id: context.session_id.clone(),
                 run_id: context.run_id,
                 request: request.clone(),
@@ -184,7 +186,7 @@ impl InteractionManager {
                 answered_at_unix_ms: None,
             });
         }
-        self.0.publish_many(&publications).await?;
+        self.0.publish_many(&records).await?;
         Ok(())
     }
 }

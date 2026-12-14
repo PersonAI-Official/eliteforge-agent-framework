@@ -301,8 +301,8 @@ fn run_identity(run: &RunContext) -> Value {
 impl ContextContributor for RemoteImplementation {
     fn layout_metadata(&self) -> ContextBlockMetadata {
         // Context RPCs return a complete block for this request, never a delta.
-        ContextBlockMetadata::new(ContextContributor::block_id(self), "The complete context snapshot returned by the remote provider for this request.")
-            .with_locale("zh-CN", ContextContributor::block_id(self), "远程提供方为本次请求返回的完整上下文快照。")
+        ContextBlockMetadata::new(ContextContributor::block_id(self), "")
+            .with_description_key("framework.context.remote_snapshot.description")
             .with_update_mode(ContextBlockUpdateMode::Replace)
     }
     fn kind(&self) -> ContextSourceKind {

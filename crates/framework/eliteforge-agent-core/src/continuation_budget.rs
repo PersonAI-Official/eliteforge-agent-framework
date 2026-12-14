@@ -1,10 +1,16 @@
 //! Native admission shared by every descendant of a bounded continuation.
-use crate::{AgentError, ModelError, RunLimits, Usage, budget::ExecutionCounters};
+use crate::{AgentError, ModelError, RunId, RunLimits, Usage, budget::ExecutionCounters};
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
+
+/// Admission marker attached by a continuation driver before starting a
+/// continuation child. It keeps the internal API generic across policies.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ContinuationAdmission(pub RunId);
 
 /// Per-execution dispatch observation. It never represents provider billing.
 #[derive(Clone, Default)]

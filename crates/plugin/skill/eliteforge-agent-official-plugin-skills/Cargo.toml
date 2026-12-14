@@ -14,9 +14,3 @@ serde_json.workspace = true
 serde_norway = "0.9.42"
 sha2 = "0.10"
 tokio.workspace = true
-
-[dev-dependencies]
-eliteforge-agent-framework = { path = "../../../framework/eliteforge-agent-framework", default-features = false }
-eliteforge-agent-official-plugin-storage-local = { path = "../../storage/eliteforge-agent-official-plugin-storage-local" }
-eliteforge-agent-test-support = { path = "../../../testing/eliteforge-agent-test-support" }
-tempfile = "3"

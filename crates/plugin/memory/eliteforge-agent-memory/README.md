@@ -45,19 +45,6 @@ passes operator notes and retained-tail boundaries as data. Native `ContextReduc
 integration and the core contributor/assembler/selection types are publicly
 available from this plugin; no second compressor is introduced.
 
-Regression commands:
-
-```sh
-cargo test -p eliteforge-agent-memory --test short_term --test compaction --test provider_context
-cargo test -p eliteforge-agent-context --test compression
-```
-
-The tests cover block ordering and budgets, full latest turns, exact parallel
-tool pairing, scope isolation, projection updates and stale writes, segmented
-summary calls, invalid schemas/tools/byte limits, provider failure, call caps,
-cancellation, timeout and close. Persistent summary reuse and CAS are exercised
-by the existing context compression regressions.
-
 ## Provider layout and pressure policy
 
 `MemoryContextContributor` exposes one authorized data source per block. The

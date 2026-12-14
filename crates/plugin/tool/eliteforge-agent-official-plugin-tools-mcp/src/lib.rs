@@ -43,6 +43,57 @@ use std::{
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+#[derive(Clone, Copy, Default)]
+pub struct McpDeclarationFactoryPlugin;
+
+struct McpDeclarationFactory;
+
+impl eliteforge_agent_capability_runtime::McpDeclarationPluginFactory for McpDeclarationFactory {
+    fn create(
+        &self,
+        id: &str,
+        declaration: &eliteforge_agent_capability_runtime::McpDeclaration,
+        program: Option<PathBuf>,
+        current_dir: PathBuf,
+        namespace: String,
+    ) -> Result<Arc<dyn Plugin>, PluginError> {
+        let transport = match &declaration.transport {
+            eliteforge_agent_capability_runtime::McpDeclarationTransport::Stdio { args, .. } => {
+                McpTransport::Stdio {
+                    program: program.ok_or_else(|| PluginError::message("MCP stdio program is missing"))?,
+                    args: args.clone(),
+                    env: HashMap::new(),
+                    current_dir: Some(current_dir),
+                    inherit_env: true,
+                }
+            }
+            eliteforge_agent_capability_runtime::McpDeclarationTransport::Http { url } => {
+                McpTransport::StreamableHttp {
+                    url: url.clone(),
+                    headers: HashMap::new(),
+                }
+            }
+        };
+        Ok(Arc::new(McpToolsPlugin::new(
+            id,
+            McpConfig::new(namespace, transport),
+        )))
+    }
+}
+
+#[async_trait]
+impl Plugin for McpDeclarationFactoryPlugin {
+    fn id(&self) -> &str {
+        eliteforge_agent_capability_runtime::MCP_DECLARATION_FACTORY_PLUGIN_ID
+    }
+
+    async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
+        context.provide(eliteforge_agent_capability_runtime::McpDeclarationFactoryService(
+            Arc::new(McpDeclarationFactory),
+        ))
+    }
+}
+
 /// Secrets, command arguments and endpoints are deliberately omitted from Debug.
 #[derive(Clone)]
 pub enum McpTransport {

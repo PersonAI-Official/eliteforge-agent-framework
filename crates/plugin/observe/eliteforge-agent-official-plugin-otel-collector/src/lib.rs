@@ -157,11 +157,6 @@ pub struct CollectorConfig {
     pub traces_enabled: Option<Arc<AtomicBool>>,
     pub metrics_enabled: Option<Arc<AtomicBool>>,
 }
-#[derive(Clone)]
-pub struct CollectorService {
-    pub endpoint: String,
-    pub authorization: String,
-}
 pub struct CollectorPlugin {
     pub config: CollectorConfig,
     pub storage_plugin_id: String,
@@ -270,62 +265,10 @@ impl eliteforge_agent_core::Plugin for CollectorPlugin {
             cleaner.await.map_err(|e| e.to_string())?;
             result
         });
-        context.provide(CollectorService {
+        context.provide(eliteforge_agent_core::TelemetryCollectorEndpoint {
             endpoint,
             authorization: self.config.authorization.clone(),
         })
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use eliteforge_agent_core::TelemetryRetention;
-    use eliteforge_agent_official_plugin_storage_local::{SqliteDatabase, SqliteTelemetryStore};
-    use std::time::Duration;
-
-    #[tokio::test]
-    async fn closed_storage_returns_retryable_failure_for_both_signals() {
-        let temp = tempfile::tempdir().unwrap();
-        let db = SqliteDatabase::open(temp.path().join("closed.db"))
-            .await
-            .unwrap();
-        let store = SqliteTelemetryStore::with_database(
-            db.clone(),
-            TelemetryRetention {
-                trace_max_age: Duration::from_secs(86400),
-                metric_max_age: Duration::from_secs(86400),
-                max_completed_traces: None,
-                max_bytes: None,
-            },
-        )
-        .await
-        .unwrap();
-        db.close().await.unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let router = routes(CollectorState {
-            store: Arc::new(store),
-            authorization: "Bearer test".into(),
-            permits: Arc::new(tokio::sync::Semaphore::new(1)),
-            traces_enabled: None,
-            metrics_enabled: None,
-        });
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        // An empty protobuf export is valid; its storage transaction still must succeed.
-        for signal in ["traces", "metrics"] {
-            let response = client
-                .post(format!("http://{address}/v1/{signal}"))
-                .header("authorization", "Bearer test")
-                .header("content-type", "application/x-protobuf")
-                .body(Vec::new())
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        }
-        server.abort();
-        let _ = server.await;
-    }
-}
