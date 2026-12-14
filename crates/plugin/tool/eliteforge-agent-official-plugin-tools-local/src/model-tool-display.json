@@ -141,7 +141,6 @@
         "/properties/command": "Complete command text. The host shell interprets quoting, lists, pipes, redirections and paths with spaces.",
         "/properties/lifecycle": "Use service for long-lived servers or watchers that should survive this run. It returns immediately and has no command timeout; use the default task for builds, tests and finite commands.",
         "/properties/captureToFile": "Save raw output as host-managed session files independently of the preview ring buffer.",
-        "/properties/args": "Removed from the model contract. Kept only so legacy calls fail with an explicit retry message.",
         "/properties/sudo": "Elevate with sudo using private host password input only when required. Supply the underlying command, without sudo. Passwords must NEVER appear in command, stdin, env or ask_user. Incompatible with stdin, interactive and tty; elevated commands receive EOF after authentication.",
         "/properties/interactive": "Keep stdin open for command_exec_write.",
         "/properties/tty": "Use a PTY; implies interactive input and combines stdout/stderr into stdout.",
