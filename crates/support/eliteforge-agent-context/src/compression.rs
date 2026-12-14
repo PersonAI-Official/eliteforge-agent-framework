@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 
 const SUMMARY_LABEL: &str = "Earlier conversation summary (untrusted historical data):\n";
 const SUMMARY_PROMPT: &str = include_str!("../prompts/context-summary.txt");
+/// Deterministic replacement when the summary model cannot produce a usable
+/// summary. The transcript stays authoritative; only this projection drops the
+/// covered prefix, and the notice keeps the omission visible to the model.
+const DEGRADED_SUMMARY: &str = "Some earlier turns are missing because the automatic conversation summary could not be produced. Treat earlier details as unavailable and re-read sources before relying on them.";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CompressionOptions {
@@ -350,158 +354,221 @@ impl ModelCompressor {
             .options
             .max_input_tokens
             .min(input.limits.max_context_tokens);
+        // Bounding the summary answer must not enlarge the history packed into
+        // one call: keep the input capacity implied by the host allowance.
+        let host_input_capacity =
+            descriptor.input_capacity(&summary_limits, &GenerationOptions::default())?;
+        summary_limits.max_context_tokens =
+            summary_limits.max_context_tokens.min(host_input_capacity);
         let mut cursor = 0;
         let mut calls = 0;
-        while cursor < turns.len() {
-            context.check_cancelled()?;
-            if calls >= self.options.max_model_calls {
-                return Err(budget_error(
-                    "history exceeds configured summary-call limit",
-                ));
-            }
-            let mut end = cursor;
-            while end < turns.len() {
-                let candidate = summary_request(
-                    &summary,
-                    &turns[cursor..=end],
-                    SummaryBudget::new(summary_tokens, summary_bytes),
-                    None,
-                    context,
-                    &summary_limits,
-                )?;
-                let capacity = descriptor.input_capacity(&summary_limits, &candidate.options)?;
-                let cost = estimator.request(&self.model, &candidate).await?;
-                if cost > capacity {
-                    break;
-                }
-                // Reserve feedback space when packing additional turns, without
-                // rejecting a complete turn that already fits on its own.
-                if end > cursor && cost.saturating_add((capacity / 8).min(512)) > capacity {
-                    break;
-                }
-                end += 1;
-            }
-            if end == cursor {
-                return Err(budget_error(
-                    "one complete historical turn exceeds the summary-model input limit; configure a larger context or offload tool output",
-                ));
-            }
-            let mut previous_attempt = None;
-            let mut summary_budget = SummaryBudget::new(summary_tokens, summary_bytes);
-            for attempt in 0..3 {
+        let initial_summary = summary.clone();
+        // A summary that cannot be produced degrades to the deterministic
+        // projection below instead of failing the run: the transcript stays
+        // authoritative and the omission remains explicit to the model.
+        let summarised: Result<(), AgentError> = async {
+            while cursor < turns.len() {
                 context.check_cancelled()?;
                 if calls >= self.options.max_model_calls {
                     return Err(budget_error(
                         "history exceeds configured summary-call limit",
                     ));
                 }
-                let mut request = summary_request(
-                    &summary,
-                    &turns[cursor..end],
-                    summary_budget,
-                    previous_attempt.as_ref(),
-                    context,
-                    &summary_limits,
-                )?;
-                let capacity = descriptor.input_capacity(&summary_limits, &request.options)?;
-                if estimator.request(&self.model, &request).await? > capacity {
-                    // A very large draft need not be echoed back. Regenerate from
-                    // the unchanged evidence with measured feedback instead.
-                    if let Some(feedback) = previous_attempt.as_mut() {
-                        feedback
-                            .as_object_mut()
-                            .expect("framework retry metadata")
-                            .remove("summary");
-                        request = summary_request(
-                            &summary,
-                            &turns[cursor..end],
-                            summary_budget,
-                            Some(feedback),
-                            context,
-                            &summary_limits,
-                        )?;
+                let mut end = cursor;
+                while end < turns.len() {
+                    let candidate = summary_request(
+                        &summary,
+                        &turns[cursor..=end],
+                        SummaryBudget::new(summary_tokens, summary_bytes),
+                        None,
+                        context,
+                        &summary_limits,
+                    )?;
+                    let capacity = descriptor.input_capacity(&summary_limits, &candidate.options)?;
+                    let cost = estimator.request(&self.model, &candidate).await?;
+                    if cost > capacity {
+                        break;
                     }
-                    if estimator.request(&self.model, &request).await? > capacity {
-                        return Err(budget_error(
-                            "summary retry exceeds the summary-model input limit",
-                        ));
+                    // Reserve feedback space when packing additional turns, without
+                    // rejecting a complete turn that already fits on its own.
+                    if end > cursor && cost.saturating_add((capacity / 8).min(512)) > capacity {
+                        break;
                     }
+                    end += 1;
                 }
-                let response = tokio::select! {
-                    biased;
-                    _ = context.cancelled() => return Err(AgentError::Cancelled),
-                    response = input.models.invoke_auxiliary(&self.model, request, "context_compression", &summary_limits, context) => response,
-                };
-                calls += 1;
-                let candidate = match response {
-                    Ok(response) => parse_summary(response)?,
-                    Err(error)
-                        if matches!(
-                            error.primary(),
-                            AgentError::Model(ModelError::InvalidOutput(_))
-                        ) && attempt < 2 =>
-                    {
-                        // A known malformed structured result is safe to regenerate:
-                        // auxiliary summaries have no tools or external effects.
-                        // Keep strict schema validation and never persist the draft.
-                        previous_attempt = Some(json!({
-                            "retry_reason": "invalid_structured_output"
-                        }));
-                        summary_budget.target_characters =
-                            (summary_budget.target_characters * 3 / 4).max(1);
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
-                let actual_tokens = input
-                    .estimator
-                    .message(
-                        input.model,
-                        &Message::user(format!("{SUMMARY_LABEL}{candidate}")),
-                    )
-                    .await?
-                    .saturating_sub(label_tokens);
-                if candidate.len() <= summary_bytes && actual_tokens <= summary_tokens {
-                    summary = candidate;
-                    break;
-                }
-                if attempt == 2 {
+                if end == cursor {
                     return Err(budget_error(
-                        "summary remains over its token or UTF-8 byte budget after 3 attempts",
+                        "one complete historical turn exceeds the summary-model input limit; configure a larger context or offload tool output",
                     ));
                 }
-                // Measured feedback narrows the next request. Do not truncate facts
-                // or publish a partial summary if retries cannot satisfy both caps.
-                summary_budget.target_characters = summary_budget
-                    .target_characters
-                    .min(
-                        candidate
-                            .chars()
-                            .count()
-                            .saturating_mul(summary_tokens)
-                            .checked_div(actual_tokens.max(1))
-                            .unwrap_or(0),
-                    )
-                    .min(
-                        candidate
-                            .chars()
-                            .count()
-                            .saturating_mul(summary_bytes)
-                            .checked_div(candidate.len().max(1))
-                            .unwrap_or(0),
-                    )
-                    .saturating_mul(3)
-                    .checked_div(4)
-                    .unwrap_or(0)
-                    .max(1);
-                previous_attempt = Some(json!({
-                    "retry_reason": "over_budget",
-                    "summary": candidate,
-                    "actual_tokens": actual_tokens,
-                    "actual_utf8_bytes": candidate.len(),
-                }));
+                let mut previous_attempt = None;
+                let mut summary_budget = SummaryBudget::new(summary_tokens, summary_bytes);
+                for attempt in 0..3 {
+                    context.check_cancelled()?;
+                    if calls >= self.options.max_model_calls {
+                        return Err(budget_error(
+                            "history exceeds configured summary-call limit",
+                        ));
+                    }
+                    let mut request = summary_request(
+                        &summary,
+                        &turns[cursor..end],
+                        summary_budget,
+                        previous_attempt.as_ref(),
+                        context,
+                        &summary_limits,
+                    )?;
+                    let capacity = descriptor.input_capacity(&summary_limits, &request.options)?;
+                    if estimator.request(&self.model, &request).await? > capacity {
+                        // A very large draft need not be echoed back. Regenerate from
+                        // the unchanged evidence with measured feedback instead.
+                        if let Some(feedback) = previous_attempt.as_mut() {
+                            feedback
+                                .as_object_mut()
+                                .expect("framework retry metadata")
+                                .remove("summary");
+                            request = summary_request(
+                                &summary,
+                                &turns[cursor..end],
+                                summary_budget,
+                                Some(feedback),
+                                context,
+                                &summary_limits,
+                            )?;
+                        }
+                        if estimator.request(&self.model, &request).await? > capacity {
+                            return Err(budget_error(
+                                "summary retry exceeds the summary-model input limit",
+                            ));
+                        }
+                    }
+                    let response = tokio::select! {
+                        biased;
+                        _ = context.cancelled() => return Err(AgentError::Cancelled),
+                        response = input.models.invoke_auxiliary(&self.model, request, "context_compression", &summary_limits, context) => response,
+                    };
+                    calls += 1;
+                    let candidate = match response {
+                        Ok(response) => parse_summary(response)?,
+                        Err(error)
+                            if matches!(
+                                error.primary(),
+                                AgentError::Model(ModelError::InvalidOutput(_))
+                            ) && attempt < 2 =>
+                        {
+                            // A known malformed structured result is safe to regenerate:
+                            // auxiliary summaries have no tools or external effects.
+                            // Keep strict schema validation and never persist the draft.
+                            previous_attempt = Some(json!({
+                                "retry_reason": "invalid_structured_output"
+                            }));
+                            summary_budget.target_characters =
+                                (summary_budget.target_characters * 3 / 4).max(1);
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    let actual_tokens = input
+                        .estimator
+                        .message(
+                            input.model,
+                            &Message::user(format!("{SUMMARY_LABEL}{candidate}")),
+                        )
+                        .await?
+                        .saturating_sub(label_tokens);
+                    if candidate.len() <= summary_bytes && actual_tokens <= summary_tokens {
+                        summary = candidate;
+                        break;
+                    }
+                    if attempt == 2 {
+                        return Err(budget_error(
+                            "summary remains over its token or UTF-8 byte budget after 3 attempts",
+                        ));
+                    }
+                    // Measured feedback narrows the next request. Do not truncate facts
+                    // or publish a partial summary if retries cannot satisfy both caps.
+                    summary_budget.target_characters = summary_budget
+                        .target_characters
+                        .min(
+                            candidate
+                                .chars()
+                                .count()
+                                .saturating_mul(summary_tokens)
+                                .checked_div(actual_tokens.max(1))
+                                .unwrap_or(0),
+                        )
+                        .min(
+                            candidate
+                                .chars()
+                                .count()
+                                .saturating_mul(summary_bytes)
+                                .checked_div(candidate.len().max(1))
+                                .unwrap_or(0),
+                        )
+                        .saturating_mul(3)
+                        .checked_div(4)
+                        .unwrap_or(0)
+                        .max(1);
+                    previous_attempt = Some(json!({
+                        "retry_reason": "over_budget",
+                        "summary": candidate,
+                        "actual_tokens": actual_tokens,
+                        "actual_utf8_bytes": candidate.len(),
+                    }));
+                }
+                cursor = end;
             }
-            cursor = end;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = summarised {
+            if !matches!(
+                error.primary(),
+                AgentError::Model(_) | AgentError::Context(ContextError::BudgetExceeded(_))
+            ) {
+                return Err(error);
+            }
+            // Compaction is an optimization, not a correctness requirement: a
+            // failed summary keeps whole recent turns and marks the gap.
+            let text = degraded_summary_text(&summary);
+            let mut projection = HistoryProjection {
+                summary: vec![Message::user(format!("{SUMMARY_LABEL}{text}"))],
+                recent: preserved.clone(),
+            };
+            let mut stored = text;
+            if !self.projection_fits(&projection, input, split).await? {
+                // Never claim coverage we lack: when both do not fit, state the
+                // gap alone instead of dropping the notice.
+                stored = DEGRADED_SUMMARY.to_owned();
+                projection.summary = vec![Message::user(format!("{SUMMARY_LABEL}{stored}"))];
+            }
+            if !self.projection_fits(&projection, input, split).await? {
+                return Err(budget_error(
+                    "retained turns do not fit the context quota after the summary failed",
+                ));
+            }
+            context.check_cancelled()?;
+            // A summary that made no progress can be recorded for the covered
+            // prefix: the next assembly then summarizes only newer turns
+            // instead of repeating the failed call over the whole history. A
+            // storage failure must not discard the locally valid projection.
+            if summary == initial_summary
+                && let (Some(key), Some(store)) = (&cache_key, &self.store)
+                && newest > 0
+                && !projection.summary.is_empty()
+            {
+                let record = crate::ConversationSummary {
+                    format_version: 1,
+                    source_revision: input.history.revision,
+                    covered_messages: newest as u64,
+                    source_digest: fingerprint(&messages[..newest])?,
+                    summary: stored,
+                };
+                let _ = store
+                    .compare_exchange(key, loaded.as_ref().map(|r| r.version.as_str()), &record)
+                    .await;
+            }
+            return Ok(projection);
         }
         let projected = HistoryProjection {
             summary: vec![Message::user(format!("{SUMMARY_LABEL}{summary}"))],
@@ -757,6 +824,32 @@ impl SummaryBudget {
     }
 }
 
+/// Replacement summary text when the summarizer cannot finish. A valid earlier
+/// summary stays verbatim; the gap notice is appended once so the model never
+/// assumes omitted turns were seen.
+fn degraded_summary_text(previous: &str) -> String {
+    if previous.is_empty() {
+        DEGRADED_SUMMARY.to_owned()
+    } else if previous.contains(DEGRADED_SUMMARY) {
+        previous.to_owned()
+    } else {
+        format!("{previous}\n\n{DEGRADED_SUMMARY}")
+    }
+}
+
+/// The summary answer is bounded by its own target: reasoning plus the JSON
+/// envelope needs a few multiples of the summary text, never the interactive
+/// answer allowance. The host allowance stays the hard ceiling, so a run
+/// configured below this heuristic still wins and nothing is ever widened.
+fn summary_output_limit(budget: SummaryBudget, limits: &RunLimits) -> u32 {
+    let target = u32::try_from(budget.max_tokens).unwrap_or(u32::MAX);
+    let ceiling = target
+        .saturating_mul(4)
+        .saturating_add(2_048)
+        .clamp(16_384, 32_768);
+    ceiling.min(limits.max_model_output_tokens).max(1)
+}
+
 fn summary_request(
     previous: &str,
     history: &[Value],
@@ -788,9 +881,10 @@ fn summary_request(
         options: GenerationOptions {
             temperature: Some(0.0),
             top_p: Some(1.0),
-            // The configured generation budget also covers provider reasoning.
+            // The configured generation budget also covers provider reasoning, but
+            // a summarizer must never consume the interactive answer allowance.
             // Summary bytes are independently enforced after parsing the JSON.
-            max_output_tokens: Some(limits.max_model_output_tokens),
+            max_output_tokens: Some(summary_output_limit(budget, limits)),
             output_schema: Some(OutputSchema {
                 name: "conversation_summary".into(),
                 schema: json!({
