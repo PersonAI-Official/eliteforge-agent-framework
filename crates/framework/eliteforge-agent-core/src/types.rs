@@ -1293,6 +1293,9 @@ impl ToolOutput {
         self.effect = ToolEffect::ExposeTools(ids);
         self
     }
+    pub fn for_presentation(&self) -> Self {
+        crate::tool_output_for_presentation(self)
+    }
 }
 
 #[async_trait]
@@ -1364,10 +1367,7 @@ impl ToolCategory {
         }
     }
     pub fn named(code: impl Into<String>, name: impl Into<String>) -> Self {
-        Self::new(
-            code,
-            [("en-US".into(), name.into())].into_iter().collect(),
-        )
+        Self::new(code, [("en-US".into(), name.into())].into_iter().collect())
     }
 }
 

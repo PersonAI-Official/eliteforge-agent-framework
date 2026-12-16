@@ -219,7 +219,7 @@ impl ModelCompressor {
                 reserved >= budget.max_tokens
             })
         {
-            if fits && input.compression.is_none() {
+            if fits && input.overflow_recoveries == 0 {
                 return Ok(HistoryProjection {
                     summary: vec![],
                     recent: messages.clone(),
@@ -813,10 +813,12 @@ fn fingerprint<T: Serialize + ?Sized>(value: &T) -> Result<String, ContextError>
 
 // Only semantic history is sent as data. Provider-owned signatures are neither
 // transferred to a different model nor exposed as text to the summary model.
+// Inline media payloads are redacted to metadata labels so base64 bytes never
+// flood the text-only summary prompt.
 #[derive(Serialize)]
 struct HistoricalMessage<'a> {
     role: Role,
-    content: &'a Content,
+    content: Content,
     tool_calls: &'a [ToolCall],
     tool_call_id: &'a Option<String>,
     tool_result: &'a Option<ToolResultMetadata>,
@@ -838,7 +840,7 @@ fn history_turns(messages: &[Message], base_index: usize) -> (Vec<Value>, Vec<us
         turn.push(
             serde_json::to_value(HistoricalMessage {
                 role: message.role,
-                content: &message.content,
+                content: message.content.without_inline_media(),
                 tool_calls: &message.tool_calls,
                 tool_call_id: &message.tool_call_id,
                 tool_result: &message.tool_result,
@@ -1035,5 +1037,40 @@ fn parse_summary(response: ChatResponse) -> Result<String, ModelError> {
         ));
     }
     Ok(result.summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_turns_redacts_inline_media_base64_payloads() {
+        let base64_payload = "B".repeat(16_384);
+        let mut tool = Message::tool(
+            "call_img",
+            Content(vec![
+                ContentBlock::Text {
+                    text: "{\"path\":\"probe/gen.png\"}".into(),
+                },
+                ContentBlock::Media {
+                    media: MediaContent {
+                        mime_type: "image/png".into(),
+                        source: MediaSource::Base64(base64_payload.clone()),
+                        name: Some("probe/gen.png".into()),
+                        estimated_tokens: Some(1229),
+                    },
+                },
+            ]),
+        );
+        tool.tool_result = None;
+        let messages = vec![Message::user("inspect image"), tool];
+        let (turns, ends) = history_turns(&messages, 0);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(ends, vec![2]);
+        let serialized = serde_json::to_string(&turns).unwrap();
+        assert!(!serialized.contains(&base64_payload));
+        assert!(serialized.contains("probe/gen.png"));
+        assert!(serialized.len() < 1024);
+    }
 }
 

@@ -254,6 +254,7 @@ impl MemoryCompactor {
             .iter()
             .map(|message| {
                 let mut semantic = message.clone();
+                semantic.content = semantic.content.without_inline_media();
                 semantic.model_context = None;
                 serde_json::to_string(&semantic).map_err(|e| ContextError::Other(e.to_string()))
             })

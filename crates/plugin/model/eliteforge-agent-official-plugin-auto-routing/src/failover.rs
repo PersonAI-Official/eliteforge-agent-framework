@@ -71,4 +71,3 @@ impl ChatAutoRouter for RunScopedFailoverAutoRouter {
         Ok(selected)
     }
 }
-

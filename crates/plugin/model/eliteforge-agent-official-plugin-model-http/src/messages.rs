@@ -204,7 +204,7 @@ pub(crate) fn decode(message: &Message) -> Result<AgentMessage, String> {
         parts = vec![AgentMessagePart::ToolResult {
             call_id: message.tool_call_id.clone(),
             tool_name: "framework".into(),
-            output: message.content.protocol_text(),
+            output: message.content.protocol_text_without_media(),
             externalized: message
                 .tool_result
                 .as_ref()

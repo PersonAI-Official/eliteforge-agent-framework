@@ -11,7 +11,6 @@ default = ["defaults"]
 defaults = [
     "dep:eliteforge-agent-capability-official-auto-routing",
     "dep:eliteforge-agent-official-plugin-react",
-    "dep:eliteforge-agent-context",
     "dep:eliteforge-agent-official-plugin-model-genai",
     "dep:eliteforge-agent-official-plugin-storage-local",
     "dep:eliteforge-agent-official-plugin-skills",
@@ -22,7 +21,7 @@ external = ["dep:eliteforge-agent-official-plugin-agent-external"]
 web = ["dep:eliteforge-agent-official-plugin-tools-web"]
 media = ["dep:eliteforge-agent-official-plugin-tools-media"]
 discovery = ["dep:eliteforge-agent-official-plugin-tools-discovery"]
-memory = ["dep:eliteforge-agent-memory"]
+memory = ["dep:eliteforge-agent-official-plugin-memory"]
 goal = ["dep:eliteforge-agent-official-plugin-goal"]
 
 [dependencies]
@@ -30,8 +29,8 @@ eliteforge-agent-capability-official-auto-routing = { path = "../eliteforge-agen
 eliteforge-agent-core = { path = "../../framework/eliteforge-agent-core" }
 eliteforge-agent-official-plugin-react = { path = "../../plugin/loop/eliteforge-agent-official-plugin-react", optional = true }
 eliteforge-agent-official-plugin-goal = { path = "../../plugin/loop/eliteforge-agent-official-plugin-goal", optional = true }
-eliteforge-agent-memory = { path = "../../plugin/memory/eliteforge-agent-memory", optional = true }
-eliteforge-agent-context = { path = "../../support/eliteforge-agent-context", optional = true }
+eliteforge-agent-official-plugin-memory = { path = "../../plugin/memory/eliteforge-agent-official-plugin-memory", optional = true }
+eliteforge-agent-context = { path = "../../support/eliteforge-agent-context" }
 eliteforge-agent-official-plugin-tools-local = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-local" }
 eliteforge-agent-official-plugin-agent-external = { path = "../../plugin/agent/eliteforge-agent-official-plugin-agent-external", optional = true }
 eliteforge-agent-official-plugin-model-genai = { path = "../../plugin/model/eliteforge-agent-official-plugin-model-genai", optional = true }
@@ -54,39 +53,3 @@ tokio.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 http = "1"
-
-[[example]]
-name = "agui-sse"
-required-features = ["defaults"]
-
-[[example]]
-name = "durable-approval"
-required-features = ["defaults"]
-
-[[example]]
-name = "mcp-discovery"
-required-features = ["defaults"]
-
-[[example]]
-name = "memory-context"
-required-features = ["defaults", "memory"]
-
-[[example]]
-name = "model-context-blocks"
-required-features = ["defaults"]
-
-[[example]]
-name = "model-minimal"
-required-features = ["defaults"]
-
-[[example]]
-name = "model-shared-connection"
-required-features = ["defaults"]
-
-[[example]]
-name = "local-first"
-required-features = ["defaults"]
-
-[[example]]
-name = "external-agent"
-required-features = ["defaults", "external"]

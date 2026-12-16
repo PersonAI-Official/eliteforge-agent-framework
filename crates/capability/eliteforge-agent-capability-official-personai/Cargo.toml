@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-eliteforge-agent-capability-official-auto-routing = { path = "../eliteforge-agent-capability-official-auto-routing" }
+eliteforge-agent-official-plugin-auto-routing = { path = "../../plugin/model/eliteforge-agent-official-plugin-auto-routing" }
 eliteforge-agent-core = { path = "../../framework/eliteforge-agent-core" }
 eliteforge-agent-official-plugin-tools-discovery = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-discovery" }
 eliteforge-agent-framework = { path = "../../framework/eliteforge-agent-framework", default-features = false }

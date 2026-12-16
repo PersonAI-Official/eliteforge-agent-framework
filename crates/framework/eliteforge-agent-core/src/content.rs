@@ -28,6 +28,40 @@ pub enum MediaSource {
     Base64(String),
 }
 
+impl MediaSource {
+    /// Internal deferred-hydration URI schemes resolved before model calls, never exposed publicly.
+    pub const LOCAL_MEDIA_URI_PREFIX: &str = "local-media:";
+    pub const ARTIFACT_URI_PREFIX: &str = "artifact:";
+
+    /// True when the URI uses an externally addressable URL (HTTP/HTTPS or root-relative path),
+    /// excluding inline payloads, data URIs, and internal deferred-resolution schemes.
+    pub fn is_public_url_str(uri: &str) -> bool {
+        let lower = uri.to_ascii_lowercase();
+        lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || (uri.starts_with('/') && !uri.starts_with("//"))
+    }
+
+    /// True when the source is an externally addressable URL (HTTP/HTTPS or root-relative path),
+    /// excluding inline payloads, data URIs, and internal deferred-resolution schemes.
+    pub fn is_public_url(&self) -> bool {
+        let Self::Url(uri) = self else {
+            return false;
+        };
+        Self::is_public_url_str(uri)
+    }
+
+    /// Returns the URI if it uses an internal deferred-resolution scheme (`local-media:` or `artifact:`).
+    pub fn deferred_uri(&self) -> Option<&str> {
+        let Self::Url(uri) = self else {
+            return None;
+        };
+        (uri.starts_with(Self::LOCAL_MEDIA_URI_PREFIX)
+            || uri.starts_with(Self::ARTIFACT_URI_PREFIX))
+        .then_some(uri.as_str())
+    }
+}
+
 /// A reference is data, never an instruction to read local files or fetch a URL.
 /// Hosts/plugins resolve it explicitly before a model requiring inline content.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -77,6 +111,53 @@ impl Content {
         })
     }
 
+    /// Replaces inline media payloads with compact metadata text blocks so
+    /// text-only tool outputs, logs, and summary prompts never serialize raw
+    /// base64 bytes as prose.
+    pub fn without_inline_media(&self) -> Self {
+        if !self.has_media() {
+            return self.clone();
+        }
+        Self(
+            self.0
+                .iter()
+                .map(|block| match block {
+                    ContentBlock::Media { media } => {
+                        let label = match media
+                            .name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                        {
+                            Some(name) => {
+                                format!("[Media attachment: {name} ({})]", media.mime_type)
+                            }
+                            None => format!("[Media attachment: {}]", media.mime_type),
+                        };
+                        ContentBlock::Text { text: label }
+                    }
+                    other => other.clone(),
+                })
+                .collect(),
+        )
+    }
+
+    /// Projects content for presentation and durable history: preserves text, JSON,
+    /// resource references, and public URLs, while omitting inline base64 payloads and
+    /// internal deferred-resolution URIs.
+    pub fn for_presentation(&self) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|block| match block {
+                    ContentBlock::Media { media } => media.source.is_public_url(),
+                    _ => true,
+                })
+                .cloned()
+                .collect(),
+        )
+    }
+
     /// JSON preserves block types when a text-only tool protocol needs encoding.
     pub fn protocol_text(&self) -> String {
         if self
@@ -87,6 +168,17 @@ impl Content {
             self.text()
         } else {
             serde_json::to_string(self).expect("content is serializable")
+        }
+    }
+
+    /// Encodes content for text-only tool/audit protocols while replacing inline
+    /// media payloads with compact metadata labels (media bytes travel through
+    /// multimodal channels instead of being tokenized as base64 text).
+    pub fn protocol_text_without_media(&self) -> String {
+        if !self.has_media() {
+            self.protocol_text()
+        } else {
+            self.without_inline_media().protocol_text()
         }
     }
 }
@@ -207,4 +299,114 @@ pub fn compile_response_schema(schema: &Value) -> Result<jsonschema::Validator, 
                 "invalid or unresolved response JSON Schema: {error}"
             ))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_text_without_media_replaces_base64_with_metadata_label() {
+        let base64_payload = "A".repeat(4096);
+        let content = Content(vec![
+            ContentBlock::Text {
+                text: "{\"status\":\"Completed\"}".into(),
+            },
+            ContentBlock::Text {
+                text: "\nAttachments for batch item 0:\n".into(),
+            },
+            ContentBlock::Media {
+                media: MediaContent {
+                    mime_type: "image/png".into(),
+                    source: MediaSource::Base64(base64_payload.clone()),
+                    name: Some("probe/gen.png".into()),
+                    estimated_tokens: Some(1229),
+                },
+            },
+        ]);
+
+        let text = content.protocol_text_without_media();
+        assert!(!text.contains(&base64_payload));
+        assert!(text.contains("{\"status\":\"Completed\"}"));
+        assert!(text.contains("[Media attachment: probe/gen.png (image/png)]"));
+        assert!(text.len() < 256);
+    }
+
+    #[test]
+    fn without_inline_media_preserves_non_media_blocks() {
+        let content = Content(vec![
+            ContentBlock::Text {
+                text: "hello".into(),
+            },
+            ContentBlock::Json {
+                value: serde_json::json!({"ok": true}),
+            },
+        ]);
+        assert_eq!(content.without_inline_media(), content);
+        assert_eq!(
+            content.protocol_text_without_media(),
+            content.protocol_text()
+        );
+    }
+
+    #[test]
+    fn for_presentation_keeps_only_public_media_urls() {
+        let content = Content(vec![
+            ContentBlock::Text {
+                text: "{\"path\":\"a.png\"}".into(),
+            },
+            ContentBlock::Media {
+                media: MediaContent {
+                    mime_type: "image/png".into(),
+                    source: MediaSource::Base64("AAAA".into()),
+                    name: Some("inline.png".into()),
+                    estimated_tokens: Some(10),
+                },
+            },
+            ContentBlock::Media {
+                media: MediaContent {
+                    mime_type: "image/png".into(),
+                    source: MediaSource::Url("local-media:path:a.png".into()),
+                    name: Some("a.png".into()),
+                    estimated_tokens: Some(10),
+                },
+            },
+            ContentBlock::Media {
+                media: MediaContent {
+                    mime_type: "image/png".into(),
+                    source: MediaSource::Url("artifact:1234".into()),
+                    name: Some("shot.png".into()),
+                    estimated_tokens: Some(10),
+                },
+            },
+            ContentBlock::Media {
+                media: MediaContent {
+                    mime_type: "image/png".into(),
+                    source: MediaSource::Url("https://example.com/ok.png".into()),
+                    name: Some("remote.png".into()),
+                    estimated_tokens: Some(10),
+                },
+            },
+            ContentBlock::Media {
+                media: MediaContent {
+                    mime_type: "image/png".into(),
+                    source: MediaSource::Url("/api/v1/files/1.png".into()),
+                    name: Some("api.png".into()),
+                    estimated_tokens: Some(10),
+                },
+            },
+        ]);
+
+        let presented = content.for_presentation();
+        assert_eq!(presented.0.len(), 3);
+        assert!(matches!(presented.0[0], ContentBlock::Text { .. }));
+        assert!(matches!(
+            &presented.0[1],
+            ContentBlock::Media { media } if media.source == MediaSource::Url("https://example.com/ok.png".into())
+        ));
+        assert!(matches!(
+            &presented.0[2],
+            ContentBlock::Media { media } if media.source == MediaSource::Url("/api/v1/files/1.png".into())
+        ));
+    }
 }

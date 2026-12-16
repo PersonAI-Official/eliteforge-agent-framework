@@ -188,6 +188,8 @@ let official = official
 
 Agent 分别选择 `framework.web.tools`、`framework.media.tools`。搜索还需 `.search(backend)`；只有 fetch 配置不会凭空产生搜索服务。Media 提供根目录内图片/PDF 读取，不等于浏览器自动化。
 
+`MediaToolsConfig` 默认对本地文件/附件返回零复制延迟引用（`local-media:`），仅在视觉模型调用前由 `MediaHydrator` 按需解码；需要回退为直接返回 Base64 时调用 `.with_inline_base64(true)`。按会话动态切换工作区根目录的宿主，应向 `FrameworkBuilder` 安装 `scoped_local_media_resolver(base_config, scope_provider)`，并装配 `tools::tool_output_offload_pack(ToolOutputOffloadConfig::default())`（`LocalFirstCapabilityPack` 默认包含）。该插件会在 `64 KiB` 文本阈值与 `0` 字节内存 Base64 媒体阈值下自动转存至 `ArtifactStore`、提供 `framework.context.artifact-offload`（`artifact_read`），并在视觉模型请求前统一水合延迟媒体，而 AG-UI 与历史记录仅保留公开 URL 与元数据。
+
 工具太多时，把 Provider 交给 Discovery，而不是同时直接安装：
 
 ```rust

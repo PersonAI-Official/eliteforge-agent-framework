@@ -69,6 +69,7 @@ pub struct AutoRouteContext<'a> {
 
 /// Supply one bounded, authorized snapshot. Hosts may enrich or restrict the
 /// available runtime candidates, but cannot grant access to unregistered models.
+#[crate::extension_point]
 pub trait AutoRouteDataSource: Send + Sync {
     fn candidates(
         &self,
@@ -80,6 +81,7 @@ pub trait AutoRouteDataSource: Send + Sync {
 macro_rules! router_contract {
     ($name:ident, $description:literal) => {
         #[doc = $description]
+        #[crate::extension_point]
         pub trait $name: Send + Sync {
             fn candidates(&self, candidates: &[AutoRouteCandidate]) -> Vec<AutoRouteCandidate> {
                 candidates.to_vec()
@@ -135,6 +137,76 @@ enum RouteKind {
     TextGeneration,
 }
 impl AutoRouters {
+    /// Resolve active routing policies from standard `#[extension_point]`
+    /// registrations, with fallback to a legacy unique `AutoRouters` service.
+    /// Later plugin registrations override earlier defaults; disabling or
+    /// uninstalling an overriding pack restores the remaining plugin policies.
+    pub fn from_registry(registry: &eliteforge_agent_plugin_core::ServiceRegistry) -> Self {
+        let legacy = registry.get::<Self>();
+        Self {
+            source: registry
+                .extensions::<dyn AutoRouteDataSource>()
+                .into_iter()
+                .last()
+                .or_else(|| legacy.as_ref().and_then(|r| r.source.clone())),
+            chat: registry
+                .extensions::<dyn ChatAutoRouter>()
+                .into_iter()
+                .last()
+                .or_else(|| legacy.as_ref().and_then(|r| r.chat.clone())),
+            text_generation: registry
+                .extensions::<dyn TextGenerationAutoRouter>()
+                .into_iter()
+                .last()
+                .or_else(|| legacy.as_ref().and_then(|r| r.text_generation.clone())),
+            embedding: registry
+                .extensions::<dyn TextEmbeddingAutoRouter>()
+                .into_iter()
+                .last()
+                .or_else(|| legacy.as_ref().and_then(|r| r.embedding.clone())),
+            multimodal_embedding: registry
+                .extensions::<dyn MultimodalEmbeddingAutoRouter>()
+                .into_iter()
+                .last()
+                .or_else(|| legacy.as_ref().and_then(|r| r.multimodal_embedding.clone())),
+            rerank: registry
+                .extensions::<dyn RerankAutoRouter>()
+                .into_iter()
+                .last()
+                .or_else(|| legacy.as_ref().and_then(|r| r.rerank.clone())),
+            multimodal_rerank: registry
+                .extensions::<dyn MultimodalRerankAutoRouter>()
+                .into_iter()
+                .last()
+                .or_else(|| legacy.as_ref().and_then(|r| r.multimodal_rerank.clone())),
+        }
+    }
+
+    pub fn contribute_to(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
+        if let Some(source) = &self.source {
+            context.contribute_extension(source.clone())?;
+        }
+        if let Some(chat) = &self.chat {
+            context.contribute_extension(chat.clone())?;
+        }
+        if let Some(text_generation) = &self.text_generation {
+            context.contribute_extension(text_generation.clone())?;
+        }
+        if let Some(embedding) = &self.embedding {
+            context.contribute_extension(embedding.clone())?;
+        }
+        if let Some(multimodal_embedding) = &self.multimodal_embedding {
+            context.contribute_extension(multimodal_embedding.clone())?;
+        }
+        if let Some(rerank) = &self.rerank {
+            context.contribute_extension(rerank.clone())?;
+        }
+        if let Some(multimodal_rerank) = &self.multimodal_rerank {
+            context.contribute_extension(multimodal_rerank.clone())?;
+        }
+        Ok(())
+    }
+
     pub fn select(
         &self,
         context: &AutoRouteContext<'_>,
@@ -217,6 +289,17 @@ impl AutoRouters {
                     ))
                 })?
                 .select(context, &candidates)?,
+            ModelOperation::Embedding if matches!(kind, RouteKind::MultimodalEmbedding) => {
+                match (&self.multimodal_embedding, &self.embedding) {
+                    (Some(router), _) => router.select(context, &candidates)?,
+                    (None, Some(router)) => router.select(context, &candidates)?,
+                    _ => {
+                        return Err(AgentError::I18n(I18nMessage::new(
+                            "framework.auto_route.error.embedding_router_missing",
+                        )));
+                    }
+                }
+            }
             ModelOperation::Embedding => match (&self.embedding, &self.multimodal_embedding) {
                 (Some(router), _) => router.select(context, &candidates)?,
                 (None, Some(router)) => router.select(context, &candidates)?,
@@ -226,6 +309,17 @@ impl AutoRouters {
                     )));
                 }
             },
+            ModelOperation::Rerank if matches!(kind, RouteKind::MultimodalRerank) => {
+                match (&self.multimodal_rerank, &self.rerank) {
+                    (Some(router), _) => router.select(context, &candidates)?,
+                    (None, Some(router)) => router.select(context, &candidates)?,
+                    _ => {
+                        return Err(AgentError::I18n(I18nMessage::new(
+                            "framework.auto_route.error.rerank_router_missing",
+                        )));
+                    }
+                }
+            }
             ModelOperation::Rerank => match (&self.rerank, &self.multimodal_rerank) {
                 (Some(router), _) => router.select(context, &candidates)?,
                 (None, Some(router)) => router.select(context, &candidates)?,
@@ -257,7 +351,33 @@ impl Plugin for AutoRoutersPlugin {
         "model.auto-routers"
     }
     async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
-        context.provide(self.0.clone())
+        self.0.contribute_to(context)?;
+        if !context.services().contains::<AutoRouters>() {
+            context.provide(self.0.clone())?;
+        }
+        Ok(())
+    }
+}
+
+pub struct NamedAutoRoutersPlugin {
+    id: String,
+    routers: AutoRouters,
+}
+impl NamedAutoRoutersPlugin {
+    pub fn new(id: impl Into<String>, routers: AutoRouters) -> Self {
+        Self {
+            id: id.into(),
+            routers,
+        }
+    }
+}
+#[async_trait]
+impl Plugin for NamedAutoRoutersPlugin {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
+        self.routers.contribute_to(context)
     }
 }
 

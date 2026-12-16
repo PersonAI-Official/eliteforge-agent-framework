@@ -33,6 +33,7 @@ crates/
 │   │   ├── eliteforge-agent-official-plugin-tools-web
 │   │   └── eliteforge-agent-official-plugin-tools-media
 │   ├── model/
+│   │   ├── eliteforge-agent-official-plugin-auto-routing
 │   │   └── eliteforge-agent-official-plugin-model-genai
 │   ├── agent/
 │   │   └── eliteforge-agent-official-plugin-agent-external
@@ -46,7 +47,7 @@ crates/
 │   │   ├── eliteforge-agent-official-plugin-react
 │   │   └── eliteforge-agent-official-plugin-goal
 │   ├── memory/
-│   │   └── eliteforge-agent-memory
+│   │   └── eliteforge-agent-official-plugin-memory
 │   └── storage/
 │       └── eliteforge-agent-official-plugin-storage-local
 ├── capability/                         随仓库提供的 Rust 能力包装配入口

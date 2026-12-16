@@ -319,10 +319,20 @@ impl Adapter {
                     return Err("AGUI_MESSAGE_ORDER");
                 }
             }
-            OutputEvent::MessageMetadata { message_id, step_id, output_index, phase } => {
-                let state = self.messages.get_mut(&message_id).ok_or("AGUI_MESSAGE_ORDER")?;
+            OutputEvent::MessageMetadata {
+                message_id,
+                step_id,
+                output_index,
+                phase,
+            } => {
+                let state = self
+                    .messages
+                    .get_mut(&message_id)
+                    .ok_or("AGUI_MESSAGE_ORDER")?;
                 let mut metadata = json!({"stepId": step_id, "outputIndex": output_index});
-                if let Some(phase) = phase { metadata["phase"] = json!(phase); }
+                if let Some(phase) = phase {
+                    metadata["phase"] = json!(phase);
+                }
                 state.message_metadata = Some(metadata);
             }
             OutputEvent::TextDelta { message_id, delta } => {
@@ -408,7 +418,9 @@ impl Adapter {
             }
             OutputEvent::ToolCalls { message_id, calls } => {
                 for call in calls {
-                    if !self.calls.insert(call.invocation_id) { return Err("AGUI_TOOL_ID_COLLISION"); }
+                    if !self.calls.insert(call.invocation_id) {
+                        return Err("AGUI_TOOL_ID_COLLISION");
+                    }
                     let id = tool_id(call.invocation_id)?;
                     self.declare_tool(&id, &call, Some(&message_id), out)?;
                 }
@@ -454,8 +466,17 @@ impl Adapter {
             }
             OutputEvent::Custom { name, value } => {
                 if name == "framework.final_message_ids" {
-                    self.final_message_ids = value.get("messageIds").and_then(serde_json::Value::as_array)
-                        .map(|items| items.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+                    self.final_message_ids = value
+                        .get("messageIds")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
                 }
                 if name == "framework.external_agent" {
                     self.external_tool(&value, out)?;
@@ -561,7 +582,9 @@ impl Adapter {
             if result.status != status {
                 return Err("AGUI_RESULT_MISMATCH");
             }
-            if !result.output.is_empty() && self.final_message_ids.is_empty() && self.last_text != Some(text_fingerprint(&result.output))
+            if !result.output.is_empty()
+                && self.final_message_ids.is_empty()
+                && self.last_text != Some(text_fingerprint(&result.output))
             {
                 let id = format!("{}/result", self.execution_id);
                 out.push(Event::text_message_start(
@@ -637,7 +660,12 @@ impl Adapter {
         }
         let mut event: Event = finished.into();
         if !self.final_message_ids.is_empty() {
-            event = event.with_metadata(json!({"framework":{"finalMessageIds":self.final_message_ids}}).as_object().unwrap().clone());
+            event = event.with_metadata(
+                json!({"framework":{"finalMessageIds":self.final_message_ids}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
         }
         out.push(event);
         self.ended = true;
@@ -670,7 +698,10 @@ impl Adapter {
     fn stamp(&self, events: &mut [Event]) {
         for event in events {
             event.base_mut().timestamp = Some(self.timestamp);
-            let metadata = event.base_mut().metadata.get_or_insert_with(Default::default);
+            let metadata = event
+                .base_mut()
+                .metadata
+                .get_or_insert_with(Default::default);
             let framework = metadata.entry("framework").or_insert_with(|| json!({}));
             if let Some(fields) = framework.as_object_mut() {
                 fields.insert("runId".into(), json!(self.run_id));
@@ -692,12 +723,14 @@ fn tool_id(invocation_id: RunId) -> Result<String, &'static str> {
 }
 fn open_text(id: &str, state: &mut MessageState, out: &mut Vec<Event>) {
     if !state.text_open {
-        let mut event = Event::text_message_start(
-            id,
-            ag_ui::TextMessageRole::Assistant,
-        );
+        let mut event = Event::text_message_start(id, ag_ui::TextMessageRole::Assistant);
         if let Some(metadata) = &state.message_metadata {
-            event = event.with_metadata(json!({"framework":{"message":metadata}}).as_object().unwrap().clone());
+            event = event.with_metadata(
+                json!({"framework":{"message":metadata}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
         }
         out.push(event);
         state.text_open = true;
@@ -712,7 +745,12 @@ fn close_message(id: &str, state: &MessageState, out: &mut Vec<Event>) {
     if state.text_open {
         let mut event = Event::text_message_end(id);
         if let Some(metadata) = &state.message_metadata {
-            event = event.with_metadata(json!({"framework":{"message":metadata}}).as_object().unwrap().clone());
+            event = event.with_metadata(
+                json!({"framework":{"message":metadata}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
         }
         out.push(event);
     }

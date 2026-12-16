@@ -295,3 +295,104 @@ pub fn tool_batch_output(items: impl IntoIterator<Item = ToolBatchItemResult>) -
     output.structured = Some(serde_json::to_value(batch).expect("batch serializes"));
     output
 }
+
+fn is_batch_attachment_header(block: &ContentBlock) -> bool {
+    matches!(
+        block,
+        ContentBlock::Text { text }
+            if text.starts_with("\nAttachments for batch item ") && text.ends_with(":\n")
+    )
+}
+
+fn clean_batch_presentation_content(content: &Content) -> Content {
+    let presented = content.for_presentation();
+    let mut kept = Vec::with_capacity(presented.0.len());
+    for (idx, block) in presented.0.iter().enumerate() {
+        if is_batch_attachment_header(block) {
+            let has_attachment = presented.0[idx + 1..]
+                .iter()
+                .take_while(|next| !is_batch_attachment_header(next))
+                .any(|next| {
+                    matches!(
+                        next,
+                        ContentBlock::Media { .. } | ContentBlock::Resource { .. }
+                    )
+                });
+            if !has_attachment {
+                continue;
+            }
+        }
+        kept.push(block.clone());
+    }
+    Content(kept)
+}
+
+/// Returns a presentation/history-safe projection of a tool output: retains metadata,
+/// resource references, and public URLs while stripping inline base64 and internal
+/// deferred-resolution media URIs.
+pub fn tool_output_for_presentation(output: &ToolOutput) -> ToolOutput {
+    let mut projected = output.clone();
+    projected.content = clean_batch_presentation_content(&output.content);
+    if let Some(structured) = &output.structured
+        && let Ok(mut batch) = serde_json::from_value::<ToolBatchResult>(structured.clone())
+    {
+        for item in &mut batch.results {
+            item.content = clean_batch_presentation_content(&item.content);
+        }
+        projected.structured = serde_json::to_value(batch).ok();
+    }
+    projected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ContentBlock, MediaContent, MediaSource};
+
+    #[test]
+    fn tool_output_for_presentation_strips_deferred_and_base64_media_preserving_metadata() {
+        let item_output = ToolOutput {
+            structured: Some(json!({"path": "probe/big.png", "width": 800, "height": 600})),
+            content: Content(vec![
+                ContentBlock::Text {
+                    text: "{\"path\":\"probe/big.png\"}".into(),
+                },
+                ContentBlock::Media {
+                    media: MediaContent {
+                        mime_type: "image/png".into(),
+                        source: MediaSource::Url("local-media:path:probe/big.png".into()),
+                        name: Some("probe/big.png".into()),
+                        estimated_tokens: Some(400),
+                    },
+                },
+            ]),
+            ..Default::default()
+        };
+        let batch = tool_batch_output([ToolBatchItemResult::finished(
+            ToolBatchItem {
+                parent_call_id: "c1".into(),
+                parent_invocation_id: RunId::new_v4(),
+                call_id: "c2".into(),
+                invocation_id: RunId::new_v4(),
+                index: 0,
+            },
+            &item_output,
+        )]);
+        let presented = tool_output_for_presentation(&batch);
+        // `tool_batch_output` emits an `"Attachments for batch item 0:"` header paired with
+        // the `Media` block; stripping deferred media should omit the orphaned header too.
+        assert!(
+            !presented
+                .content
+                .text()
+                .contains("Attachments for batch item")
+        );
+        let parsed: ToolBatchResult =
+            serde_json::from_value(presented.structured.expect("structured")).expect("batch");
+        assert!(!parsed.results[0].content.has_media());
+        assert_eq!(
+            parsed.results[0].structured,
+            Some(json!({"path": "probe/big.png", "width": 800, "height": 600}))
+        );
+    }
+}

@@ -13,10 +13,10 @@ pub use eliteforge_agent_official_plugin_tools_agents as agents;
 pub use eliteforge_agent_official_plugin_tools_human as human;
 pub use eliteforge_agent_official_plugin_tools_mcp as mcp;
 
-#[cfg(feature = "memory")]
-pub use eliteforge_agent_memory as memory;
 #[cfg(feature = "goal")]
 pub use eliteforge_agent_official_plugin_goal as goal;
+#[cfg(feature = "memory")]
+pub use eliteforge_agent_official_plugin_memory as memory;
 
 #[cfg(feature = "discovery")]
 pub use eliteforge_agent_official_plugin_tools_discovery as discovery;
@@ -52,6 +52,7 @@ pub struct LocalFirstCapabilityPack {
     media: Option<media::MediaToolsConfig>,
     #[cfg(feature = "discovery")]
     discovery: Option<Arc<discovery::ToolDiscoveryPlugin>>,
+    tool_output_offload: Option<tools::ToolOutputOffloadConfig>,
 }
 
 impl LocalFirstCapabilityPack {
@@ -83,6 +84,7 @@ impl LocalFirstCapabilityPack {
             media: None,
             #[cfg(feature = "discovery")]
             discovery: None,
+            tool_output_offload: Some(tools::ToolOutputOffloadConfig::default()),
         }
     }
 
@@ -218,6 +220,15 @@ impl LocalFirstCapabilityPack {
         self.discovery = Some(Arc::new(plugin));
         self
     }
+
+    /// Configure or disable automatic tool output offloading and lazy media hydration.
+    pub fn with_tool_output_offload(
+        mut self,
+        config: Option<tools::ToolOutputOffloadConfig>,
+    ) -> Self {
+        self.tool_output_offload = config;
+        self
+    }
 }
 
 impl CapabilityPack for LocalFirstCapabilityPack {
@@ -272,6 +283,9 @@ impl CapabilityPack for LocalFirstCapabilityPack {
         #[cfg(feature = "discovery")]
         if let Some(plugin) = &self.discovery {
             packs.push(Arc::new(tools::tool_discovery_pack((**plugin).clone())));
+        }
+        if let Some(config) = &self.tool_output_offload {
+            packs.push(Arc::new(tools::tool_output_offload_pack(config.clone())));
         }
         packs
     }

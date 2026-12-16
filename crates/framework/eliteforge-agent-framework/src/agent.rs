@@ -87,21 +87,19 @@ impl AgentBuilder {
             if let Some(model) = &self.selection.model {
                 require_model(&model_runtime.snapshot().chat, model)?;
             }
+            let auto_routers = AutoRouters::from_registry(registry);
             let strategy = registry
                 .get::<ModelStrategyService>()
                 .map(|service| service.0.clone())
                 .or_else(|| {
-                    registry
-                        .get::<AutoRouters>()
-                        .filter(|routers| routers.chat.is_some())
-                        .map(|routers| {
-                            Arc::new(ChatAutoRoutingStrategy {
-                                routers: (*routers).clone(),
-                                routing: registry
-                                    .get::<ModelRouting>()
-                                    .map_or_else(ModelRouting::default, |r| (*r).clone()),
-                            }) as Arc<dyn ModelSelectionStrategy>
-                        })
+                    auto_routers.chat.is_some().then(|| {
+                        Arc::new(ChatAutoRoutingStrategy {
+                            routers: auto_routers.clone(),
+                            routing: registry
+                                .get::<ModelRouting>()
+                                .map_or_else(ModelRouting::default, |r| (*r).clone()),
+                        }) as Arc<dyn ModelSelectionStrategy>
+                    })
                 })
                 .or_else(|| {
                     registry
@@ -215,11 +213,7 @@ impl AgentBuilder {
                 )),
                 operations: Arc::new(
                     crate::capability_execution::ModelClient::from_runtime(model_runtime.clone())
-                        .with_auto_routers(
-                            registry
-                                .get::<AutoRouters>()
-                                .map_or_else(AutoRouters::default, |r| (*r).clone()),
-                        ),
+                        .with_auto_routers(auto_routers),
                 ),
                 interactions: registry
                     .get::<InteractionStoreService>()

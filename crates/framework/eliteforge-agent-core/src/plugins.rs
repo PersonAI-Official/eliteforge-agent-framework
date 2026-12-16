@@ -284,6 +284,11 @@ contribution_plugin!(
 );
 contribution_plugin!(ToolMiddlewarePlugin, ToolMiddleware, ToolMiddlewareService);
 contribution_plugin!(RunMiddlewarePlugin, RunMiddleware, RunMiddlewareService);
+contribution_plugin!(
+    MediaSourceResolverPlugin,
+    MediaSourceResolver,
+    MediaSourceResolverService
+);
 pub struct ContextContributorPlugin {
     id: String,
     implementation: Arc<dyn ContextContributor>,

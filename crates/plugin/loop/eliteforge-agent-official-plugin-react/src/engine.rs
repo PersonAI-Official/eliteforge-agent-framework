@@ -655,9 +655,10 @@ impl ModelExecutionRuntime<'_> {
                         }
                     }
                     ToolExecutionState::Finished(output) => {
-                        record.content = history_content(&output.content);
-                        record.structured = output.structured.clone();
-                        record.is_error = Some(output.is_error);
+                        let presented = output.for_presentation();
+                        record.content = history_content(&presented.content);
+                        record.structured = presented.structured;
+                        record.is_error = Some(presented.is_error);
                         record.result_reference = output.result_reference.as_ref().map(|r| {
                             HistoryContentBlock::Resource {
                                 uri: r.uri.clone(),

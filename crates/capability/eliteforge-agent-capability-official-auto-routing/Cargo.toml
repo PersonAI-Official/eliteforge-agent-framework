@@ -1,6 +1,6 @@
 [package]
 name = "eliteforge-agent-capability-official-auto-routing"
-description = "Provider-neutral implementations of conversation, text embedding, multimodal embedding and rerank automatic routing"
+description = "Capability pack composition for provider-neutral automatic routing plugins"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 eliteforge-agent-core = { path = "../../framework/eliteforge-agent-core" }
+eliteforge-agent-official-plugin-auto-routing = { path = "../../plugin/model/eliteforge-agent-official-plugin-auto-routing" }
 
 [dev-dependencies]
 serde_json.workspace = true

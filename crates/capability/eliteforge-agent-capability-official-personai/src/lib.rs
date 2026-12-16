@@ -125,7 +125,8 @@ impl CapabilityPack for PersonAiCapabilityPack {
                 .expect("empty model runtime is valid"),
         })];
         if let Some(routers) = &self.auto_routers {
-            plugins.push(Arc::new(eliteforge_agent_core::AutoRoutersPlugin(
+            plugins.push(Arc::new(eliteforge_agent_core::NamedAutoRoutersPlugin::new(
+                "capability.personai.auto-routers",
                 routers.clone(),
             )));
         }

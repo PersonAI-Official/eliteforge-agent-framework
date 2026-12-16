@@ -222,17 +222,21 @@ fn globset(patterns: &[String]) -> Result<GlobSet, ToolError> {
         if pattern.is_empty() || pattern.len() > 8192 {
             return Err(failed("invalid glob length"));
         }
+        let normalized = pattern
+            .strip_prefix("./")
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(pattern.as_str());
         builder.add(
-            GlobBuilder::new(pattern)
+            GlobBuilder::new(normalized)
                 .literal_separator(true)
                 .build()
                 .map_err(|error| failed(format!("invalid glob: {error}")))?,
         );
         // Like command-line file search, a basename glob applies at every depth.
         // Patterns containing a separator remain relative to the selected root.
-        if !pattern.contains('/') && !pattern.contains('\\') {
+        if !normalized.contains('/') && !normalized.contains('\\') {
             builder.add(
-                GlobBuilder::new(&format!("**/{pattern}"))
+                GlobBuilder::new(&format!("**/{normalized}"))
                     .literal_separator(true)
                     .build()
                     .map_err(|error| failed(format!("invalid glob: {error}")))?,
@@ -307,15 +311,18 @@ fn scan(
             filesystem.max_depth(input.max_depth).saturating_add(1),
         ));
     let excluded = excludes.clone();
-    let configured_root = root.root.clone();
+    let search_root = root.path.clone();
     builder.filter_entry(move |entry| {
-        entry.depth() == 0
-            || !excluded.is_match(
-                entry
-                    .path()
-                    .strip_prefix(&configured_root)
-                    .unwrap_or(entry.path()),
-            )
+        if entry.depth() == 0 {
+            return true;
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(&search_root)
+            .unwrap_or(entry.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        !excluded.is_match(&rel)
     });
     let started = Instant::now();
     let mut rows = Vec::new();
@@ -347,7 +354,21 @@ fn scan(
             continue;
         }
         let relative = filesystem.display(&root.root, entry.path());
-        if excludes.is_match(&relative) || (!patterns.is_empty() && !includes.is_match(&relative)) {
+        // Match globs relative to the selected search root even when authorized_roots
+        // causes display() to emit absolute paths; fall back to display path for
+        // explicit absolute patterns.
+        let match_path = entry
+            .path()
+            .strip_prefix(&root.path)
+            .unwrap_or(entry.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        if excludes.is_match(&match_path)
+            || excludes.is_match(&relative)
+            || (!patterns.is_empty()
+                && !includes.is_match(&match_path)
+                && !includes.is_match(&relative))
+        {
             continue;
         }
         // Revalidate after walking. This rejects symlink replacements before read.
@@ -493,5 +514,153 @@ fn scan(
 
 fn failed(message: impl Into<String>) -> ToolError {
     ToolError::Failed(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eliteforge_agent_core::{ModelInvocationOptions, RunLimits, ToolInputMode};
+    use eliteforge_agent_file_access::FileSystemToolsConfig;
+
+    fn setup_tree() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("src/nested")).expect("mkdirs");
+        fs::create_dir_all(dir.path().join("docs")).expect("mkdir docs");
+        fs::write(dir.path().join("root.rs"), "fn root() {}\n").expect("write root.rs");
+        fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+        fs::write(dir.path().join("src/nested/mod.rs"), "pub fn sub() {}\n").expect("write mod.rs");
+        fs::write(dir.path().join("docs/guide.md"), "# Guide\n").expect("write guide.md");
+        dir
+    }
+
+    async fn run_search(
+        config: FileSystemToolsConfig,
+        tool_name: &str,
+        args: Value,
+    ) -> Value {
+        let fs_root = FileSystemRoot::new(config);
+        let binding = bindings(fs_root)
+            .into_iter()
+            .find(|b| b.descriptor.call_name == tool_name)
+            .expect("tool binding");
+        assert_eq!(binding.descriptor.input_mode, ToolInputMode::Batch);
+        let run = ModelInvocationOptions::for_call(&RunLimits::default())
+            .expect("invocation options")
+            .run
+            .expect("run context");
+        let output = binding.executor.call(args, &run).await.expect("tool call");
+        output.structured.expect("structured output")
+    }
+
+    #[tokio::test]
+    async fn search_glob_matches_slash_patterns_with_authorized_roots() {
+        let dir = setup_tree();
+        let config = FileSystemToolsConfig::new(dir.path())
+            .with_authorized_roots([dir.path()]);
+
+        let direct = run_search(
+            config.clone(),
+            "search_glob",
+            json!({"patterns": ["src/*.rs"]}),
+        )
+        .await;
+        let paths: Vec<&str> = direct["paths"]
+            .as_array()
+            .expect("paths array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(paths.len(), 1, "expected only src/main.rs, got {paths:?}");
+        assert!(paths[0].ends_with("/src/main.rs"));
+
+        let recursive = run_search(
+            config.clone(),
+            "search_glob",
+            json!({"patterns": ["src/**/*.rs"]}),
+        )
+        .await;
+        let rec_paths: Vec<&str> = recursive["paths"]
+            .as_array()
+            .expect("paths array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(rec_paths.len(), 2, "expected 2 files, got {rec_paths:?}");
+        assert!(rec_paths.iter().any(|p| p.ends_with("/src/main.rs")));
+        assert!(rec_paths.iter().any(|p| p.ends_with("/src/nested/mod.rs")));
+
+        let dot_slash = run_search(
+            config.clone(),
+            "search_glob",
+            json!({"patterns": ["./docs/*.md"]}),
+        )
+        .await;
+        let doc_paths: Vec<&str> = dot_slash["paths"]
+            .as_array()
+            .expect("paths array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(doc_paths.len(), 1, "expected docs/guide.md, got {doc_paths:?}");
+        assert!(doc_paths[0].ends_with("/docs/guide.md"));
+    }
+
+    #[tokio::test]
+    async fn search_glob_matches_relative_to_selected_root_and_excludes() {
+        let dir = setup_tree();
+        let config = FileSystemToolsConfig::new(dir.path())
+            .with_authorized_roots([dir.path()]);
+
+        let scoped = run_search(
+            config.clone(),
+            "search_glob",
+            json!({"root": "src", "patterns": ["nested/*.rs"]}),
+        )
+        .await;
+        let scoped_paths: Vec<&str> = scoped["paths"]
+            .as_array()
+            .expect("paths array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(scoped_paths.len(), 1);
+        assert!(scoped_paths[0].ends_with("/src/nested/mod.rs"));
+
+        let excluded = run_search(
+            config,
+            "search_glob",
+            json!({"patterns": ["**/*.rs"], "exclude": ["src/nested/**"]}),
+        )
+        .await;
+        let exc_paths: Vec<&str> = excluded["paths"]
+            .as_array()
+            .expect("paths array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(exc_paths.len(), 2, "got {exc_paths:?}");
+        assert!(!exc_paths.iter().any(|p| p.ends_with("/src/nested/mod.rs")));
+    }
+
+    #[tokio::test]
+    async fn search_grep_glob_filter_matches_slash_patterns_with_authorized_roots() {
+        let dir = setup_tree();
+        let config = FileSystemToolsConfig::new(dir.path())
+            .with_authorized_roots([dir.path()]);
+
+        let res = run_search(
+            config,
+            "search_grep",
+            json!({"pattern": "fn", "glob": ["src/**/*.rs"], "mode": "files"}),
+        )
+        .await;
+        let paths: Vec<&str> = res["paths"]
+            .as_array()
+            .expect("paths array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(paths.len(), 2, "got {paths:?}");
+    }
 }
 

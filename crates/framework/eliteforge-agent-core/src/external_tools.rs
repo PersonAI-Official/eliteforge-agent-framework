@@ -132,3 +132,14 @@ pub struct ReferencedFile {
 }
 
 pub struct FileReferenceReaderService(pub std::sync::Arc<dyn FileReferenceReader>);
+
+/// Resolves deferred internal media URIs (such as `local-media:` or `artifact:`) into raw bytes
+/// immediately before model dispatch.
+#[crate::extension_point(adapter = crate::MediaSourceResolverPlugin, contribute)]
+#[async_trait::async_trait]
+pub trait MediaSourceResolver: Send + Sync {
+    fn supports(&self, uri: &str) -> bool;
+    async fn resolve(&self, uri: &str, run: &RunContext) -> Result<Vec<u8>, crate::AgentError>;
+}
+
+pub struct MediaSourceResolverService(pub std::sync::Arc<dyn MediaSourceResolver>);

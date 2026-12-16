@@ -151,13 +151,13 @@ let session = framework.transaction(async {
 
 ## 5. 长期记忆
 
-安装存储不等于自动保存所有对话为长期记忆。增加同版本 `eliteforge-agent-memory`；它提供 `MemoryContributor` 和 `MemoryTools`。
+安装存储不等于自动保存所有对话为长期记忆。增加同版本 `eliteforge-agent-official-plugin-memory`；它提供 `MemoryContributor` 和 `MemoryTools`。
 
 已有 `Arc<dyn LongTermMemory>` 时，装配函数可直接写成：
 
 ```rust
 use eliteforge_agent_core::*;
-use eliteforge_agent_memory::{MemoryContributor, MemoryTools};
+use eliteforge_agent_official_plugin_memory::{MemoryContributor, MemoryTools};
 use std::sync::Arc;
 
 fn memory_pack(

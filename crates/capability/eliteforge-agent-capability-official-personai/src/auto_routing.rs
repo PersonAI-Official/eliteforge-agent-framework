@@ -1,10 +1,10 @@
 //! PersonAI policies consume host metadata; they never read host storage directly.
-use eliteforge_agent_capability_official_auto_routing::{OrderedAutoRouter, StableAutoRouter};
 use eliteforge_agent_core::*;
+use eliteforge_agent_official_plugin_auto_routing::{OrderedAutoRouter, StableAutoRouter};
 
 pub const PERSONAI_QUALITY: &str = "personai.quality";
 pub const PERSONAI_PROVIDER: &str = "personai.provider";
-pub use eliteforge_agent_capability_official_auto_routing::RunScopedFailoverAutoRouter;
+pub use eliteforge_agent_official_plugin_auto_routing::RunScopedFailoverAutoRouter;
 
 #[derive(Clone, Copy, Default)]
 pub enum PersonAiAutoRouteSelection {
@@ -23,29 +23,15 @@ pub struct PersonAiAutoRouter {
 }
 impl PersonAiAutoRouter {
     /// Keep the current model first, then preserve/grow its context window
-    /// before considering a smaller one. Hosts supply immutable model data.
+    /// before considering a smaller one, without favouring any vendor.
     pub fn recovery_candidates(
         candidates: &[AutoRouteCandidate],
         current: &ModelRef,
         window: usize,
     ) -> Vec<AutoRouteCandidate> {
-        let mut pool = candidates.to_vec();
-        pool.sort_by_key(|candidate| {
-            let size = candidate.context_window_tokens.unwrap_or_default();
-            (
-                candidate.model != *current,
-                !is_personai(candidate),
-                if size == window {
-                    0
-                } else if size > window {
-                    1
-                } else {
-                    2
-                },
-                candidate.model.clone(),
-            )
-        });
-        pool
+        eliteforge_agent_official_plugin_auto_routing::recovery_candidates(
+            candidates, current, window,
+        )
     }
     pub fn candidates(&self, candidates: &[AutoRouteCandidate]) -> Vec<AutoRouteCandidate> {
         candidates
@@ -83,9 +69,6 @@ impl PersonAiAutoRouter {
             && pool.iter().any(|c| &c.model == previous)
         {
             return Ok(previous.clone());
-        }
-        if context.transient_failures == 0 && pool.iter().any(is_personai) {
-            pool.retain(is_personai);
         }
         if self.prefer_responses && pool.iter().any(|c| c.protocol == "openai.responses") {
             pool.sort_by_key(|c| c.protocol != "openai.responses");
@@ -129,12 +112,13 @@ macro_rules! implement {
 implement!(ChatAutoRouter);
 
 /// Direct text generation has its own candidate policy and no conversation
-/// assignment. Prefer declared Middle candidates, then Low candidates.
+/// assignment. Restrict PersonAI models to declared Middle/Low candidates
+/// without filtering out non-PersonAI models supplied by the host.
 #[derive(Default)]
 pub struct PersonAiTextGenerationAutoRouter;
 impl TextGenerationAutoRouter for PersonAiTextGenerationAutoRouter {
     fn candidates(&self, candidates: &[AutoRouteCandidate]) -> Vec<AutoRouteCandidate> {
-        personai_text_generation_candidates(candidates)
+        compatible_text_generation_candidates(candidates)
     }
     fn select(
         &self,
@@ -144,9 +128,35 @@ impl TextGenerationAutoRouter for PersonAiTextGenerationAutoRouter {
         TextGenerationAutoRouter::select(
             &OrderedAutoRouter,
             context,
-            &personai_text_generation_candidates(candidates),
+            &compatible_text_generation_candidates(candidates),
         )
     }
+}
+
+fn compatible_text_generation_candidates(
+    candidates: &[AutoRouteCandidate],
+) -> Vec<AutoRouteCandidate> {
+    let mut pool = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| {
+            !is_personai(candidate) || text_generation_quality_rank(candidate).is_some()
+        })
+        .collect::<Vec<_>>();
+    pool.sort_by_key(|(index, candidate)| {
+        if is_personai(candidate) {
+            (
+                text_generation_quality_rank(candidate).unwrap_or(u8::MAX),
+                Some(candidate.model.clone()),
+                *index,
+            )
+        } else {
+            (0, None, *index)
+        }
+    });
+    pool.into_iter()
+        .map(|(_, candidate)| candidate.clone())
+        .collect()
 }
 
 /// PersonAI supplies only explicitly declared Middle/Low chat models to the

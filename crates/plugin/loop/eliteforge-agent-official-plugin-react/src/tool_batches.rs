@@ -145,7 +145,7 @@ pub(crate) fn result_events(
             let call = assistant.tool_calls.iter().find(|c| c.id == id)?;
             Some(OutputEvent::ToolResult {
                 call: presented_call(call).unwrap_or_else(|| call.clone()),
-                output,
+                output: output.for_presentation(),
             })
         })
         .collect()
@@ -217,7 +217,7 @@ pub(crate) fn update_batch_history(
             record.tool_id = first.tool_id.clone();
         }
         let previous_status = record.status.clone();
-        let output = execution_batch_output(&children, terminal);
+        let output = execution_batch_output(&children, terminal).for_presentation();
         let content = history_content(&output.content);
         let changed = record.content != content || record.structured != output.structured;
         record.content = content;
@@ -351,7 +351,7 @@ pub(crate) fn interrupted_result_events(
         .into_iter()
         .map(|(call, output, _)| OutputEvent::ToolResult {
             call: presented_call(&call).unwrap_or(call),
-            output,
+            output: output.for_presentation(),
         })
         .collect()
 }
@@ -394,7 +394,7 @@ pub(crate) fn batch_snapshot_events(
                 tool_call_id: call.invocation_id,
                 tool_name: call.call_name,
                 arguments: call.arguments,
-                output: execution_batch_output(&children, false),
+                output: execution_batch_output(&children, false).for_presentation(),
             };
             Some(OutputEvent::ActivitySnapshot {
                 id: format!("tool-batch/{}", snapshot.tool_call_id),

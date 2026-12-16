@@ -82,4 +82,3 @@ router!(TextEmbeddingAutoRouter);
 router!(MultimodalEmbeddingAutoRouter);
 router!(RerankAutoRouter);
 router!(MultimodalRerankAutoRouter);
-

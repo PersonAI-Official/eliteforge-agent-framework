@@ -2,7 +2,7 @@
   "tools": {
     "media.read_image": {
       "name": "Media Read Image",
-      "description": "Read a scoped local image or attachment as native media; validates size and dimensions."
+      "description": "Read a scoped local image or attachment as native media; validates format, pixel count, and minimum dimensions (width >= 10px and height >= 10px)."
     },
     "media.read_pdf": {
       "name": "Media Read Pdf",

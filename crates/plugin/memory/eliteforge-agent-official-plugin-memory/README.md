@@ -1,6 +1,6 @@
 # Framework memory
 
-`eliteforge-agent-memory` owns long-term memory access, short-term block policy,
+`eliteforge-agent-official-plugin-memory` owns long-term memory access, short-term block policy,
 selection, source reads, projection writes and compaction. Context aggregation
 uses the Framework `DefaultContextAssembler`, rather than a second memory assembler. The host
 owns authorization, product records, storage transactions and UI metadata.

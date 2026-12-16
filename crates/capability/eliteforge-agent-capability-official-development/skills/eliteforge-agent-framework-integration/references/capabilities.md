@@ -142,7 +142,7 @@ let builder = builder
 
 ## 5. 自动模型路由
 
-官方包导出 `auto_routing`。以下函数要求宿主提供授权候选数据源：
+官方包导出 `auto_routing`（底层策略实现位于 `eliteforge-agent-official-plugin-auto-routing`，基于标准 `#[extension_point]` 插件注册，可在宿主容器内被后续启用的能力包覆盖并在禁用后自动回退）。以下函数要求宿主提供授权候选数据源：
 
 ```rust
 use eliteforge_agent_framework::{AutoRouteDataSource, AutoRouters};
@@ -162,7 +162,7 @@ fn routing_pack(source: Arc<dyn AutoRouteDataSource>) -> AutoRoutingCapabilityPa
 }
 ```
 
-安装 `builder.capability_pack(routing_pack(source))`。source 的候选必须已注册且在当前用户授权范围内；算法不负责生成账号凭据。`StableAutoRouter` 用稳定作用域分配，`RunScopedFailoverAutoRouter` 记录运行内失败候选。PersonAI 的质量筛选/协议偏好用其专属策略，不根据模型名字推断质量。
+安装 `builder.capability_pack(routing_pack(source))` 或直接安装 `.plugin(AutoRoutingPlugin::default())`。source 的候选必须已注册且在当前用户授权范围内；算法不负责生成账号凭据。`NeutralChatAutoRouter`、`StableAutoRouter`、`RoundRobinAutoRouter` 和 `RunScopedFailoverAutoRouter` 均为供应商中立策略；PersonAI 的质量筛选仅作用于 Person-AI 自身候选，不排斥其他供应商。
 
 显式模型、阶段规则和已有向量索引约束优先；向量路由不能悄悄改变已有 EmbeddingSpace。
 

@@ -1020,6 +1020,7 @@ name = "eliteforge-agent-capability-official-auto-routing"
 version = "1.0.13"
 dependencies = [
  "eliteforge-agent-core",
+ "eliteforge-agent-official-plugin-auto-routing",
  "serde_json",
 ]
 
@@ -1039,10 +1040,10 @@ dependencies = [
  "eliteforge-agent-context",
  "eliteforge-agent-core",
  "eliteforge-agent-framework",
- "eliteforge-agent-memory",
  "eliteforge-agent-official-plugin-agent-external",
  "eliteforge-agent-official-plugin-agui",
  "eliteforge-agent-official-plugin-goal",
+ "eliteforge-agent-official-plugin-memory",
  "eliteforge-agent-official-plugin-model-genai",
  "eliteforge-agent-official-plugin-otel",
  "eliteforge-agent-official-plugin-react",
@@ -1068,9 +1069,9 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "crab-serverapi",
- "eliteforge-agent-capability-official-auto-routing",
  "eliteforge-agent-core",
  "eliteforge-agent-framework",
+ "eliteforge-agent-official-plugin-auto-routing",
  "eliteforge-agent-official-plugin-tools-discovery",
  "eliteforge-agent-plugin-core",
  "futures",
@@ -1222,19 +1223,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eliteforge-agent-memory"
-version = "1.0.13"
-dependencies = [
- "async-trait",
- "eliteforge-agent-context",
- "eliteforge-agent-core",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
-]
-
-[[package]]
 name = "eliteforge-agent-model-protocols"
 version = "1.0.13"
 dependencies = [
@@ -1289,6 +1277,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "eliteforge-agent-official-plugin-auto-routing"
+version = "1.0.13"
+dependencies = [
+ "async-trait",
+ "eliteforge-agent-core",
+ "serde_json",
+]
+
+[[package]]
 name = "eliteforge-agent-official-plugin-connector-gitee"
 version = "1.0.13"
 dependencies = [
@@ -1329,6 +1326,19 @@ dependencies = [
  "eliteforge-agent-framework",
  "serde",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "eliteforge-agent-official-plugin-memory"
+version = "1.0.13"
+dependencies = [
+ "async-trait",
+ "eliteforge-agent-context",
+ "eliteforge-agent-core",
+ "serde",
+ "serde_json",
+ "sha2",
  "tokio",
 ]
 

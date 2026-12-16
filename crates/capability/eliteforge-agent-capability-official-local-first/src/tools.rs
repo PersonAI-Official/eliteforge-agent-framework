@@ -12,10 +12,17 @@ pub use eliteforge_agent_official_plugin_tools_mcp::{
     McpConfig, McpDeclarationFactoryPlugin, McpToolsPlugin, McpTransport,
 };
 
+pub use eliteforge_agent_context::{
+    DEFAULT_ARTIFACT_READ_CALL_NAME, DEFAULT_ARTIFACT_READ_TOOL_ID, TOOL_OUTPUT_OFFLOAD_PLUGIN_ID,
+    ToolOutputOffloadConfig, ToolOutputOffloadPlugin,
+};
 #[cfg(feature = "discovery")]
 pub use eliteforge_agent_official_plugin_tools_discovery::ToolDiscoveryPlugin;
 #[cfg(feature = "media")]
-pub use eliteforge_agent_official_plugin_tools_media::MediaToolsConfig;
+pub use eliteforge_agent_official_plugin_tools_media::{
+    MediaScopeProvider, MediaToolsConfig, MediaToolsPlugin, local_media_resolver,
+    scoped_local_media_resolver,
+};
 #[cfg(feature = "web")]
 pub use eliteforge_agent_official_plugin_tools_web::WebToolsPlugin;
 
@@ -47,6 +54,7 @@ pub const MCP_TOOLS_PACK: &str = "framework.tool-pack.mcp";
 pub const HUMAN_INTERACTION_PACK: &str = "framework.tool-pack.human";
 pub const AGENT_COLLABORATION_PACK: &str = "framework.tool-pack.agent-collaboration";
 pub const TOOL_DISCOVERY_PACK: &str = "framework.tool-pack.discovery";
+pub const TOOL_OUTPUT_OFFLOAD_PACK: &str = "framework.tool-pack.artifact-offload";
 
 /// Choose the local tool groups granted to one Agent. An empty selection grants
 /// no local tools. The existing individual packs remain available for callers
@@ -116,6 +124,14 @@ pub fn web_tools_pack(plugin: WebToolsPlugin) -> CapabilityPackBuilder<()> {
 pub fn media_tools_pack(config: MediaToolsConfig) -> CapabilityPackBuilder<()> {
     let plugin = eliteforge_agent_official_plugin_tools_media::MediaToolsPlugin::new(config);
     CapabilityPackBuilder::new(MEDIA_TOOLS_PACK, ())
+        .plugin_factory(ConfiguredPluginFactory::from_config(plugin))
+}
+
+/// Automatic tool output offloading (`64 KiB` text threshold, `0` base64 media threshold),
+/// `artifact_read`, `ArtifactMediaResolver`, and lazy `MediaHydrator`.
+pub fn tool_output_offload_pack(config: ToolOutputOffloadConfig) -> CapabilityPackBuilder<()> {
+    let plugin = ToolOutputOffloadPlugin::new(config);
+    CapabilityPackBuilder::new(TOOL_OUTPUT_OFFLOAD_PACK, ())
         .plugin_factory(ConfiguredPluginFactory::from_config(plugin))
 }
 

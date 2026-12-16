@@ -1,6 +1,7 @@
 //! AG-UI presentation plugin. HTTP routing, authorization and durable replay
 //! belong to the host; this crate supplies typed events and SSE frames.
 mod adapter;
+mod compact;
 use adapter::Adapter;
 use async_trait::async_trait;
 use eliteforge_agent_core::*;
@@ -180,11 +181,19 @@ impl Channel {
         if !relevant(&event.event) {
             return;
         }
-        if !fits(event, self.max_event_bytes) {
+        let compacted;
+        let event = if fits(event, self.max_event_bytes) {
+            event
+        } else if let Some(candidate) =
+            crate::compact::compact_envelope(event, self.max_event_bytes)
+        {
+            compacted = candidate;
+            &compacted
+        } else {
             *self.failure.lock().unwrap_or_else(|e| e.into_inner()) = Some("AGUI_EVENT_TOO_LARGE");
             state.sender.take();
             return;
-        }
+        };
         match state
             .sender
             .as_ref()
@@ -253,10 +262,10 @@ impl AgUiStream {
                     // a rejected event must not lose already-open message ends.
                     let mut candidate = self.adapter.clone();
                     match candidate.push(event) {
-                        Ok(events) => {
-                            if events
-                                .iter()
-                                .all(|event| fits(event, self.adapter.options.max_event_bytes))
+                        Ok(mut events) => {
+                            let limit = self.adapter.options.max_event_bytes;
+                            if events.iter().all(|event| fits(event, limit))
+                                || crate::compact::compact_agui_events(&mut events, limit)
                             {
                                 self.pending.extend(events);
                                 self.adapter = candidate;
