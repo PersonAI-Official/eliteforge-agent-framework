@@ -773,7 +773,10 @@ impl Plugin for ManagedMcpPlugin {
         &self.id
     }
     fn dependencies(&self) -> Vec<String> {
-        vec![self.runtime_id.clone(), MCP_DECLARATION_FACTORY_PLUGIN_ID.into()]
+        vec![
+            self.runtime_id.clone(),
+            MCP_DECLARATION_FACTORY_PLUGIN_ID.into(),
+        ]
     }
     async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
         let instance = self.runtime.instance()?;
@@ -783,16 +786,29 @@ impl Plugin for ManagedMcpPlugin {
                     self.runtime.selection.pack.path.join(
                         safe_relative(program).map_err(|e| PluginError::message(e.to_string()))?,
                     );
-                (Some(program), instance.data_directory().map_err(|e| PluginError::message(e.to_string()))?)
+                (
+                    Some(program),
+                    instance
+                        .data_directory()
+                        .map_err(|e| PluginError::message(e.to_string()))?,
+                )
             }
-            McpDeclarationTransport::Http { .. } => (None, instance.data_directory().map_err(|e| PluginError::message(e.to_string()))?),
+            McpDeclarationTransport::Http { .. } => (
+                None,
+                instance
+                    .data_directory()
+                    .map_err(|e| PluginError::message(e.to_string()))?,
+            ),
         };
         let namespace = format!("p_{}", &crate::manager::hash(self.id.as_bytes())[..16]);
         let factory = context
             .services()
             .get::<McpDeclarationFactoryService>()
             .ok_or_else(|| PluginError::message("MCP declaration factory plugin is missing"))?;
-        let plugin = factory.0.create(&self.id, &self.declaration, program, current_dir, namespace)?;
+        let plugin =
+            factory
+                .0
+                .create(&self.id, &self.declaration, program, current_dir, namespace)?;
         plugin.install(context).await
     }
 }

@@ -185,10 +185,7 @@ impl ServerProcess {
     }
 
     pub async fn exited(&mut self) -> Option<i32> {
-        match (&mut self.exit_rx).await {
-            Ok(code) => code,
-            Err(_) => None,
-        }
+        (&mut self.exit_rx).await.unwrap_or_default()
     }
 
     pub fn terminate(&mut self) {

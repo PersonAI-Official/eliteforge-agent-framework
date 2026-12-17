@@ -1,5 +1,5 @@
-use eliteforge_agent_core::*;
 use async_trait::async_trait;
+use eliteforge_agent_core::*;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -213,8 +213,12 @@ impl AgentLoop for ExternalAgentLoop {
             counter.record_opaque();
         }
         let events = ExternalEvents::new(context);
+        // The checkpoint carries only the loop cursor. Conversation, history
+        // and tool records commit next to it as an explicit delta: the user
+        // turn, the running assistant segment and its step now; the finalized
+        // message, step and observed tool calls when the run terminates.
         let mut durable = if let Some(store) = &services.state {
-            let mut checkpoint = Checkpoint::new(
+            let checkpoint = Checkpoint::new(
                 context.run_id,
                 &request.session_id,
                 "external",
@@ -222,13 +226,14 @@ impl AgentLoop for ExternalAgentLoop {
                 serde_json::json!({"dispatched":true}),
             )
             .with_execution_scope(request.scope())
+            .with_branch(
+                request
+                    .conversation_branch
+                    .clone()
+                    .unwrap_or_else(|| "main".into()),
+            )
             .with_host_metadata(request);
-            checkpoint.history.messages.push(
-                HistoryMessage::user(context.run_id, &request.input)
-                    .with_annotations(request.annotations.clone())
-                    .with_provenance(request.message_provenance.clone()),
-            );
-            checkpoint.history.steps.push(HistoryStep {
+            let step = HistoryStep {
                 id: events.message_id.clone(),
                 run_id: context.run_id,
                 sequence: 1,
@@ -239,8 +244,9 @@ impl AgentLoop for ExternalAgentLoop {
                 usage: None,
                 started_at_ms: unix_time_ms(),
                 finished_at_ms: None,
-            });
-            checkpoint.history.messages.push(HistoryMessage {
+                detail: None,
+            };
+            let message = HistoryMessage {
                 annotations: Vec::new(),
                 requested_skills: Vec::new(),
                 id: events.message_id.clone(),
@@ -254,11 +260,27 @@ impl AgentLoop for ExternalAgentLoop {
                 structured: None,
                 status: HistoryStatus::Running,
                 created_at_ms: unix_time_ms(),
-            });
+            };
+            let user = HistoryMessage::user(context.run_id, &request.input)
+                .with_annotations(request.annotations.clone())
+                .with_provenance(request.message_provenance.clone());
+            let user_context = user.model_message();
+            let message_context = message.model_message();
+            let delta = RunCommitDelta {
+                messages: vec![
+                    RunMessage::in_context(user, user_context),
+                    RunMessage::in_context(message.clone(), message_context),
+                ],
+                steps: vec![step.clone()],
+                tool_calls: Vec::new(),
+                interactions: Vec::new(),
+            };
             let previous = store
                 .latest_scope(&request.session_id, request.scope())
                 .await?;
-            let checkpoint = store.create(checkpoint, previous.map(|p| p.run_id)).await?;
+            let checkpoint = store
+                .create(checkpoint, delta, previous.map(|p| p.run_id))
+                .await?;
             let ttl = std::time::Duration::from_secs(30);
             let lease = store.claim(context.run_id, RunId::new_v4(), ttl).await?;
             let guard = eliteforge_agent_run_support::ExecutionLeaseGuard::new(
@@ -268,7 +290,7 @@ impl AgentLoop for ExternalAgentLoop {
                 request.limits.cleanup_timeout,
                 context.clone(),
             );
-            Some((store.clone(), checkpoint, lease, guard))
+            Some((store.clone(), checkpoint, step, message, lease, guard))
         } else {
             None
         };
@@ -303,8 +325,7 @@ impl AgentLoop for ExternalAgentLoop {
             permit.release_unspent();
             context.persist_budget().await?;
         }
-        if let Some((store, mut checkpoint, lease, guard)) = durable.take() {
-            let message = &mut checkpoint.history.messages[1];
+        if let Some((store, mut checkpoint, mut step, mut message, lease, guard)) = durable.take() {
             let reasoning = events
                 .reasoning
                 .lock()
@@ -321,7 +342,7 @@ impl AgentLoop for ExternalAgentLoop {
                     message.structured = result.structured.clone();
                     message.status = HistoryStatus::Completed;
                     checkpoint.status = ExecutionStatus::Completed;
-                    checkpoint.history.steps[0].usage = Some((&result.usage).into());
+                    step.usage = Some((&result.usage).into());
                 }
                 Err(error) => {
                     message.content.push(HistoryContentBlock::Text {
@@ -339,21 +360,40 @@ impl AgentLoop for ExternalAgentLoop {
                     };
                 }
             }
-            checkpoint.history.steps[0].status = match checkpoint.status {
+            step.status = match checkpoint.status {
                 ExecutionStatus::Completed => HistoryStatus::Completed,
                 ExecutionStatus::Cancelled => HistoryStatus::Interrupted,
                 _ => HistoryStatus::Failed,
             };
-            checkpoint.history.steps[0].finished_at_ms = Some(unix_time_ms());
-            checkpoint.history.tool_invocations = events
+            step.finished_at_ms = Some(unix_time_ms());
+            let mut tools = events
                 .tools
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            for tool in &mut checkpoint.history.tool_invocations {
+            for tool in &mut tools {
                 finalize_external_tool_observation(tool);
             }
-            let saved = store.commit(&lease, checkpoint.revision, checkpoint).await;
+            // External observations are opaque to the model: the external
+            // runtime owns its context, so calls carry no model result.
+            let delta = RunCommitDelta {
+                messages: vec![RunMessage::in_context(
+                    message.clone(),
+                    message.model_message(),
+                )],
+                steps: vec![step],
+                tool_calls: tools
+                    .into_iter()
+                    .map(|record| RunToolCall {
+                        record,
+                        model_result: None,
+                    })
+                    .collect(),
+                interactions: Vec::new(),
+            };
+            let saved = store
+                .commit(&lease, checkpoint.revision, checkpoint, delta)
+                .await;
             let released = guard.close().await;
             saved?;
             released?;

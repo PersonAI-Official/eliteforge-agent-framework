@@ -329,4 +329,3 @@ pub trait SqliteExtensionHost {
         config: ExtensionConfig,
     ) -> Result<ExtensionReport, ExtensionError>;
 }
-

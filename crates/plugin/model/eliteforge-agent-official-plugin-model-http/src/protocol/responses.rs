@@ -2,8 +2,8 @@ use serde_json::{Value, json};
 
 use crate::{
     AgentMessage, AgentMessagePart, AgentModelConfig, AgentModelProtocol, ModelFinish,
-    ModelOutputItem, ModelRequest, ModelResponse, ModelStreamEvent, ModelStreamEventKind, ModelTokenUsage, ToolCall,
-    responses_function_call_item_json, responses_input_item_json,
+    ModelOutputItem, ModelRequest, ModelResponse, ModelStreamEvent, ModelStreamEventKind,
+    ModelTokenUsage, ToolCall, responses_function_call_item_json, responses_input_item_json,
 };
 
 use super::{content::*, registry::ModelProtocolAdapter, usage::parse_responses_usage};
@@ -138,25 +138,60 @@ fn responses_input_value(messages: &[AgentMessage], supports_developer_role: boo
 
 fn parse_responses_stream_event(body: &Value) -> Option<ModelStreamEvent> {
     let event_type = body.get("type").and_then(Value::as_str).unwrap_or_default();
-    if matches!(event_type, "response.output_item.added" | "response.output_item.done") {
+    if matches!(
+        event_type,
+        "response.output_item.added" | "response.output_item.done"
+    ) {
         let item = body.get("item")?;
         let item_type = item.get("type").and_then(Value::as_str);
         if matches!(item_type, Some("function_call" | "custom_tool_call")) {
-            return Some(ModelStreamEvent { kind: ModelStreamEventKind::ToolBoundary, delta: if event_type.ends_with(".added") { item.get("name").and_then(Value::as_str).unwrap_or_default().to_owned() } else { String::new() },
-                output_index: body.get("output_index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()),
-                item_id: item.get("id").and_then(Value::as_str).map(str::to_owned), phase: None });
+            return Some(ModelStreamEvent {
+                kind: ModelStreamEventKind::ToolBoundary,
+                delta: if event_type.ends_with(".added") {
+                    item.get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    String::new()
+                },
+                output_index: body
+                    .get("output_index")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| usize::try_from(v).ok()),
+                item_id: item.get("id").and_then(Value::as_str).map(str::to_owned),
+                phase: None,
+            });
         }
-        if item_type != Some("message") { return None; }
+        if item_type != Some("message") {
+            return None;
+        }
         return Some(ModelStreamEvent {
-            kind: if event_type.ends_with(".added") { ModelStreamEventKind::MessageStart } else { ModelStreamEventKind::MessageEnd },
-            delta: if event_type.ends_with(".done") { item.get("content").and_then(text_from_content).unwrap_or_default() } else { String::new() },
-            output_index: body.get("output_index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()),
+            kind: if event_type.ends_with(".added") {
+                ModelStreamEventKind::MessageStart
+            } else {
+                ModelStreamEventKind::MessageEnd
+            },
+            delta: if event_type.ends_with(".done") {
+                item.get("content")
+                    .and_then(text_from_content)
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            },
+            output_index: body
+                .get("output_index")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok()),
             item_id: item.get("id").and_then(Value::as_str).map(str::to_owned),
             phase: item.get("phase").and_then(Value::as_str).map(str::to_owned),
         });
     }
     let mut event = match event_type {
-        "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => body.get("delta").and_then(Value::as_str).map(ModelStreamEvent::tool_call_delta),
+        "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => body
+            .get("delta")
+            .and_then(Value::as_str)
+            .map(ModelStreamEvent::tool_call_delta),
         "response.output_text.delta" | "response.refusal.delta" => body
             .get("delta")
             .and_then(Value::as_str)
@@ -171,8 +206,14 @@ fn parse_responses_stream_event(body: &Value) -> Option<ModelStreamEvent> {
             .map(|text| ModelStreamEvent::reasoning_summary_delta(text.to_owned())),
         _ => None,
     }?;
-    event.output_index = body.get("output_index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
-    event.item_id = body.get("item_id").and_then(Value::as_str).map(str::to_owned);
+    event.output_index = body
+        .get("output_index")
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok());
+    event.item_id = body
+        .get("item_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     if event.delta.is_empty() {
         None
     } else {
@@ -195,7 +236,10 @@ fn parse_responses_response(body: &Value) -> Option<ModelResponse> {
         let mut output_items = Vec::new();
         for (output_index, item) in output.iter().enumerate() {
             if let Some(tool_call) = parse_responses_tool_call(item) {
-                output_items.push(ModelOutputItem::ToolCall { output_index, call: tool_call.clone() });
+                output_items.push(ModelOutputItem::ToolCall {
+                    output_index,
+                    call: tool_call.clone(),
+                });
                 parts.push(AgentMessagePart::ToolCall {
                     call_id: tool_call.call_id,
                     tool_name: tool_call.tool_name,
@@ -217,7 +261,10 @@ fn parse_responses_response(body: &Value) -> Option<ModelResponse> {
                 continue;
             }
             if let Some(summary) = parse_responses_reasoning_summary(item) {
-                output_items.push(ModelOutputItem::ReasoningSummary { output_index, text: summary.clone() });
+                output_items.push(ModelOutputItem::ReasoningSummary {
+                    output_index,
+                    text: summary.clone(),
+                });
                 parts.push(AgentMessagePart::ReasoningSummary { text: summary });
             }
         }
@@ -250,7 +297,9 @@ fn parse_responses_response(body: &Value) -> Option<ModelResponse> {
             );
             let mut calls = response.tool_calls().into_iter();
             for item in &mut output_items {
-                if let ModelOutputItem::ToolCall { call, .. } = item && let Some(normalized) = calls.next() {
+                if let ModelOutputItem::ToolCall { call, .. } = item
+                    && let Some(normalized) = calls.next()
+                {
                     *call = normalized;
                 }
             }
@@ -317,4 +366,3 @@ fn parse_responses_reasoning_summary(item: &Value) -> Option<String> {
     }
     item.get("summary").and_then(text_from_content)
 }
-

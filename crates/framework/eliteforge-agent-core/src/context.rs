@@ -119,10 +119,10 @@ pub trait ContextContributor: Send + Sync {
     /// Explicit semantics take precedence for coordinated or custom sources.
     fn resolved_layout_metadata(&self) -> ContextBlockMetadata {
         let mut metadata = self.layout_metadata();
-        if metadata.compression.id.is_empty() {
-            if let Some(config) = self.default_block_config() {
-                metadata.compression = config.reducer.metadata();
-            }
+        if metadata.compression.id.is_empty()
+            && let Some(config) = self.default_block_config()
+        {
+            metadata.compression = config.reducer.metadata();
         }
         metadata
     }
@@ -1237,8 +1237,8 @@ impl DefaultContextAssembler {
                         .is_none_or(|(id, _)| *id != config.id)
                 {
                     cache_source = Some(block.clone());
-                    if let Some(cache) = &self.reduction_cache {
-                        if let Some(messages) = cache
+                    if let Some(cache) = &self.reduction_cache
+                        && let Some(messages) = cache
                             .load(&ContextReductionCacheInput {
                                 history: input.history,
                                 model: input.model,
@@ -1246,26 +1246,25 @@ impl DefaultContextAssembler {
                                 config,
                             })
                             .await?
-                        {
-                            validate_messages(&messages).map_err(ContextError::from)?;
-                            if messages.iter().any(|message| {
-                                message.role != Role::User
-                                    || !message.tool_calls.is_empty()
-                                    || message.tool_call_id.is_some()
-                                    || message.tool_result.is_some()
-                                    || message.model_context.is_some()
-                            }) {
-                                return Err(AgentError::InvalidConfiguration(
-                                    "cached context must remain data".into(),
-                                ));
-                            }
-                            block.messages = messages;
-                            validate_contribution(
-                                &block,
-                                self.max_source_messages,
-                                self.max_source_bytes,
-                            )?;
+                    {
+                        validate_messages(&messages).map_err(ContextError::from)?;
+                        if messages.iter().any(|message| {
+                            message.role != Role::User
+                                || !message.tool_calls.is_empty()
+                                || message.tool_call_id.is_some()
+                                || message.tool_result.is_some()
+                                || message.model_context.is_some()
+                        }) {
+                            return Err(AgentError::InvalidConfiguration(
+                                "cached context must remain data".into(),
+                            ));
                         }
+                        block.messages = messages;
+                        validate_contribution(
+                            &block,
+                            self.max_source_messages,
+                            self.max_source_bytes,
+                        )?;
                     }
                 }
                 report.source_version = block.source_version.clone();
@@ -1661,22 +1660,21 @@ impl DefaultContextAssembler {
                     output = block.messages.clone();
                 }
                 ensure_context_fits(&output, budget, input.model, input.estimator).await?;
-                if output != block.messages {
-                    if let (Some(cache), Some(source)) =
+                if output != block.messages
+                    && let (Some(cache), Some(source)) =
                         (&self.reduction_cache, &cache_sources[position])
-                    {
-                        cache
-                            .save(
-                                &ContextReductionCacheInput {
-                                    history: input.history,
-                                    model: input.model,
-                                    block: source,
-                                    config,
-                                },
-                                &output,
-                            )
-                            .await?;
-                    }
+                {
+                    cache
+                        .save(
+                            &ContextReductionCacheInput {
+                                history: input.history,
+                                model: input.model,
+                                block: source,
+                                config,
+                            },
+                            &output,
+                        )
+                        .await?;
                 }
                 Ok(output)
             };
@@ -1860,7 +1858,9 @@ async fn allocate_for_reduction(
                         .saturating_mul(p.trigger_ratio_bps as usize)
                         / 10_000
         });
-        if config.id == HISTORY_BLOCK && trigger.is_some() {
+        if config.id == HISTORY_BLOCK
+            && let Some(trigger) = &trigger
+        {
             let protected = if let Some(source) = &sources[index] {
                 let newest = source
                     .messages
@@ -1880,7 +1880,7 @@ async fn allocate_for_reduction(
             };
             let target = tokens[index]
                 .min(nominal.max_tokens)
-                .saturating_mul(trigger.unwrap().target_ratio_bps as usize)
+                .saturating_mul(trigger.target_ratio_bps as usize)
                 / 10_000;
             reserved = reserved.saturating_add(protected.max(target));
         } else if let Some(trigger) = trigger {

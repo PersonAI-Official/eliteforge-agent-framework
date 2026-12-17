@@ -72,21 +72,7 @@ impl GoalService {
             prior.status = GoalStatus::Paused;
             prior.reason = Some("run_limit".into());
         }
-        self.save(prior, expected, "GOAL_UPDATED", Value::Null)
-            .await
-    }
-
-    async fn save(
-        &self,
-        goal: GoalRecord,
-        expected: u64,
-        kind: &str,
-        payload: Value,
-    ) -> Result<GoalRecord, StateError> {
-        let mut event = SessionEvent::new(&goal.session_id, kind, payload);
-        event.goal_id = Some(goal.id.clone());
-        event.run_id = goal.last_run_id;
-        self.0.update_goal(goal, expected, event).await
+        self.0.update_goal(prior, expected).await
     }
 
     pub async fn transition(
@@ -112,13 +98,7 @@ impl GoalService {
         goal.status = status;
         goal.reason = reason;
         goal.required_input = None;
-        self.save(
-            goal,
-            expected,
-            "GOAL_STATE_CHANGED",
-            serde_json::to_value(status).map_err(|error| StateError::Invalid(error.to_string()))?,
-        )
-        .await
+        self.0.update_goal(goal, expected).await
     }
 
     pub async fn decide(
@@ -170,16 +150,11 @@ impl GoalService {
         goal.required_input = decision.required_input.clone();
         goal.progress = decision.progress.clone();
         goal.last_run_id = Some(run);
-        goal.last_decision = Some(decision.clone());
+        goal.last_decision = Some(decision);
         goal.consecutive_failures = 0;
-        self.save(
-            goal,
-            expected,
-            "GOAL_JUDGED",
-            serde_json::to_value(decision)
-                .map_err(|error| StateError::Invalid(error.to_string()))?,
-        )
-        .await
+        // The changed `last_run_id` with a decision is the judgement record;
+        // the store rejects judging the same run twice.
+        self.0.update_goal(goal, expected).await
     }
 
     pub async fn judgement_failed(
@@ -196,9 +171,8 @@ impl GoalService {
         if goal.consecutive_failures >= 3 {
             goal.status = GoalStatus::Paused;
         }
-        goal.reason = Some(reason.clone());
-        self.save(goal, expected, "GOAL_JUDGE_FAILED", Value::String(reason))
-            .await
+        goal.reason = Some(reason);
+        self.0.update_goal(goal, expected).await
     }
 }
 

@@ -21,6 +21,3 @@ crab-serverapi = { git = "https://gitee.com/person-ai/person-ai-index-rust-sdk.g
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
-
-rsa = "0.9"
-rand = "0.8"

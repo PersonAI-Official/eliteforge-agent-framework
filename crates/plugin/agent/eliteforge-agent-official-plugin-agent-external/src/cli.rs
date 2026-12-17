@@ -49,8 +49,13 @@ impl ExternalCli {
     pub fn with_working_directory(mut self, directory: String) -> Self {
         let directory = std::path::PathBuf::from(directory);
         let directory = if directory.is_relative() {
-            self.working_directory.as_ref().map(|base| Path::new(base).join(&directory)).unwrap_or(directory)
-        } else { directory };
+            self.working_directory
+                .as_ref()
+                .map(|base| Path::new(base).join(&directory))
+                .unwrap_or(directory)
+        } else {
+            directory
+        };
         self.working_directory = Some(directory.to_string_lossy().into_owned());
         self
     }
@@ -60,7 +65,10 @@ impl ExternalCli {
         self
     }
 
-    pub fn with_dsh_options(mut self, options: crate::DshCliOptions) -> Self { self.dsh_options = options; self }
+    pub fn with_dsh_options(mut self, options: crate::DshCliOptions) -> Self {
+        self.dsh_options = options;
+        self
+    }
 
     pub fn with_opencode_options(mut self, options: crate::OpenCodeOptions) -> Self {
         self.opencode_options = options;
@@ -102,7 +110,17 @@ impl ExternalCli {
             );
         }
         if self.kind == SystemAgentCliKind::Dsh {
-            return crate::dsh::invoke(&self.command_name, self.working_directory.as_deref(), &self.dsh_options, self.reasoning_effort.as_deref(), self.auto_approve, self.non_interactive, context, sink.unwrap_or_else(|| std::sync::Arc::new(|_| {}))).await;
+            return crate::dsh::invoke(
+                &self.command_name,
+                self.working_directory.as_deref(),
+                &self.dsh_options,
+                self.reasoning_effort.as_deref(),
+                self.auto_approve,
+                self.non_interactive,
+                context,
+                sink.unwrap_or_else(|| std::sync::Arc::new(|_| {})),
+            )
+            .await;
         }
         if self.kind == SystemAgentCliKind::OpenCode {
             let mut options = self.opencode_options.clone();
@@ -221,11 +239,9 @@ impl ExternalCli {
         })?;
 
         let mut tree =
-            eliteforge_agent_process::ProcessTree::attach(
-                child.id().ok_or_else(|| {
-                    TransportError::Failed("CLI child has no process identity".into())
-                })?,
-            )
+            eliteforge_agent_process::ProcessTree::attach(child.id().ok_or_else(|| {
+                TransportError::Failed("CLI child has no process identity".into())
+            })?)
             .map_err(|error| {
                 TransportError::Failed(format!("CLI process ownership failed: {error}"))
             })?;

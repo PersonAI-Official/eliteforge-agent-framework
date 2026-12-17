@@ -84,13 +84,16 @@ pub(crate) fn expand_calls(
     Ok(expanded)
 }
 
-/// One provider result per original call; child IDs belong only to execution,
-/// audit and interaction records, never to the provider transcript.
-fn grouped_results(completed: &[(&ToolExecution, ToolOutput)]) -> Vec<(String, ToolOutput)> {
+/// One provider result per original call: (durable invocation id, provider
+/// call id, output, batch parent). Child IDs belong only to execution, audit
+/// and interaction records, never to the provider transcript.
+fn grouped_results(
+    completed: &[(&ToolExecution, ToolOutput)],
+) -> Vec<(RunId, String, ToolOutput, bool)> {
     let mut results = Vec::new();
     let mut seen = HashSet::new();
     for (execution, output) in completed {
-        let (id, output) = if let Some(item) = &execution.batch_item {
+        let (invocation, id, output) = if let Some(item) = &execution.batch_item {
             if !seen.insert(&item.parent_call_id) {
                 continue;
             }
@@ -100,38 +103,47 @@ fn grouped_results(completed: &[(&ToolExecution, ToolOutput)]) -> Vec<(String, T
                     .filter(|i| i.parent_call_id == item.parent_call_id)
                     .map(|i| ToolBatchItemResult::finished(i.clone(), output))
             });
-            (item.parent_call_id.clone(), tool_batch_output(items))
+            (
+                item.parent_invocation_id,
+                item.parent_call_id.clone(),
+                tool_batch_output(items),
+            )
         } else {
-            (execution.call.id.clone(), output.clone())
+            (
+                execution.invocation_id,
+                execution.call.id.clone(),
+                output.clone(),
+            )
         };
-        results.push((id, output));
+        results.push((invocation, id, output, execution.batch_item.is_some()));
     }
     results
 }
 
-pub(crate) fn result_messages(completed: &[(&ToolExecution, ToolOutput)]) -> Vec<Message> {
+/// The exact `Role::Tool` message the model receives for one provider call.
+fn result_message(call_id: &str, output: &ToolOutput, batch: bool) -> Message {
+    let mut message = Message::tool(call_id, output.content.clone());
+    message.tool_result = Some(ToolResultMetadata {
+        is_error: output.is_error,
+        // Batch content already contains the complete compact model result.
+        // Full structured data belongs to events/history; including it
+        // here repeats results and injects audit IDs/media into prompts.
+        structured: if batch {
+            None
+        } else {
+            output.structured.clone()
+        },
+        result_reference: output.result_reference.clone(),
+    });
+    message
+}
+
+/// Model results keyed by durable invocation identity, for `RunToolCall`.
+/// Callers pass only executions in their final processed state.
+pub(crate) fn model_results(completed: &[(&ToolExecution, ToolOutput)]) -> Vec<(RunId, Message)> {
     grouped_results(completed)
         .into_iter()
-        .map(|(id, output)| {
-            let mut message = Message::tool(id.clone(), output.content);
-            message.tool_result = Some(ToolResultMetadata {
-                is_error: output.is_error,
-                // Batch content already contains the complete compact model result.
-                // Full structured data belongs to events/history; including it
-                // here repeats results and injects audit IDs/media into prompts.
-                structured: if completed.iter().any(|(e, _)| {
-                    e.batch_item
-                        .as_ref()
-                        .is_some_and(|b| b.parent_call_id == id)
-                }) {
-                    None
-                } else {
-                    output.structured
-                },
-                result_reference: output.result_reference,
-            });
-            message
-        })
+        .map(|(invocation, id, output, batch)| (invocation, result_message(&id, &output, batch)))
         .collect()
 }
 
@@ -141,7 +153,7 @@ pub(crate) fn result_events(
 ) -> Vec<OutputEvent> {
     grouped_results(completed)
         .into_iter()
-        .filter_map(|(id, output)| {
+        .filter_map(|(_, id, output, _)| {
             let call = assistant.tool_calls.iter().find(|c| c.id == id)?;
             Some(OutputEvent::ToolResult {
                 call: presented_call(call).unwrap_or_else(|| call.clone()),
@@ -151,9 +163,21 @@ pub(crate) fn result_events(
         .collect()
 }
 
+/// Model results of a stopped batch keyed by durable invocation identity.
+/// Original provider call IDs remain paired, even when some children never ran.
+pub(crate) fn interrupted_results(
+    assistant: &Message,
+    executions: &[ToolExecution],
+) -> Vec<(RunId, Message)> {
+    stopped_results(assistant, executions)
+        .into_iter()
+        .map(|(call, output, batch)| (call.invocation_id, result_message(&call.id, &output, batch)))
+        .collect()
+}
+
 pub(crate) fn update_batch_history(
     executions: &[ToolExecution],
-    history: &mut HistoryRecords,
+    tool_calls: &mut Vec<RunToolCall>,
     now: u64,
     terminal: bool,
 ) {
@@ -163,21 +187,20 @@ pub(crate) fn update_batch_history(
         let Some(item) = &execution.batch_item else {
             continue;
         };
-        if history
-            .tool_invocations
+        if tool_calls
             .iter()
-            .any(|r| r.id == execution.invocation_id)
+            .any(|r| r.record.id == execution.invocation_id)
         {
             continue;
         }
-        let Some(mut child) = history
-            .tool_invocations
+        let Some(child) = tool_calls
             .iter()
-            .find(|r| r.id == item.parent_invocation_id)
+            .find(|r| r.record.id == item.parent_invocation_id)
             .cloned()
         else {
             continue;
         };
+        let mut child = child.record;
         child.id = execution.invocation_id;
         child.batch = Some(item.clone());
         child.batch_revision = None;
@@ -192,16 +215,21 @@ pub(crate) fn update_batch_history(
         child.result_reference = None;
         child.started_at_ms = None;
         child.finished_at_ms = None;
-        history.tool_invocations.push(child);
+        // Batch children keep independent audit identity and no model result.
+        tool_calls.push(RunToolCall {
+            record: child,
+            model_result: None,
+        });
     }
     let parents: HashSet<_> = executions
         .iter()
         .filter_map(|e| e.batch_item.as_ref().map(|i| i.parent_invocation_id))
         .collect();
     for parent in parents {
-        let Some(record) = history.tool_invocations.iter_mut().find(|r| r.id == parent) else {
+        let Some(record) = tool_calls.iter_mut().find(|r| r.record.id == parent) else {
             continue;
         };
+        let record = &mut record.record;
         if record.is_error.is_some() {
             continue;
         }
@@ -216,7 +244,7 @@ pub(crate) fn update_batch_history(
         if let Some(first) = children.first() {
             record.tool_id = first.tool_id.clone();
         }
-        let previous_status = record.status.clone();
+        let previous_status = record.status;
         let output = execution_batch_output(&children, terminal).for_presentation();
         let content = history_content(&output.content);
         let changed = record.content != content || record.structured != output.structured;
@@ -322,24 +350,6 @@ fn stopped_results(
         };
         Some((call.clone(), output, false))
     }).collect()
-}
-
-pub(crate) fn interrupted_result_messages(
-    assistant: &Message,
-    executions: &[ToolExecution],
-) -> Vec<Message> {
-    stopped_results(assistant, executions)
-        .into_iter()
-        .map(|(call, output, batch)| {
-            let mut message = Message::tool(call.id, output.content);
-            message.tool_result = Some(ToolResultMetadata {
-                is_error: output.is_error,
-                structured: if batch { None } else { output.structured },
-                result_reference: output.result_reference,
-            });
-            message
-        })
-        .collect()
 }
 
 /// On failure/cancellation, publish the same outcomes used by model recovery.

@@ -24,9 +24,7 @@ mod host;
 mod tool;
 
 pub use host::RemoteAccessHost;
-pub use tool::{
-    RemoteAccessToolProvider, TOOL_CALL_NAME, TOOL_ID, input_schema, tool_descriptor,
-};
+pub use tool::{RemoteAccessToolProvider, TOOL_CALL_NAME, TOOL_ID, input_schema, tool_descriptor};
 
 /// Stable runtime capability-pack ID selected by products.
 pub const PACK_ID: &str = "framework.remote-access";

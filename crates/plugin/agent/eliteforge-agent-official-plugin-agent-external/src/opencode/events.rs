@@ -35,10 +35,10 @@ impl OcTokenUsage {
     pub fn to_external_usage(&self) -> ExternalAgentUsage {
         let input_tokens = u32::try_from(self.input).unwrap_or(u32::MAX);
         let output_tokens = u32::try_from(self.output).unwrap_or(u32::MAX);
-        let reasoning_tokens = (self.reasoning > 0)
-            .then(|| u32::try_from(self.reasoning).unwrap_or(u32::MAX));
-        let cached_input_tokens = (self.cache.read > 0)
-            .then(|| u32::try_from(self.cache.read).unwrap_or(u32::MAX));
+        let reasoning_tokens =
+            (self.reasoning > 0).then(|| u32::try_from(self.reasoning).unwrap_or(u32::MAX));
+        let cached_input_tokens =
+            (self.cache.read > 0).then(|| u32::try_from(self.cache.read).unwrap_or(u32::MAX));
         ExternalAgentUsage {
             input_tokens,
             output_tokens,

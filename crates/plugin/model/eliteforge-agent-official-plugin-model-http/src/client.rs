@@ -82,7 +82,10 @@ impl HttpProtocolClient {
                         .map_err(fw::ModelError::Fatal)?
                     {
                         if protocol == AgentModelProtocol::Responses {
-                            state.0.validate_response_items(&response).map_err(fw::ModelError::Fatal)?;
+                            state
+                                .0
+                                .validate_response_items(&response)
+                                .map_err(fw::ModelError::Fatal)?;
                         }
                         state.0.terminal_response = Some(response);
                         state.1 = true;
@@ -104,7 +107,10 @@ impl HttpProtocolClient {
                         .map_err(fw::ModelError::Fatal)?
                     {
                         if protocol == AgentModelProtocol::Responses {
-                            state.0.associate_response_message(&mut delta).map_err(fw::ModelError::Fatal)?;
+                            state
+                                .0
+                                .associate_response_message(&mut delta)
+                                .map_err(fw::ModelError::Fatal)?;
                         }
                         state.0.observe_delta(&delta);
                         sink(delta);
@@ -133,9 +139,14 @@ impl HttpProtocolClient {
             response.token_usage = usage;
         }
         if protocol == AgentModelProtocol::Responses && unindexed_response_text {
-            let phased = response.output_items.iter().any(|item| matches!(item, crate::ModelOutputItem::Message { phase: Some(_), .. }));
+            let phased = response
+                .output_items
+                .iter()
+                .any(|item| matches!(item, crate::ModelOutputItem::Message { phase: Some(_), .. }));
             if indexed_response_message || phased {
-                return Err(fw::ModelError::Fatal("model stream cannot associate text with its output item".into()));
+                return Err(fw::ModelError::Fatal(
+                    "model stream cannot associate text with its output item".into(),
+                ));
             }
             // Older compatible Responses providers stream a single unindexed
             // text channel. Retain their existing single-message behavior.

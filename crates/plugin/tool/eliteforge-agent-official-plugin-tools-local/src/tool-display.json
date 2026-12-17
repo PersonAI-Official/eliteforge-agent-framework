@@ -14,7 +14,7 @@
     },
     "filesystem.write_text": {
       "name": "File Write Text",
-      "description": "Batch independent file creations, complete overwrites or appends in items. mode is required. Create requires absence; overwrite requires a complete current read; append uses the latest existing content. For small edits prefer fs_apply_patch mode=text; for related multi-file edits use mode=patch. No model-supplied versions."
+      "description": "Batch independent file creations, complete overwrites or appends in items. mode is required. Create requires absence; overwrite requires a complete current read; append uses the latest existing content. For small edits prefer fs_apply_patch mode=text inside items; for related multi-file edits use mode=patch inside one item. No model-supplied versions."
     },
     "filesystem.search.grep": {
       "name": "File Search Grep",
@@ -66,7 +66,7 @@
     },
     "filesystem.apply_patch": {
       "name": "File Patch",
-      "description": "Use mode=text for exact targeted replacements in one file; use mode=patch with a *** Begin Patch envelope for related multi-file add/update/delete/move operations. Read old text/context first. Unrelated concurrent edits are preserved when exact context still matches. Ambiguous contexts are rejected. replaceAll=true requires expectedCount equal to the exact match count. For a move use *** Update File: old/path followed by *** Move to: new/path. dryRun only previews patch mode. No items wrapper or version fields."
+      "description": "Batch independent file edits in items; one edit also requires an array. Each item uses either mode=text for exact targeted replacements in one file, or mode=patch with a *** Begin Patch envelope for related multi-file add/update/delete/move operations. Read old text/context first. Unrelated concurrent edits are preserved when exact context still matches. Ambiguous contexts are rejected. replaceAll=true requires expectedCount equal to the exact match count. For a move use *** Update File: old/path followed by *** Move to: new/path. dryRun only previews patch mode. No version fields."
     }
   },
   "parameters": {

@@ -62,7 +62,9 @@ impl ModelInvoker {
                 .min(bound.max_model_output_tokens);
             limits.max_total_tokens = limits.max_total_tokens.min(bound.max_total_tokens);
             limits.max_model_retries = limits.max_model_retries.min(bound.max_model_retries);
-            limits.max_phase_continuations = limits.max_phase_continuations.min(bound.max_phase_continuations);
+            limits.max_phase_continuations = limits
+                .max_phase_continuations
+                .min(bound.max_phase_continuations);
             limits.max_overflow_recoveries = limits
                 .max_overflow_recoveries
                 .min(bound.max_overflow_recoveries);
@@ -340,10 +342,8 @@ impl ModelInvoker {
             .extensions
             .get::<ContextCompactionRequest>()
             .is_some();
-        if manual {
-            if let Some(history) = context.extensions.get::<HistoryCommitterService>() {
-                history.0.context_compaction(HistoryStatus::Running).await?;
-            }
+        if manual && let Some(history) = context.extensions.get::<HistoryCommitterService>() {
+            history.0.context_compaction(HistoryStatus::Running).await?;
         }
         if manual {
             context.emit_output(OutputEvent::Custom {
@@ -373,10 +373,10 @@ impl ModelInvoker {
                 value: serde_json::json!({}),
             });
         }
-        if result.is_err() {
-            if let Some(history) = context.extensions.get::<HistoryCommitterService>() {
-                let _ = history.0.context_compaction(HistoryStatus::Failed).await;
-            }
+        if result.is_err()
+            && let Some(history) = context.extensions.get::<HistoryCommitterService>()
+        {
+            let _ = history.0.context_compaction(HistoryStatus::Failed).await;
         }
         result
     }
@@ -628,6 +628,7 @@ impl ModelInvoker {
                 usage: None,
                 started_at_ms: unix_time_ms(),
                 finished_at_ms: None,
+                detail: None,
             };
             let stream = AttemptStream {
                 context,
@@ -732,7 +733,12 @@ impl ModelInvoker {
                 if let Some(writer) = context.extensions.get::<HistoryCommitterService>() {
                     writer
                         .0
-                        .model_attempt(history_step.clone(), failed_messages, None, Default::default())
+                        .model_attempt(
+                            history_step.clone(),
+                            failed_messages.into_iter().map(attempt_message).collect(),
+                            None,
+                            Default::default(),
+                        )
                         .await?;
                 }
                 if context.cancellation.is_cancelled() {
@@ -756,7 +762,9 @@ impl ModelInvoker {
                     // Keep ordered provider tool items bound to the same framework invocation IDs.
                     let mut tools = response.tool_calls.iter();
                     for item in &mut response.output_items {
-                        if let ModelOutputItem::ToolCall { call, .. } = item && let Some(tool) = tools.next() {
+                        if let ModelOutputItem::ToolCall { call, .. } = item
+                            && let Some(tool) = tools.next()
+                        {
                             *call = tool.clone();
                         }
                     }
@@ -764,9 +772,20 @@ impl ModelInvoker {
                         if let ModelOutputItem::ToolCall { output_index, .. } = item {
                             stream.tool_boundary(*output_index).await;
                         }
-                        if let ModelOutputItem::Message { output_index, phase, content, .. } = item {
+                        if let ModelOutputItem::Message {
+                            output_index,
+                            phase,
+                            content,
+                            ..
+                        } = item
+                        {
                             let terminal_text = content.text();
-                            let existing = stream.items.lock().unwrap_or_else(|e| e.into_inner()).get(output_index).cloned();
+                            let existing = stream
+                                .items
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get(output_index)
+                                .cloned();
                             if let Some(existing) = existing
                                 && (!terminal_text.starts_with(&existing.text)
                                     || (existing.ended && terminal_text != existing.text))
@@ -775,21 +794,39 @@ impl ModelInvoker {
                                 continue;
                             }
                             stream.message_start(*output_index, phase.as_deref()).await;
-                            stream.message_end(*output_index, phase.as_deref(), &terminal_text).await;
+                            stream
+                                .message_end(*output_index, phase.as_deref(), &terminal_text)
+                                .await;
                         }
                     }
-                    let stream_error = stream.stream_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let stream_error = stream
+                        .stream_error
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
                     if let Some(error) = stream_error {
                         history_step.status = HistoryStatus::Failed;
                         history_step.finished_at_ms = Some(unix_time_ms());
                         let mut partial = stream.history_items(false);
                         if stream.legacy_open.load(Ordering::Acquire) {
                             history_message.status = HistoryStatus::Interrupted;
-                            history_message.content = stream.content.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                            history_message.content = stream
+                                .content
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone();
                             partial.push(history_message.clone());
                         }
                         if let Some(writer) = context.extensions.get::<HistoryCommitterService>() {
-                            writer.0.model_attempt(history_step, partial, None, Default::default()).await?;
+                            writer
+                                .0
+                                .model_attempt(
+                                    history_step,
+                                    partial.into_iter().map(attempt_message).collect(),
+                                    None,
+                                    Default::default(),
+                                )
+                                .await?;
                         }
                         return Err(ModelError::Indeterminate(error).into());
                     }
@@ -822,11 +859,19 @@ impl ModelInvoker {
                             .as_ref()
                             .unwrap_or(&response.content),
                     ));
-                    let segmented = !stream.items.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                    let segmented = !stream
+                        .items
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_empty();
                     let mut messages = stream.history_items(true);
                     if let Some(structured) = &response.structured {
-                        let index = messages.iter().rposition(|message| message.phase.as_deref() == Some("final_answer"))
-                            .or_else(|| messages.iter().rposition(|message| message.phase.is_none()));
+                        let index = messages
+                            .iter()
+                            .rposition(|message| message.phase.as_deref() == Some("final_answer"))
+                            .or_else(|| {
+                                messages.iter().rposition(|message| message.phase.is_none())
+                            });
                         if let Some(index) = index {
                             messages[index].structured = Some(structured.clone());
                         }
@@ -837,17 +882,25 @@ impl ModelInvoker {
                         messages.push(history_message.clone());
                     } else if stream.legacy_open.load(Ordering::Acquire) {
                         // The carrier holds streamed reasoning only; text items have their own records.
-                        history_message.content.retain(|part| matches!(part, HistoryContentBlock::Reasoning { .. }));
+                        history_message
+                            .content
+                            .retain(|part| matches!(part, HistoryContentBlock::Reasoning { .. }));
                         messages.push(history_message.clone());
                     }
                     if segmented {
                         let mut previous_message: Option<String> = None;
                         for item in &response.output_items {
                             match item {
-                                ModelOutputItem::Message { output_index, .. } => previous_message = Some(stream.item_id(*output_index)),
+                                ModelOutputItem::Message { output_index, .. } => {
+                                    previous_message = Some(stream.item_id(*output_index))
+                                }
                                 ModelOutputItem::ToolCall { call, .. } => {
-                                    let parent = previous_message.clone().unwrap_or_else(|| stream.message_id.clone());
-                                    if parent == stream.message_id && !messages.iter().any(|m| m.id == parent) {
+                                    let parent = previous_message
+                                        .clone()
+                                        .unwrap_or_else(|| stream.message_id.clone());
+                                    if parent == stream.message_id
+                                        && !messages.iter().any(|m| m.id == parent)
+                                    {
                                         stream.ensure_legacy();
                                         let mut carrier = history_message.clone();
                                         carrier.content.clear();
@@ -861,30 +914,48 @@ impl ModelInvoker {
                         // Plugins that still report calls only in the aggregate
                         // attach them to the final available message.
                         for call in &response.tool_calls {
-                            if !tool_parents.contains_key(&call.invocation_id) {
-                                if let Some(parent) = previous_message.clone() {
-                                    tool_parents.insert(call.invocation_id, parent);
-                                }
+                            if !tool_parents.contains_key(&call.invocation_id)
+                                && let Some(parent) = previous_message.clone()
+                            {
+                                tool_parents.insert(call.invocation_id, parent);
                             }
                         }
                     }
                     if let Some(writer) = context.extensions.get::<HistoryCommitterService>() {
                         writer
                             .0
-                            .model_attempt(history_step, messages, Some(response.clone()), tool_parents.clone())
+                            .model_attempt(
+                                history_step,
+                                messages.into_iter().map(attempt_message).collect(),
+                                Some(response.clone()),
+                                tool_parents.clone(),
+                            )
                             .await?;
                     }
                     if segmented {
                         if stream.legacy_open.load(Ordering::Acquire) {
-                            context.emit_output(OutputEvent::MessageFinished { message_id: stream.message_id.clone(), content: Content::default(), structured: None, tool_calls: Vec::new() });
+                            context.emit_output(OutputEvent::MessageFinished {
+                                message_id: stream.message_id.clone(),
+                                content: Content::default(),
+                                structured: None,
+                                tool_calls: Vec::new(),
+                            });
                         }
                         let mut declared = std::collections::HashSet::new();
                         for item in &response.output_items {
                             match item {
-                                ModelOutputItem::Message { output_index, .. } => stream.flush_item(*output_index),
+                                ModelOutputItem::Message { output_index, .. } => {
+                                    stream.flush_item(*output_index)
+                                }
                                 ModelOutputItem::ToolCall { call, .. } => {
-                                    let parent = tool_parents.get(&call.invocation_id).cloned().unwrap_or_else(|| stream.message_id.clone());
-                                    context.emit_output(OutputEvent::ToolCalls { message_id: parent, calls: vec![call.clone()] });
+                                    let parent = tool_parents
+                                        .get(&call.invocation_id)
+                                        .cloned()
+                                        .unwrap_or_else(|| stream.message_id.clone());
+                                    context.emit_output(OutputEvent::ToolCalls {
+                                        message_id: parent,
+                                        calls: vec![call.clone()],
+                                    });
                                     declared.insert(call.invocation_id);
                                 }
                                 _ => {}
@@ -892,20 +963,46 @@ impl ModelInvoker {
                         }
                         for call in &response.tool_calls {
                             if declared.insert(call.invocation_id) {
-                                let parent = tool_parents.get(&call.invocation_id).cloned().unwrap_or_else(|| stream.message_id.clone());
-                                context.emit_output(OutputEvent::ToolCalls { message_id: parent, calls: vec![call.clone()] });
+                                let parent = tool_parents
+                                    .get(&call.invocation_id)
+                                    .cloned()
+                                    .unwrap_or_else(|| stream.message_id.clone());
+                                context.emit_output(OutputEvent::ToolCalls {
+                                    message_id: parent,
+                                    calls: vec![call.clone()],
+                                });
                             }
                         }
                         stream.flush_all();
-                        if response.disposition == Some(ModelDisposition::Final) && response.tool_calls.is_empty() {
+                        if response.disposition == Some(ModelDisposition::Final)
+                            && response.tool_calls.is_empty()
+                        {
                             let explicit = response.output_items.iter().any(|item| matches!(item,
                                 ModelOutputItem::Message { phase: Some(phase), content, .. } if phase == "final_answer" && !content.text().trim().is_empty()));
-                            let ids: Vec<String> = response.output_items.iter().filter_map(|item| match item {
-                                ModelOutputItem::Message { output_index, phase, content, .. }
-                                    if !content.text().trim().is_empty() && (phase.as_deref() == Some("final_answer") || (!explicit && phase.is_none())) => Some(stream.item_id(*output_index)),
-                                _ => None,
-                            }).collect();
-                            if !ids.is_empty() { context.emit_output(OutputEvent::Custom { name: "framework.final_message_ids".into(), value: serde_json::json!({"messageIds": ids}) }); }
+                            let ids: Vec<String> = response
+                                .output_items
+                                .iter()
+                                .filter_map(|item| match item {
+                                    ModelOutputItem::Message {
+                                        output_index,
+                                        phase,
+                                        content,
+                                        ..
+                                    } if !content.text().trim().is_empty()
+                                        && (phase.as_deref() == Some("final_answer")
+                                            || (!explicit && phase.is_none())) =>
+                                    {
+                                        Some(stream.item_id(*output_index))
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            if !ids.is_empty() {
+                                context.emit_output(OutputEvent::Custom {
+                                    name: "framework.final_message_ids".into(),
+                                    value: serde_json::json!({"messageIds": ids}),
+                                });
+                            }
                         }
                     } else {
                         context.emit_output(OutputEvent::MessageFinished {
@@ -1034,7 +1131,8 @@ impl ModelInvoker {
                         && !stream.emitted.load(Ordering::Acquire)
                         && retries < call.limits.max_model_retries =>
                 {
-                    if matches!(error, ModelError::Provider(detail) if detail.category == ProviderErrorCategory::Quota) {
+                    if matches!(error, ModelError::Provider(detail) if detail.category == ProviderErrorCategory::Quota)
+                    {
                         quota_failures.insert(selected.clone(), error.clone());
                     }
                     // A forced recovery binding bypasses the selection strategy.
@@ -1084,6 +1182,12 @@ impl ModelInvoker {
     }
 }
 
+/// One attempt message as the committer stores it: the public record next to
+/// its model view. Reasoning-only carriers have empty model content.
+fn attempt_message(history: HistoryMessage) -> RunMessage {
+    RunMessage::pending(history.clone(), history.model_message())
+}
+
 struct AttemptStream<'a> {
     context: &'a RunContext,
     emitted: AtomicBool,
@@ -1107,46 +1211,103 @@ struct AttemptItem {
 
 impl AttemptStream<'_> {
     fn emit_item(&self, index: usize, event: OutputEvent) {
-        let defer = self.tool_boundary.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|boundary| index > boundary);
+        let defer = self
+            .tool_boundary
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|boundary| index > boundary);
         if defer {
-            self.buffered_items.lock().unwrap_or_else(|e| e.into_inner()).entry(index).or_default().push(event);
+            self.buffered_items
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(index)
+                .or_default()
+                .push(event);
         } else {
             self.context.emit_output(event);
         }
     }
     fn flush_item(&self, index: usize) {
-        let events = self.buffered_items.lock().unwrap_or_else(|e| e.into_inner()).remove(&index).unwrap_or_default();
-        for event in events { self.context.emit_output(event); }
+        let events = self
+            .buffered_items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&index)
+            .unwrap_or_default();
+        for event in events {
+            self.context.emit_output(event);
+        }
     }
     fn flush_all(&self) {
-        let events = std::mem::take(&mut *self.buffered_items.lock().unwrap_or_else(|e| e.into_inner()));
-        for events in events.into_values() { for event in events { self.context.emit_output(event); } }
+        let events = std::mem::take(
+            &mut *self
+                .buffered_items
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for events in events.into_values() {
+            for event in events {
+                self.context.emit_output(event);
+            }
+        }
     }
     fn ensure_legacy(&self) {
         if !self.legacy_open.swap(true, Ordering::AcqRel) {
-            self.context.emit_output(OutputEvent::MessageStarted { message_id: self.message_id.clone() });
+            self.context.emit_output(OutputEvent::MessageStarted {
+                message_id: self.message_id.clone(),
+            });
         }
     }
-    fn item_id(&self, index: usize) -> String { format!("{}/message/{index}", self.message_id) }
-    fn item_record(&self, index: usize, item: &AttemptItem, status: HistoryStatus) -> HistoryMessage {
+    fn item_id(&self, index: usize) -> String {
+        format!("{}/message/{index}", self.message_id)
+    }
+    fn item_record(
+        &self,
+        index: usize,
+        item: &AttemptItem,
+        status: HistoryStatus,
+    ) -> HistoryMessage {
         HistoryMessage {
-            annotations: Vec::new(), requested_skills: Vec::new(),
-            id: self.item_id(index), run_id: self.context.run_id, step_id: Some(self.message_id.clone()),
-            role: Role::Assistant, phase: item.phase.clone(), output_index: Some(index),
+            annotations: Vec::new(),
+            requested_skills: Vec::new(),
+            id: self.item_id(index),
+            run_id: self.context.run_id,
+            step_id: Some(self.message_id.clone()),
+            role: Role::Assistant,
+            phase: item.phase.clone(),
+            output_index: Some(index),
             provenance: self.context.assistant_provenance(),
-            content: vec![HistoryContentBlock::Text { text: item.text.clone() }],
-            structured: None, status,
+            content: vec![HistoryContentBlock::Text {
+                text: item.text.clone(),
+            }],
+            structured: None,
+            status,
             created_at_ms: self.history_step.started_at_ms,
         }
     }
     fn history_items(&self, success: bool) -> Vec<HistoryMessage> {
-        self.items.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(index, item)| {
-            self.item_record(*index, item, if success || item.ended { HistoryStatus::Completed } else { HistoryStatus::Interrupted })
-        }).collect()
+        self.items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(index, item)| {
+                self.item_record(
+                    *index,
+                    item,
+                    if success || item.ended {
+                        HistoryStatus::Completed
+                    } else {
+                        HistoryStatus::Interrupted
+                    },
+                )
+            })
+            .collect()
     }
     fn fail(&self, error: impl Into<String>) {
         let mut current = self.stream_error.lock().unwrap_or_else(|e| e.into_inner());
-        if current.is_none() { *current = Some(error.into()); }
+        if current.is_none() {
+            *current = Some(error.into());
+        }
     }
     fn append(&self, text: &str, reasoning: bool) {
         let mut blocks = self.content.lock().unwrap_or_else(|e| e.into_inner());
@@ -1173,10 +1334,16 @@ impl Drop for AttemptStream<'_> {
         self.flush_all();
         if !self.finished.load(Ordering::Acquire) {
             if self.legacy_open.load(Ordering::Acquire) {
-                self.context.emit_output(OutputEvent::MessageAborted { message_id: self.message_id.clone() });
+                self.context.emit_output(OutputEvent::MessageAborted {
+                    message_id: self.message_id.clone(),
+                });
             }
             for (index, item) in self.items.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-                if !item.ended { self.context.emit_output(OutputEvent::MessageAborted { message_id: self.item_id(*index) }); }
+                if !item.ended {
+                    self.context.emit_output(OutputEvent::MessageAborted {
+                        message_id: self.item_id(*index),
+                    });
+                }
             }
         }
         self.context.emit_output(OutputEvent::StepFinished {
@@ -1225,43 +1392,90 @@ impl ChatStream for AttemptStream<'_> {
             if let Some(phase) = phase {
                 if item.phase.as_deref().is_some_and(|old| old != phase) {
                     self.fail("model message phase changed during streaming");
-                } else { item.phase = Some(phase.to_owned()); }
+                } else {
+                    item.phase = Some(phase.to_owned());
+                }
             }
             (created, item.ended, item.phase.clone())
         };
         let message_id = self.item_id(index);
-        if created { self.emit_item(index, OutputEvent::MessageStarted { message_id: message_id.clone() }); }
+        if created {
+            self.emit_item(
+                index,
+                OutputEvent::MessageStarted {
+                    message_id: message_id.clone(),
+                },
+            );
+        }
         if ended {
             self.emit_item(index, OutputEvent::Custom { name: "framework.message.metadata".into(), value: serde_json::json!({"messageId":message_id,"stepId":self.message_id,"outputIndex":index,"phase":current_phase}) });
         } else {
-            self.emit_item(index, OutputEvent::MessageMetadata { message_id, step_id: self.message_id.clone(), output_index: index, phase: current_phase });
+            self.emit_item(
+                index,
+                OutputEvent::MessageMetadata {
+                    message_id,
+                    step_id: self.message_id.clone(),
+                    output_index: index,
+                    phase: current_phase,
+                },
+            );
         }
     }
     async fn message_delta(&self, index: usize, text: &str) {
-        if text.is_empty() { return; }
-        if !self.items.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&index) {
+        if text.is_empty() {
+            return;
+        }
+        if !self
+            .items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&index)
+        {
             self.message_start(index, None).await;
         }
         {
             let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(item) = items.get_mut(&index) else { return; };
-            if item.ended { self.fail("model streamed text after message end"); return; }
+            let Some(item) = items.get_mut(&index) else {
+                return;
+            };
+            if item.ended {
+                self.fail("model streamed text after message end");
+                return;
+            }
             item.text.push_str(text);
         }
         self.emitted.store(true, Ordering::Release);
-        self.emit_item(index, OutputEvent::TextDelta { message_id: self.item_id(index), delta: text.into() });
+        self.emit_item(
+            index,
+            OutputEvent::TextDelta {
+                message_id: self.item_id(index),
+                delta: text.into(),
+            },
+        );
         self.context.text_delta(text).await;
     }
     async fn message_end(&self, index: usize, phase: Option<&str>, text: &str) {
         self.message_start(index, phase).await;
-        let item = self.items.lock().unwrap_or_else(|e| e.into_inner()).get(&index).cloned().unwrap_or_default();
+        let item = self
+            .items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&index)
+            .cloned()
+            .unwrap_or_default();
         if !text.is_empty() {
             if let Some(suffix) = text.strip_prefix(&item.text) {
                 if !suffix.is_empty() {
-                    if item.ended { self.fail("completed model message changed"); return; }
+                    if item.ended {
+                        self.fail("completed model message changed");
+                        return;
+                    }
                     self.message_delta(index, suffix).await;
                 }
-            } else { self.fail("streamed model text differs from completed message"); return; }
+            } else {
+                self.fail("streamed model text differs from completed message");
+                return;
+            }
         }
         let (item, newly_ended) = {
             let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
@@ -1271,18 +1485,42 @@ impl ChatStream for AttemptStream<'_> {
             (item.clone(), newly_ended)
         };
         if let Some(writer) = self.context.extensions.get::<HistoryCommitterService>() {
-            if let Err(error) = writer.0.model_attempt(self.history_step.clone(), vec![self.item_record(index, &item, HistoryStatus::Completed)], None, Default::default()).await {
+            let record = self.item_record(index, &item, HistoryStatus::Completed);
+            // A finished segment carries no tool calls yet, so it may enter
+            // the model context; the attempt's completion revisits it.
+            if let Err(error) = writer
+                .0
+                .model_attempt(
+                    self.history_step.clone(),
+                    vec![RunMessage::pending(record.clone(), record.model_message())],
+                    None,
+                    Default::default(),
+                )
+                .await
+            {
                 self.fail(format!("model message history commit failed: {error}"));
-                if newly_ended && let Some(item) = self.items.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&index) {
+                if newly_ended
+                    && let Some(item) = self
+                        .items
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_mut(&index)
+                {
                     item.ended = false;
                 }
                 return;
             }
         }
         if newly_ended {
-            self.emit_item(index, OutputEvent::MessageFinished {
-                message_id: self.item_id(index), content: item.text.clone().into(), structured: None, tool_calls: Vec::new(),
-            });
+            self.emit_item(
+                index,
+                OutputEvent::MessageFinished {
+                    message_id: self.item_id(index),
+                    content: item.text.clone().into(),
+                    structured: None,
+                    tool_calls: Vec::new(),
+                },
+            );
         }
     }
     async fn tool_boundary(&self, index: usize) {

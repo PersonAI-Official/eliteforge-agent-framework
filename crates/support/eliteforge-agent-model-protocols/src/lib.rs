@@ -194,10 +194,17 @@ impl GenaiChatAdapter {
         let mut progressed = false;
         while let Some(event) = response.stream.next().await {
             let event = event.map_err(|error| {
-                if progressed { ModelError::Indeterminate("model stream interrupted after output started".into()) }
-                else { map_error(error) }
+                if progressed {
+                    ModelError::Indeterminate(
+                        "model stream interrupted after output started".into(),
+                    )
+                } else {
+                    map_error(error)
+                }
             })?;
-            if !matches!(&event, ChatStreamEvent::Start | ChatStreamEvent::Heartbeat) { progressed = true; }
+            if !matches!(&event, ChatStreamEvent::Start | ChatStreamEvent::Heartbeat) {
+                progressed = true;
+            }
             match event {
                 ChatStreamEvent::Chunk(chunk) => stream.text_delta(&chunk.content).await,
                 ChatStreamEvent::ReasoningChunk(chunk) => {
@@ -508,4 +515,3 @@ fn http_error(status: u16, body: &str) -> ModelError {
         ModelError::Fatal(format!("model HTTP {status}"))
     }
 }
-

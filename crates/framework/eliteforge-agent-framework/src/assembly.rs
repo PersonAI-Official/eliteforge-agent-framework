@@ -56,22 +56,12 @@ impl CapabilityPack for BoundCapabilityPack {
 }
 
 /// Framework-owned plugin installation blueprint.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct FrameworkAssembly {
     plugins: Vec<Arc<dyn Plugin>>,
     factories: Vec<ConfiguredPluginFactory>,
     capability_packs: Vec<Arc<dyn CapabilityPack>>,
     capability_skills_root: Option<PathBuf>,
-}
-impl Default for FrameworkAssembly {
-    fn default() -> Self {
-        Self {
-            plugins: Vec::new(),
-            factories: Vec::new(),
-            capability_packs: Vec::new(),
-            capability_skills_root: None,
-        }
-    }
 }
 
 impl FrameworkAssembly {
@@ -153,11 +143,7 @@ impl FrameworkAssembly {
         for pack in selected_pack_closure(&self.capability_packs)?.values() {
             plugins.extend(pack.plugins());
         }
-        validate_capability_packs_with_plugins(
-            &self.capability_packs,
-            &plugins,
-            &HashSet::new(),
-        )
+        validate_capability_packs_with_plugins(&self.capability_packs, &plugins, &HashSet::new())
     }
     pub(crate) async fn install_plugins(mut self) -> Result<PluginContainer, AgentError> {
         self.plugins

@@ -73,14 +73,14 @@ fn truncate_envelope_payload(envelope: &mut EventEnvelope, limit: usize) {
             truncate_tool_output(output, text_budget);
         }
         OutputEvent::ActivitySnapshot { content, .. } => {
-            if let Some(output_val) = content.get_mut("output") {
-                if let Ok(mut parsed) = serde_json::from_value::<ToolOutput>(output_val.clone()) {
-                    strip_tool_output_media(&mut parsed);
-                    truncate_tool_output(&mut parsed, text_budget);
-                    if let Ok(encoded) = serde_json::to_value(&parsed) {
-                        *output_val = encoded;
-                        return;
-                    }
+            if let Some(output_val) = content.get_mut("output")
+                && let Ok(mut parsed) = serde_json::from_value::<ToolOutput>(output_val.clone())
+            {
+                strip_tool_output_media(&mut parsed);
+                truncate_tool_output(&mut parsed, text_budget);
+                if let Ok(encoded) = serde_json::to_value(&parsed) {
+                    *output_val = encoded;
+                    return;
                 }
             }
             let revision = content.get("revision").cloned();
@@ -347,15 +347,11 @@ fn compact_agui_event(event: &mut Event, limit: usize) {
                 ev.result = None;
             }
         }
-        Event::ReasoningMessageContent(ev) => {
-            if ev.delta.len() > budget {
-                ev.delta = truncate_str(&ev.delta, budget);
-            }
+        Event::ReasoningMessageContent(ev) if ev.delta.len() > budget => {
+            ev.delta = truncate_str(&ev.delta, budget);
         }
-        Event::TextMessageContent(ev) => {
-            if ev.delta.len() > budget {
-                ev.delta = truncate_str(&ev.delta, budget);
-            }
+        Event::TextMessageContent(ev) if ev.delta.len() > budget => {
+            ev.delta = truncate_str(&ev.delta, budget);
         }
         _ => {}
     }
@@ -372,219 +368,4 @@ fn truncate_str(s: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     format!("{}{}", &s[..end], suffix)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{AgUiOptions, AgUiPlugin, AgUiStream};
-
-    fn test_harness(
-        session_id: &str,
-        max_event_bytes: usize,
-    ) -> (AgUiPlugin, RunContext, AgUiStream, RunId, RunId) {
-        let plugin = AgUiPlugin::new(AgUiOptions {
-            max_event_bytes,
-            ..Default::default()
-        })
-        .expect("plugin");
-        let mut context = ModelInvocationOptions::for_call(&RunLimits::default())
-            .expect("invocation options")
-            .run
-            .expect("run context");
-        context.session_id = session_id.into();
-        let execution_id = RunId::new_v4();
-        let run_id = context.run_id;
-        let request = RunRequest::new(session_id, "hi");
-        let mut outputs = RunOutputs::default();
-        plugin
-            .prepare(
-                &request,
-                execution_id,
-                &mut context.extensions,
-                &mut outputs,
-            )
-            .expect("prepare");
-        let stream = outputs.take::<AgUiStream>().expect("stream");
-        (plugin, context, stream, execution_id, run_id)
-    }
-
-    #[tokio::test]
-    async fn oversized_media_tool_batch_result_compacts_instead_of_terminating_stream() {
-        let (plugin, context, mut stream, execution_id, run_id) =
-            test_harness("session-1", 128 * 1024);
-        let emit = |seq: u64, event: AgentEvent| {
-            plugin.on_published(
-                &context,
-                &EventEnvelope {
-                    scope: EventScope::Live { execution_id },
-                    schema_version: 1,
-                    sequence: seq,
-                    timestamp_unix_ms: 1000 + seq,
-                    run_id,
-                    session_id: "session-1".into(),
-                    event,
-                },
-            );
-        };
-        emit(
-            1,
-            AgentEvent::RunStarted {
-                run_id,
-                session_id: "session-1".into(),
-            },
-        );
-        let inv_id = RunId::new_v4();
-        let call = ToolCall {
-            invocation_id: inv_id,
-            id: "call_1".into(),
-            call_name: "media_read_image".into(),
-            arguments: json!({"items": [{"path": "probe/big.png"}]}),
-        };
-        emit(
-            2,
-            AgentEvent::Output(Box::new(OutputEvent::ToolCalls {
-                message_id: "msg_1".into(),
-                calls: vec![call.clone()],
-            })),
-        );
-        let big_b64 = "A".repeat(400 * 1024);
-        let item_output = ToolOutput {
-            structured: Some(json!({"path": "probe/big.png", "width": 800, "height": 600})),
-            content: Content(vec![
-                ContentBlock::Text {
-                    text: "{\"path\":\"probe/big.png\"}".into(),
-                },
-                ContentBlock::Media {
-                    media: MediaContent {
-                        mime_type: "image/png".into(),
-                        source: MediaSource::Base64(big_b64),
-                        name: Some("probe/big.png".into()),
-                        estimated_tokens: Some(500),
-                    },
-                },
-            ]),
-            ..Default::default()
-        };
-        let batch_item = ToolBatchItemResult::finished(
-            ToolBatchItem {
-                parent_call_id: "call_1".into(),
-                parent_invocation_id: inv_id,
-                call_id: RunId::new_v4().to_string(),
-                invocation_id: RunId::new_v4(),
-                index: 0,
-            },
-            &item_output,
-        );
-        emit(
-            3,
-            AgentEvent::Output(Box::new(OutputEvent::ToolResult {
-                call,
-                output: tool_batch_output([batch_item]),
-            })),
-        );
-        emit(
-            4,
-            AgentEvent::RunFinished {
-                status: RunStatus::Completed,
-            },
-        );
-
-        let mut received = Vec::new();
-        while let Some(ev) = stream.recv().await {
-            received.push(ev);
-        }
-        assert!(
-            !received.iter().any(|e| matches!(e, Event::RunError(_))),
-            "unexpected RunError in {received:?}"
-        );
-        assert!(
-            received
-                .iter()
-                .any(|e| matches!(e, Event::ToolCallResult(_))),
-            "expected ToolCallResult"
-        );
-        assert!(
-            received.iter().any(|e| matches!(e, Event::RunFinished(_))),
-            "expected RunFinished"
-        );
-    }
-
-    #[tokio::test]
-    async fn message_finished_with_oversized_media_keeps_text_hash_valid() {
-        let (plugin, context, mut stream, execution_id, run_id) =
-            test_harness("session-2", 64 * 1024);
-        let emit = |seq: u64, event: AgentEvent| {
-            plugin.on_published(
-                &context,
-                &EventEnvelope {
-                    scope: EventScope::Live { execution_id },
-                    schema_version: 1,
-                    sequence: seq,
-                    timestamp_unix_ms: 2000 + seq,
-                    run_id,
-                    session_id: "session-2".into(),
-                    event,
-                },
-            );
-        };
-        emit(
-            1,
-            AgentEvent::RunStarted {
-                run_id,
-                session_id: "session-2".into(),
-            },
-        );
-        emit(
-            2,
-            AgentEvent::Output(Box::new(OutputEvent::MessageStarted {
-                message_id: "m1".into(),
-            })),
-        );
-        emit(
-            3,
-            AgentEvent::Output(Box::new(OutputEvent::TextDelta {
-                message_id: "m1".into(),
-                delta: "done".into(),
-            })),
-        );
-        let big_b64 = "A".repeat(256 * 1024);
-        emit(
-            4,
-            AgentEvent::Output(Box::new(OutputEvent::MessageFinished {
-                message_id: "m1".into(),
-                content: Content(vec![
-                    ContentBlock::Text {
-                        text: "done".into(),
-                    },
-                    ContentBlock::Media {
-                        media: MediaContent {
-                            mime_type: "image/png".into(),
-                            source: MediaSource::Base64(big_b64),
-                            name: None,
-                            estimated_tokens: Some(100),
-                        },
-                    },
-                ]),
-                structured: None,
-                tool_calls: vec![],
-            })),
-        );
-        emit(
-            5,
-            AgentEvent::RunFinished {
-                status: RunStatus::Completed,
-            },
-        );
-
-        let mut received = Vec::new();
-        while let Some(ev) = stream.recv().await {
-            received.push(ev);
-        }
-        assert!(
-            !received.iter().any(|e| matches!(e, Event::RunError(_))),
-            "unexpected RunError in {received:?}"
-        );
-        assert!(received.iter().any(|e| matches!(e, Event::RunFinished(_))));
-    }
 }

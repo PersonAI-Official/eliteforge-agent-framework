@@ -11,6 +11,14 @@ fn decode<T: DeserializeOwned>(value: Value) -> Result<T, RpcFault> {
 fn encode<T: Serialize>(value: T) -> Result<Value, RpcFault> {
     serde_json::to_value(value).map_err(|e| RpcFault::new(e.to_string()))
 }
+/// Records committed next to a checkpoint. Older sidecars send none; an
+/// absent or null `delta` is an empty commit.
+fn decode_delta(params: &Value) -> Result<RunCommitDelta, RpcFault> {
+    match params.get("delta") {
+        None | Some(Value::Null) => Ok(RunCommitDelta::default()),
+        Some(delta) => decode(delta.clone()),
+    }
+}
 fn fault(error: impl std::error::Error + 'static) -> RpcFault {
     let erased: &(dyn std::error::Error + 'static) = &error;
     let indeterminate = erased
@@ -461,7 +469,11 @@ impl<'a> RunHost<'a> {
                 checkpoint.session_id = self.run.session_id.clone();
                 encode(
                     state
-                        .create(checkpoint, decode(params["previous_run"].clone())?)
+                        .create(
+                            checkpoint,
+                            decode_delta(&params)?,
+                            decode(params["previous_run"].clone())?,
+                        )
                         .await
                         .map_err(fault)?,
                 )
@@ -549,6 +561,7 @@ impl<'a> RunHost<'a> {
                                         .as_u64()
                                         .ok_or_else(|| RpcFault::new("missing revision"))?,
                                     next,
+                                    decode_delta(&params)?,
                                 )
                                 .await
                                 .map_err(fault)?,

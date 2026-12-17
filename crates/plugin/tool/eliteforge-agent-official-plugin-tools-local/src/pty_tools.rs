@@ -369,4 +369,3 @@ pub(crate) fn bindings(
         })
         .collect()
 }
-

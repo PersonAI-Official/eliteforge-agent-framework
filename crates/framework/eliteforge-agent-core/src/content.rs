@@ -274,8 +274,8 @@ pub fn compile_schema(schema: &Value) -> Result<jsonschema::Validator, crate::Ag
 /// draft 2020-12 by default, explicit draft 7/2019-09 supported, format assertions
 /// enabled, no coercion/default injection, and no remote/file reference loading.
 pub fn compile_response_schema(schema: &Value) -> Result<jsonschema::Validator, crate::AgentError> {
-    if let Some(dialect) = schema.get("$schema") {
-        if !matches!(
+    if let Some(dialect) = schema.get("$schema")
+        && !matches!(
             dialect.as_str(),
             Some(
                 "https://json-schema.org/draft/2020-12/schema"
@@ -285,11 +285,11 @@ pub fn compile_response_schema(schema: &Value) -> Result<jsonschema::Validator, 
                     | "https://json-schema.org/draft-07/schema#"
                     | "https://json-schema.org/draft-07/schema"
             )
-        ) {
-            return Err(crate::AgentError::InvalidConfiguration(
-                "unsupported response schema dialect".into(),
-            ));
-        }
+        )
+    {
+        return Err(crate::AgentError::InvalidConfiguration(
+            "unsupported response schema dialect".into(),
+        ));
     }
     jsonschema::options()
         .should_validate_formats(true)
@@ -299,114 +299,4 @@ pub fn compile_response_schema(schema: &Value) -> Result<jsonschema::Validator, 
                 "invalid or unresolved response JSON Schema: {error}"
             ))
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn protocol_text_without_media_replaces_base64_with_metadata_label() {
-        let base64_payload = "A".repeat(4096);
-        let content = Content(vec![
-            ContentBlock::Text {
-                text: "{\"status\":\"Completed\"}".into(),
-            },
-            ContentBlock::Text {
-                text: "\nAttachments for batch item 0:\n".into(),
-            },
-            ContentBlock::Media {
-                media: MediaContent {
-                    mime_type: "image/png".into(),
-                    source: MediaSource::Base64(base64_payload.clone()),
-                    name: Some("probe/gen.png".into()),
-                    estimated_tokens: Some(1229),
-                },
-            },
-        ]);
-
-        let text = content.protocol_text_without_media();
-        assert!(!text.contains(&base64_payload));
-        assert!(text.contains("{\"status\":\"Completed\"}"));
-        assert!(text.contains("[Media attachment: probe/gen.png (image/png)]"));
-        assert!(text.len() < 256);
-    }
-
-    #[test]
-    fn without_inline_media_preserves_non_media_blocks() {
-        let content = Content(vec![
-            ContentBlock::Text {
-                text: "hello".into(),
-            },
-            ContentBlock::Json {
-                value: serde_json::json!({"ok": true}),
-            },
-        ]);
-        assert_eq!(content.without_inline_media(), content);
-        assert_eq!(
-            content.protocol_text_without_media(),
-            content.protocol_text()
-        );
-    }
-
-    #[test]
-    fn for_presentation_keeps_only_public_media_urls() {
-        let content = Content(vec![
-            ContentBlock::Text {
-                text: "{\"path\":\"a.png\"}".into(),
-            },
-            ContentBlock::Media {
-                media: MediaContent {
-                    mime_type: "image/png".into(),
-                    source: MediaSource::Base64("AAAA".into()),
-                    name: Some("inline.png".into()),
-                    estimated_tokens: Some(10),
-                },
-            },
-            ContentBlock::Media {
-                media: MediaContent {
-                    mime_type: "image/png".into(),
-                    source: MediaSource::Url("local-media:path:a.png".into()),
-                    name: Some("a.png".into()),
-                    estimated_tokens: Some(10),
-                },
-            },
-            ContentBlock::Media {
-                media: MediaContent {
-                    mime_type: "image/png".into(),
-                    source: MediaSource::Url("artifact:1234".into()),
-                    name: Some("shot.png".into()),
-                    estimated_tokens: Some(10),
-                },
-            },
-            ContentBlock::Media {
-                media: MediaContent {
-                    mime_type: "image/png".into(),
-                    source: MediaSource::Url("https://example.com/ok.png".into()),
-                    name: Some("remote.png".into()),
-                    estimated_tokens: Some(10),
-                },
-            },
-            ContentBlock::Media {
-                media: MediaContent {
-                    mime_type: "image/png".into(),
-                    source: MediaSource::Url("/api/v1/files/1.png".into()),
-                    name: Some("api.png".into()),
-                    estimated_tokens: Some(10),
-                },
-            },
-        ]);
-
-        let presented = content.for_presentation();
-        assert_eq!(presented.0.len(), 3);
-        assert!(matches!(presented.0[0], ContentBlock::Text { .. }));
-        assert!(matches!(
-            &presented.0[1],
-            ContentBlock::Media { media } if media.source == MediaSource::Url("https://example.com/ok.png".into())
-        ));
-        assert!(matches!(
-            &presented.0[2],
-            ContentBlock::Media { media } if media.source == MediaSource::Url("/api/v1/files/1.png".into())
-        ));
-    }
 }

@@ -57,5 +57,14 @@ pub(crate) async fn invoke(
         )));
     }
     let model = model::parse_model_ref(request.model.as_deref(), reasoning_effort)?;
-    turn::run_turn(command, directory, options, model, non_interactive, request, sink).await
+    turn::run_turn(
+        command,
+        directory,
+        options,
+        model,
+        non_interactive,
+        request,
+        sink,
+    )
+    .await
 }

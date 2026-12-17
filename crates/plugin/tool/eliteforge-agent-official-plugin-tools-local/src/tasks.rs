@@ -1187,6 +1187,7 @@ async fn pump_output<R>(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // process handle + every channel the task exposes
 async fn supervise(
     mut process: RunningCommand,
     state: watch::Sender<CommandTaskState>,

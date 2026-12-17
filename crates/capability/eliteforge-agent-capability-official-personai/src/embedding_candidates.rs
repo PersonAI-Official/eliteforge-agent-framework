@@ -69,4 +69,3 @@ pub fn personai_embedding_candidates(
         })
         .collect()
 }
-

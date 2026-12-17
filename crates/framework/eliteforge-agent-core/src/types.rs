@@ -1525,6 +1525,9 @@ pub struct AgentServices {
     pub tool_invoker: Arc<crate::ToolInvoker>,
     pub run_middleware: Vec<Arc<dyn crate::RunMiddleware>>,
     pub conversations: Arc<dyn crate::ConversationStore>,
+    /// Public history and run records; loops that commit deltas read their
+    /// records back through it on resume.
+    pub history: Option<Arc<dyn crate::HistoryStore>>,
     pub long_term_memory: Option<Arc<dyn crate::LongTermMemory>>,
     pub state: Option<Arc<dyn crate::StateStore>>,
     pub tool_policy: Vec<Arc<dyn crate::ToolPolicy>>,

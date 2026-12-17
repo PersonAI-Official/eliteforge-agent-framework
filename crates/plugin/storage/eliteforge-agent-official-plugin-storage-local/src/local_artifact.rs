@@ -1,5 +1,5 @@
-//! SQLite metadata plus filesystem payloads. The legacy agent_artifacts BLOB
-//! table is deliberately ignored: its IDs have no local metadata rows.
+//! SQLite metadata plus filesystem payloads: `ef_artifacts` rows are the
+//! reference counts of `ef_session_artifacts` and the durable cleanup queue.
 use crate::SqliteDatabase as Connection;
 use crate::{
     ArtifactChunk, ArtifactError, ArtifactId, ArtifactMetadata, ArtifactStore, FileArtifactStore,
@@ -38,15 +38,7 @@ impl LocalArtifactStore {
         connection
             .call(|c| -> Result<(), ArtifactError> {
                 c.busy_timeout(Duration::from_secs(5)).map_err(error)?;
-                c.execute_batch(
-                    "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-                 CREATE TABLE IF NOT EXISTS ef_local_artifact_metadata (
-                     id TEXT PRIMARY KEY, size_bytes INTEGER NOT NULL CHECK(size_bytes >= 0),
-                     created_at_unix_ms INTEGER NOT NULL
-                 );",
-                )
-                .map_err(error)?;
-                crate::lifecycle::initialize(c).map_err(error)
+                crate::schema::initialize(c).map_err(error)
             })
             .await
             .map_err(error)?;
@@ -89,18 +81,17 @@ impl LocalArtifactStore {
     async fn metadata(&self, id: &ArtifactId) -> Result<ArtifactMetadata, ArtifactError> {
         let id = id.clone();
         self.work(move |c| {
-            let size_bytes: Option<u64> = c
+            let size_bytes: Option<i64> = c
                 .query_row(
-                    "SELECT size_bytes FROM ef_local_artifact_metadata WHERE id=?1",
+                    "SELECT size_bytes FROM ef_artifacts WHERE id=?1 AND pending_delete=0",
                     [id.as_str()],
                     |row| row.get(0),
                 )
                 .optional()
                 .map_err(error)?;
-            Ok(ArtifactMetadata {
-                id,
-                size_bytes: size_bytes.ok_or(ArtifactError::NotFound)?,
-            })
+            let size_bytes = u64::try_from(size_bytes.ok_or(ArtifactError::NotFound)?)
+                .map_err(|_| error("invalid stored artifact size"))?;
+            Ok(ArtifactMetadata { id, size_bytes })
         })
         .await
     }
@@ -118,7 +109,7 @@ impl LocalArtifactStore {
         let referenced = self
             .work(|c| {
                 let mut stmt = c
-                    .prepare("SELECT id FROM ef_local_artifact_metadata")
+                    .prepare("SELECT id FROM ef_artifacts WHERE pending_delete=0")
                     .map_err(error)?;
                 let rows = stmt
                     .query_map([], |row| row.get::<_, String>(0))
@@ -130,9 +121,6 @@ impl LocalArtifactStore {
         self.files.collect_orphans(referenced, minimum_age).await
     }
 }
-
-// Tests sit beside the metadata logic; trait implementations follow below.
-
 
 #[async_trait]
 impl ArtifactStore for LocalArtifactStore {
@@ -154,9 +142,8 @@ impl ArtifactStore for LocalArtifactStore {
         let recorded = self
             .work(move |c| {
                 c.execute(
-                    "INSERT INTO ef_local_artifact_metadata(id,size_bytes,created_at_unix_ms)
-                 VALUES (?1,?2,CAST(unixepoch('subsec') * 1000 AS INTEGER))",
-                    params![id.as_str(), size_bytes],
+                    "INSERT INTO ef_artifacts(id,size_bytes,owned,pending_delete,created_at_ms) VALUES (?1,?2,0,0,?3)",
+                    params![id.as_str(), size_bytes, eliteforge_agent_core::unix_time_ms() as i64],
                 )
                 .map_err(error)?;
                 Ok(())
@@ -197,13 +184,12 @@ impl ArtifactStore for LocalArtifactStore {
         if cancellation.is_cancelled() {
             return Err(ArtifactError::Cancelled);
         }
-        let id = id.clone();
         let deleted_id = id.clone();
         self.work(move |c| {
             let tx = crate::database::begin(c).map_err(error)?;
             let referenced: bool = tx
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM ef_session_artifact_refs WHERE artifact_id=?1)",
+                    "SELECT EXISTS(SELECT 1 FROM ef_session_artifacts WHERE artifact_id=?1)",
                     [deleted_id.as_str()],
                     |r| r.get(0),
                 )
@@ -213,9 +199,10 @@ impl ArtifactStore for LocalArtifactStore {
                     "artifact is referenced by a session".into(),
                 ));
             }
+            // The row stays as the durable cleanup queue entry until the file is gone.
             if tx
                 .execute(
-                    "DELETE FROM ef_local_artifact_metadata WHERE id=?1",
+                    "UPDATE ef_artifacts SET owned=0,pending_delete=1 WHERE id=?1 AND pending_delete=0",
                     [deleted_id.as_str()],
                 )
                 .map_err(error)?
@@ -223,11 +210,6 @@ impl ArtifactStore for LocalArtifactStore {
             {
                 return Err(ArtifactError::NotFound);
             }
-            tx.execute(
-                "INSERT OR IGNORE INTO ef_artifact_cleanup(artifact_id) VALUES (?1)",
-                [deleted_id.as_str()],
-            )
-            .map_err(error)?;
             tx.commit().map_err(error)
         })
         .await?;

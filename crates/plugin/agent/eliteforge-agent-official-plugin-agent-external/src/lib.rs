@@ -7,13 +7,13 @@ pub use bridge::JsonAgentBridge;
 mod adapter;
 pub use adapter::*;
 mod dsh;
+mod external_loop;
 mod opencode;
 mod output;
-mod external_loop;
 pub use cli::ExternalCli;
 pub use dsh::{DshCliOptions, DshModelProbe, DshModelRecord, DshWorkspaceOptions};
-pub use opencode::OpenCodeOptions;
 pub use external_loop::ExternalAgentLoop;
+pub use opencode::OpenCodeOptions;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 

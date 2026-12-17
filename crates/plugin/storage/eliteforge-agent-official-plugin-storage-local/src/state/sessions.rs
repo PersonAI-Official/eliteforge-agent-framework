@@ -1,13 +1,192 @@
+//! Session deletion: one transaction removes every row the session and its
+//! owned child sessions own, following each logical foreign key explicitly.
 use super::*;
+use rusqlite::{Connection, params_from_iter};
 
-fn has_table(connection: &rusqlite::Connection, name: &str) -> Result<bool, StateError> {
-    connection
+fn in_list(column: &str, count: usize) -> String {
+    format!("{column} IN ({})", schema::placeholders(count))
+}
+fn owned_sessions(tx: &Connection, root: &str) -> Result<Vec<String>, StateError> {
+    let mut identities = vec![root.to_owned()];
+    let mut frontier = vec![root.to_owned()];
+    while !frontier.is_empty() {
+        let children: Vec<String> = {
+            let mut query = tx
+                .prepare(&format!(
+                    "SELECT id FROM ef_sessions WHERE deleted_at_ms IS NULL AND {}",
+                    in_list("owner_session_id", frontier.len())
+                ))
+                .map_err(schema::sql)?;
+            let rows = query
+                .query_map(params_from_iter(frontier.iter().cloned()), |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(schema::sql)?;
+            rows.map(|row| row.map_err(schema::sql))
+                .collect::<Result<_, _>>()?
+        };
+        frontier = children
+            .into_iter()
+            .filter(|id| !identities.contains(id))
+            .collect();
+        identities.extend(frontier.iter().cloned());
+    }
+    Ok(identities)
+}
+
+fn delete(tx: &Connection, root: &str) -> Result<bool, StateError> {
+    let now = unix_time_ms();
+    // Already deleted (or never existed): nothing to do, tombstone stays.
+    if crate::lifecycle::session_row(tx, root).is_err() {
+        return Ok(false);
+    }
+    let identities = owned_sessions(tx, root)?;
+    let leases: bool = tx
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
-            [name],
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM ef_branches WHERE {} AND lease_owner IS NOT NULL AND lease_until_ms>?{})",
+                in_list("session_id", identities.len()),
+                identities.len() + 1
+            ),
+            params_from_iter(
+                identities.iter().map(|id| rusqlite::types::Value::Text(id.clone())).chain(std::iter::once(rusqlite::types::Value::Integer(signed(now)?))),
+            ),
             |row| row.get(0),
         )
-        .map_err(database_error)
+        .map_err(schema::sql)?;
+    let list = in_list("session_id", identities.len());
+    let owners = in_list("owner_session_id", identities.len());
+    let runs_active: bool = tx
+        .query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM ef_runs r WHERE (r.{list} OR r.{owners}) AND ((r.status='RUNNING' AND r.lease_until_ms>?{}) OR r.status='WAITING'))",
+                identities.len() * 2 + 1
+            ),
+            params_from_iter(
+                identities
+                    .iter()
+                    .cloned()
+                    .chain(identities.iter().cloned())
+                    .map(rusqlite::types::Value::Text)
+                    .chain(std::iter::once(rusqlite::types::Value::Integer(signed(now)?))),
+            ),
+            |row| row.get(0),
+        )
+        .map_err(schema::sql)?;
+    if leases || runs_active {
+        return Err(StateError::Busy);
+    }
+    let goals: Vec<String> = {
+        let mut query = tx
+            .prepare(&format!(
+                "SELECT id FROM ef_goals WHERE {}",
+                in_list("session_id", identities.len())
+            ))
+            .map_err(schema::sql)?;
+        let rows = query
+            .query_map(params_from_iter(identities.iter().cloned()), |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(schema::sql)?;
+        rows.map(|row| row.map_err(schema::sql))
+            .collect::<Result<_, _>>()?
+    };
+    if !goals.is_empty() {
+        for table in ["ef_goal_judgments", "ef_goal_criteria"] {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE {}",
+                    in_list("goal_id", goals.len())
+                ),
+                params_from_iter(goals.iter().cloned()),
+            )
+            .map_err(schema::sql)?;
+        }
+    }
+    let runs: Vec<String> = {
+        let mut query = tx
+            .prepare(&format!(
+                "SELECT id FROM ef_runs WHERE {} OR {}",
+                in_list("session_id", identities.len()),
+                in_list("owner_session_id", identities.len())
+            ))
+            .map_err(schema::sql)?;
+        let rows = query
+            .query_map(
+                params_from_iter(identities.iter().cloned().chain(identities.iter().cloned())),
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(schema::sql)?;
+        rows.map(|row| row.map_err(schema::sql))
+            .collect::<Result<_, _>>()?
+    };
+    if !runs.is_empty() {
+        tx.execute(
+            &format!(
+                "DELETE FROM ef_run_checkpoints WHERE {}",
+                in_list("run_id", runs.len())
+            ),
+            params_from_iter(runs.iter().cloned()),
+        )
+        .map_err(schema::sql)?;
+    }
+    // Owned artifacts lose their final reference here and queue file cleanup.
+    tx.execute(
+        &format!(
+            "DELETE FROM ef_session_artifacts WHERE {}",
+            in_list("session_id", identities.len())
+        ),
+        params_from_iter(identities.iter().cloned()),
+    )
+    .map_err(schema::sql)?;
+    tx.execute(
+        "UPDATE ef_artifacts SET owned=0,pending_delete=1 WHERE owned=1 AND pending_delete=0 AND NOT EXISTS(SELECT 1 FROM ef_session_artifacts WHERE artifact_id=ef_artifacts.id)",
+        [],
+    )
+    .map_err(schema::sql)?;
+    for (table, column) in schema::SESSION_TABLES {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE {}",
+                in_list(column, identities.len())
+            ),
+            params_from_iter(identities.iter().cloned()),
+        )
+        .map_err(schema::sql)?;
+    }
+    // The identity stays as a tombstone: late writers see Conflict instead of
+    // resurrecting the session, and personal data is gone.
+    // Explicit indices: bare `?` after a numbered one would be auto-assigned
+    // past it, so the identity list is numbered too.
+    let id_list = format!(
+        "id IN ({})",
+        (1..=identities.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    tx.execute(
+        &format!(
+            "UPDATE ef_sessions SET title='',owner_session_id=NULL,metadata_json=NULL,status='DELETED',revision=revision+1,history_version=?{},context_revision=context_revision+1,updated_at_ms=?{},deleted_at_ms=?{} WHERE {}",
+            identities.len() + 1,
+            identities.len() + 2,
+            identities.len() + 3,
+            id_list
+        ),
+        params_from_iter(
+            identities
+                .iter()
+                .cloned()
+                .map(rusqlite::types::Value::Text)
+                .chain([
+                    rusqlite::types::Value::Text(RunId::new_v4().to_string()),
+                    rusqlite::types::Value::Integer(signed(now)?),
+                    rusqlite::types::Value::Integer(signed(now)?),
+                ]),
+        ),
+    )
+    .map_err(schema::sql)?;
+    Ok(true)
 }
 
 #[async_trait]
@@ -17,73 +196,28 @@ impl SessionStore for SqliteStateStore {
             return Err(StateError::Invalid("session ID must be nonempty".into()));
         }
         let session_id = session_id.to_owned();
-        let result = self.execute(move |connection| {
-            // One transaction per session: a failure rolls back only this
-            // identity, while the batch caller continues with the remaining IDs.
-            let tx = crate::database::begin(connection)
-                .map_err(database_error)?;
-            // The execution-only plugin need not install conversations/summaries.
-            let conversations = has_table(&tx, "ef_conversations")?;
-            let summaries = has_table(&tx, "ef_context_summaries")?;
-            let now = db_now(&tx)?;
-            let identities = {
-                let mut q = tx.prepare("SELECT ?1 UNION SELECT id FROM ef_sessions WHERE owner_session_id=?1").map_err(database_error)?;
-                q.query_map([&session_id],|r|r.get::<_,String>(0)).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?
-            };
-            let identities = serde_json::to_string(&identities).map_err(|e| StateError::Invalid(e.to_string()))?;
-            let busy: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM ef_checkpoints WHERE session_id IN (SELECT value FROM json_each(?1)) AND owner IS NOT NULL AND expires>?2) OR EXISTS(SELECT 1 FROM ef_runs WHERE (session_id IN (SELECT value FROM json_each(?1)) OR owner_session_id IN (SELECT value FROM json_each(?1))) AND status='RUNNING' AND lease_until>?2)",
-                params![identities,now],|r|r.get(0),
-            ).map_err(database_error)?;
-            if busy { return Err(StateError::Busy); }
-            if conversations {
-                let busy: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM ef_conversations WHERE session IN (SELECT value FROM json_each(?1)) AND owner IS NOT NULL AND lease_until>?2)",params![identities,now],|r|r.get(0)).map_err(database_error)?;
-                if busy { return Err(StateError::Busy); }
-            }
-            // Fixed work per table, independent of the number of owned sessions.
-            let mut tables = vec![
-                ("ef_session_heads","session_id"), ("ef_checkpoints","session_id"),
-                ("ef_interactions","session_id"), ("ef_closed_interaction_runs","session_id"), ("ef_history_steps","session_id"),
-                ("ef_history_messages","session_id"), ("ef_history_tools","session_id"),
-                ("ef_history_interactions","session_id"), ("ef_history_runs","session_id"),
-                ("ef_history_versions","session_id"), ("ef_history_deleted_turns","session_id"), ("ef_history_transcript_spans","session_id"), ("ef_events","session_id"),
-                ("ef_session_artifact_refs","session_id"), ("ef_session_context","session_id"),
-                ("ef_runs","session_id"), ("ef_goals","session_id"), ("ef_sessions","id"),
-            ];
-            if conversations { tables.insert(3,("ef_conversations","session")); }
-            if summaries { tables.insert(3,("ef_context_summaries","json_extract(key, '$.conversation.session_id')")); }
-            // Tombstone only identities that actually own data, including orphan
-            // checkpoint rows; deleting an absent ID remains a no-op.
-            let union = tables.iter().map(|(table,column)| format!("SELECT {column} AS id FROM {table} WHERE {column} IN (SELECT value FROM json_each(?1))")).collect::<Vec<_>>().join(" UNION ");
-            let present = {
-                let mut q = tx.prepare(&union).map_err(database_error)?;
-                q.query_map([&identities],|r|r.get::<_,String>(0)).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?
-            };
-            let mut total = 0;
-            for (table,column) in tables {
-                total += tx.execute(&format!("DELETE FROM {table} WHERE {column} IN (SELECT value FROM json_each(?1))"),[&identities]).map_err(database_error)?;
-            }
-            tx.execute("INSERT OR IGNORE INTO ef_artifact_cleanup(artifact_id) SELECT artifact_id FROM ef_artifact_ownership WHERE NOT EXISTS(SELECT 1 FROM ef_session_artifact_refs r WHERE r.artifact_id=ef_artifact_ownership.artifact_id)",[]).map_err(database_error)?;
-            if has_table(&tx,"ef_local_artifact_metadata")? {
-                tx.execute("DELETE FROM ef_local_artifact_metadata WHERE id IN (SELECT artifact_id FROM ef_artifact_cleanup)",[]).map_err(database_error)?;
-            }
-            let present = serde_json::to_string(&present).map_err(|e| StateError::Invalid(e.to_string()))?;
-            tx.execute("INSERT INTO ef_session_ids(id,deleted) SELECT value,1 FROM json_each(?1) WHERE true ON CONFLICT(id) DO UPDATE SET deleted=1",[present]).map_err(database_error)?;
-            tx.commit().map_err(database_error)?;
-            Ok(total != 0)
-        }).await?;
+        // One transaction per session: a failure rolls back only this
+        // identity, while the batch caller continues with the remaining IDs.
+        let removed = self
+            .execute(move |connection| {
+                let tx = begin(connection).map_err(database_error)?;
+                let removed = delete(&tx, &session_id)?;
+                tx.commit().map_err(database_error)?;
+                Ok(removed)
+            })
+            .await?;
         let store = self.clone();
         self.connection.after_commit(async move {
             store.cleanup_artifacts().await;
         });
-        Ok(result)
+        Ok(removed)
     }
 }
 
 impl SqliteStateStore {
     pub(crate) async fn cleanup_artifacts(&self) {
         if let Some(files) = &self.artifact_files {
-            crate::lifecycle::cleanup_artifacts(&self.connection, files).await;
+            lifecycle::cleanup_artifacts(&self.connection, files).await;
         }
     }
 }

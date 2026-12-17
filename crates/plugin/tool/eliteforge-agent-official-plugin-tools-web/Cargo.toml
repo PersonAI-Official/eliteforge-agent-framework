@@ -16,5 +16,4 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 scraper = "0.24"
 
 [dev-dependencies]
-eliteforge-agent-framework = { path = "../../../framework/eliteforge-agent-framework", default-features = false }
 tokio = { workspace = true, features = ["net", "io-util"] }

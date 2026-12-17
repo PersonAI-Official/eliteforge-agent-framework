@@ -64,6 +64,27 @@ impl LocalToolScopeSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalToolScopeRevision(pub String);
 
+/// Directory/terminal authority only. Prepared edit validations compare this
+/// revision: tool exposure and the exposed-ID set may legitimately change
+/// between the preparing attempt and a resumed one, but authority may not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalToolAuthorityRevision(pub String);
+
+impl LocalToolAuthorityRevision {
+    pub fn from_grant(grant: &LocalToolGrant) -> Self {
+        Self(format!(
+            "{:x}",
+            Sha256::digest(
+                format!(
+                    "{:?}{:?}{:?}",
+                    grant.terminal_owner, grant.filesystem, grant.commands
+                )
+                .as_bytes()
+            )
+        ))
+    }
+}
+
 /// Per-run directory and tool authority with Agent-lifetime command tasks.
 /// This is the same executor/catalog used by the individual official plugins.
 pub struct ScopedLocalToolsPlugin {
@@ -157,7 +178,7 @@ impl Tool for InvocationScopedTool {
     fn direct_batch_input(&self) -> bool {
         matches!(
             self.descriptor.id.as_str(),
-            "filesystem.read_text" | "filesystem.write_text"
+            "filesystem.read_text" | "filesystem.write_text" | "filesystem.apply_patch"
         )
     }
     async fn prepare(
@@ -189,6 +210,9 @@ impl Tool for InvocationScopedTool {
         invocation
             .extensions
             .insert(LocalToolScopeRevision(snapshot.revision));
+        invocation
+            .extensions
+            .insert(LocalToolAuthorityRevision::from_grant(&snapshot.grant));
         binding.executor.prepare(arguments, &invocation).await
     }
     async fn call(&self, arguments: Value, run: &RunContext) -> Result<ToolOutput, ToolError> {
@@ -233,6 +257,9 @@ impl Tool for InvocationScopedTool {
         invocation
             .extensions
             .insert(LocalToolScopeRevision(snapshot.revision));
+        invocation
+            .extensions
+            .insert(LocalToolAuthorityRevision::from_grant(&snapshot.grant));
         binding.executor.call(arguments, &invocation).await
     }
 }

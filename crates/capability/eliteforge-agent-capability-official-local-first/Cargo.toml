@@ -46,10 +46,3 @@ eliteforge-agent-official-plugin-tools-web = { path = "../../plugin/tool/elitefo
 eliteforge-agent-official-plugin-tools-media = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-media", optional = true }
 eliteforge-agent-official-plugin-tools-discovery = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-discovery", optional = true }
 
-[dev-dependencies]
-eliteforge-agent-framework = { path = "../../framework/eliteforge-agent-framework" }
-async-trait.workspace = true
-tokio.workspace = true
-serde_json.workspace = true
-tempfile = "3"
-http = "1"

@@ -13,7 +13,9 @@ mod local_artifact;
 mod long_term;
 mod model_catalog;
 mod operations;
+mod runs;
 mod runtime;
+mod schema;
 mod state;
 mod summary;
 mod telemetry;
@@ -32,7 +34,7 @@ pub use long_term::{MemoryStoreOptions, SqliteLongTermMemory};
 pub use model_catalog::SqliteModelCatalogStore;
 pub use operations::*;
 pub use runtime::{BorrowedLocalStoragePlugin, LocalStorageRuntime};
-pub use state::{SqliteExecutionPlugin, SqliteOptions, SqliteStateStore};
+pub use state::{SqliteOptions, SqliteStateStore};
 pub use summary::{SqliteSummaryStore, SummaryStoreOptions};
 
 use async_trait::async_trait;

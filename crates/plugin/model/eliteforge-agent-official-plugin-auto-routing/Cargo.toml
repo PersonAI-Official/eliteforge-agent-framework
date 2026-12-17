@@ -10,5 +10,3 @@ repository.workspace = true
 eliteforge-agent-core = { path = "../../../framework/eliteforge-agent-core" }
 async-trait.workspace = true
 
-[dev-dependencies]
-serde_json.workspace = true

@@ -146,6 +146,80 @@ pub struct HistoryStep {
     pub usage: Option<HistoryUsage>,
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
+    /// Provider-reported token details (for example `cachedInputTokens` and
+    /// `reasoningTokens`); stores index the well-known keys as columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
+}
+impl HistoryStep {
+    pub fn detail_u64(&self, key: &str) -> Option<u64> {
+        self.detail
+            .as_ref()
+            .and_then(|detail| detail.get(key))
+            .and_then(Value::as_u64)
+    }
+    pub fn cached_input_tokens(&self) -> Option<u64> {
+        self.detail_u64("cachedInputTokens")
+    }
+    pub fn reasoning_tokens(&self) -> Option<u64> {
+        self.detail_u64("reasoningTokens")
+    }
+}
+/// Reverse of [`history_content`]: model-visible blocks only (reasoning stays
+/// in the public projection).
+pub fn model_content(blocks: &[HistoryContentBlock]) -> Content {
+    Content(
+        blocks
+            .iter()
+            .filter_map(|block| match block {
+                HistoryContentBlock::Text { text } => {
+                    Some(ContentBlock::Text { text: text.clone() })
+                }
+                HistoryContentBlock::Reasoning { .. } => None,
+                HistoryContentBlock::Json { value } => Some(ContentBlock::Json {
+                    value: value.clone(),
+                }),
+                HistoryContentBlock::Media {
+                    mime_type,
+                    source,
+                    name,
+                } => Some(ContentBlock::Media {
+                    media: crate::MediaContent {
+                        mime_type: mime_type.clone(),
+                        source: source.clone(),
+                        name: name.clone(),
+                        estimated_tokens: None,
+                    },
+                }),
+                HistoryContentBlock::Resource {
+                    uri,
+                    mime_type,
+                    name,
+                    size_bytes,
+                } => Some(ContentBlock::Resource {
+                    resource: crate::ResourceReference {
+                        uri: uri.clone(),
+                        mime_type: mime_type.clone(),
+                        name: name.clone(),
+                        size_bytes: *size_bytes,
+                    },
+                }),
+            })
+            .collect(),
+    )
+}
+impl HistoryMessage {
+    /// Provider-private context of a public message whose model content is the
+    /// message content itself (user messages and streamed assistant segments).
+    pub fn model_message(&self) -> Message {
+        let mut message = Message::new(self.role, model_content(&self.content));
+        message.phase = self.phase.clone();
+        message.output_group_id = self.step_id.clone();
+        message.annotations = self.annotations.clone();
+        message.provenance = self.provenance.clone();
+        message.structured = self.structured.clone();
+        message
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -236,8 +310,8 @@ impl HistoryRecords {
         }
         let mut batch_positions = std::collections::HashSet::new();
         for tool in &self.tool_invocations {
-            if let Some(batch) = &tool.batch {
-                if batch.invocation_id != tool.id
+            if let Some(batch) = &tool.batch
+                && (batch.invocation_id != tool.id
                     || batch.call_id != tool.call_id
                     || batch.index >= MAX_TOOL_BATCH_ITEMS
                     || !batch_positions.insert((batch.parent_invocation_id, batch.index))
@@ -246,10 +320,9 @@ impl HistoryRecords {
                             && parent.call_id == batch.parent_call_id
                             && parent.batch.is_none()
                             && parent.message_id == tool.message_id
-                    })
-                {
-                    return Err(StateError::Invalid("invalid batch history identity".into()));
-                }
+                    }))
+            {
+                return Err(StateError::Invalid("invalid batch history identity".into()));
             }
         }
         invocations.clear();
@@ -432,6 +505,72 @@ pub struct SessionHistory {
     pub pending_interactions: Vec<HistoryInteraction>,
     pub active_runs: Vec<HistoryRun>,
 }
+/// Aggregated token usage of one session's committed steps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSummary {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub reasoning_tokens: u64,
+    /// Finished model steps that reported usage.
+    pub steps: u32,
+    pub latest: Option<StepUsage>,
+}
+/// Usage and model of the most recent finished model step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepUsage {
+    pub step_id: String,
+    pub run_id: RunId,
+    pub model: Option<ModelRef>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_input_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub finished_at_ms: Option<u64>,
+}
+impl UsageSummary {
+    pub fn add_step(&mut self, step: &HistoryStep) {
+        let Some(usage) = &step.usage else {
+            return;
+        };
+        self.steps += 1;
+        self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(usage.output_tokens);
+        if let Some(tokens) = step.cached_input_tokens() {
+            self.cached_input_tokens = self.cached_input_tokens.saturating_add(tokens);
+        }
+        if let Some(tokens) = step.reasoning_tokens() {
+            self.reasoning_tokens = self.reasoning_tokens.saturating_add(tokens);
+        }
+    }
+    pub fn consider_latest(&mut self, steps: &[HistoryStep]) {
+        if let Some(step) = steps
+            .iter()
+            .filter(|step| step.usage.is_some() && step.finished_at_ms.is_some())
+            .max_by_key(|step| (step.finished_at_ms, step.sequence, step.attempt))
+        {
+            let latest = StepUsage {
+                step_id: step.id.clone(),
+                run_id: step.run_id,
+                model: step.model.clone(),
+                input_tokens: step.usage.as_ref().map_or(0, |usage| usage.input_tokens),
+                output_tokens: step.usage.as_ref().map_or(0, |usage| usage.output_tokens),
+                cached_input_tokens: step.cached_input_tokens(),
+                reasoning_tokens: step.reasoning_tokens(),
+                finished_at_ms: step.finished_at_ms,
+            };
+            if self
+                .latest
+                .as_ref()
+                .is_none_or(|current| current.finished_at_ms <= latest.finished_at_ms)
+            {
+                self.latest = Some(latest);
+            }
+        }
+    }
+}
 #[async_trait]
 pub trait HistoryStore: Send + Sync {
     /// Atomically hide a complete turn and remove it from future model context.
@@ -476,6 +615,106 @@ pub trait HistoryStore: Send + Sync {
         session_id: &str,
         query: HistoryQuery,
     ) -> Result<SessionHistory, StateError>;
+    /// Bulk-write completed history without execution (session import, forking
+    /// a session). Creates the session row when it is missing, stores the runs
+    /// as terminal history of `session`, and upserts every record; messages
+    /// enter the model context in `records` order. Active runs in the session
+    /// make this fail with `Busy`.
+    async fn import_history(
+        &self,
+        _session: SessionRecord,
+        _runs: Vec<HistoryRun>,
+        _records: crate::RunRecords,
+    ) -> Result<(), StateError> {
+        Err(StateError::Invalid("history import is unavailable".into()))
+    }
+    /// Everything one run has committed: public and private message records,
+    /// tool calls with their model results, steps and interactions. Loops read
+    /// this on resume instead of carrying records in their checkpoint.
+    async fn run_records(&self, run_id: RunId) -> Result<crate::RunRecords, StateError>;
+    /// Latest run per session whose kind is not a maintenance/summary kind,
+    /// in input order; absent when a session has no such run. Child runs never
+    /// replace the owning chat's run.
+    async fn latest_non_summary_runs(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Vec<Option<HistoryRun>>, StateError>;
+    /// Unanswered interaction counts keyed by session; sessions without
+    /// pending input are absent.
+    async fn pending_interaction_counts(
+        &self,
+        session_ids: &[String],
+    ) -> Result<std::collections::BTreeMap<String, u32>, StateError>;
+    /// `context_revision` for many sessions in input order, in one query.
+    async fn context_revisions(&self, session_ids: &[String]) -> Result<Vec<String>, StateError> {
+        let mut revisions = Vec::with_capacity(session_ids.len());
+        for session in session_ids {
+            revisions.push(self.context_revision(session).await?);
+        }
+        Ok(revisions)
+    }
+    /// Model of the latest committed step of each run, in input order; runs
+    /// without a model step yield `None`.
+    async fn latest_step_models(
+        &self,
+        run_ids: &[RunId],
+    ) -> Result<Vec<Option<ModelRef>>, StateError> {
+        let mut models = Vec::with_capacity(run_ids.len());
+        for run in run_ids {
+            models.push(
+                self.run_records(*run)
+                    .await?
+                    .steps
+                    .iter()
+                    .max_by_key(|step| (step.sequence, step.attempt))
+                    .and_then(|step| step.model.clone()),
+            );
+        }
+        Ok(models)
+    }
+    /// Token totals over every committed step of each session in input order:
+    /// `(input_tokens, output_tokens, cached_input_tokens, reasoning_tokens)`
+    /// plus the latest step's usage and model, for usage panels without
+    /// loading message history.
+    async fn usage_summaries(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Vec<Option<UsageSummary>>, StateError> {
+        let mut summaries = Vec::with_capacity(session_ids.len());
+        for session in session_ids {
+            let mut summary = None;
+            let mut cursor = None;
+            loop {
+                let page = self
+                    .read_session(
+                        session,
+                        HistoryQuery {
+                            limit: 100,
+                            cursor: cursor.clone(),
+                        },
+                    )
+                    .await?;
+                for run in &page.runs {
+                    let records = match self.run_records(run.id).await {
+                        Ok(records) => records,
+                        Err(StateError::NotFound) => continue,
+                        Err(error) => return Err(error),
+                    };
+                    let entry = summary.get_or_insert_with(UsageSummary::default);
+                    for step in &records.steps {
+                        entry.add_step(step);
+                    }
+                    entry.consider_latest(&records.steps);
+                }
+                match page.next_cursor {
+                    Some(next) => cursor = Some(next),
+                    None => break,
+                }
+            }
+            summaries.push(summary);
+        }
+        Ok(summaries)
+    }
 }
 pub struct HistoryStoreService(pub Arc<dyn HistoryStore>);
 #[derive(Clone)]
@@ -514,6 +753,47 @@ impl HistoryService {
     pub async fn runs(&self, run_ids: &[RunId]) -> Result<Vec<HistoryRun>, StateError> {
         self.0.runs(run_ids).await
     }
+    pub async fn import_history(
+        &self,
+        session: SessionRecord,
+        runs: Vec<HistoryRun>,
+        records: crate::RunRecords,
+    ) -> Result<(), StateError> {
+        self.0.import_history(session, runs, records).await
+    }
+    pub async fn run_records(&self, run_id: RunId) -> Result<crate::RunRecords, StateError> {
+        self.0.run_records(run_id).await
+    }
+    pub async fn latest_non_summary_runs(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Vec<Option<HistoryRun>>, StateError> {
+        self.0.latest_non_summary_runs(session_ids).await
+    }
+    pub async fn pending_interaction_counts(
+        &self,
+        session_ids: &[String],
+    ) -> Result<std::collections::BTreeMap<String, u32>, StateError> {
+        self.0.pending_interaction_counts(session_ids).await
+    }
+    pub async fn context_revisions(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Vec<String>, StateError> {
+        self.0.context_revisions(session_ids).await
+    }
+    pub async fn latest_step_models(
+        &self,
+        run_ids: &[RunId],
+    ) -> Result<Vec<Option<ModelRef>>, StateError> {
+        self.0.latest_step_models(run_ids).await
+    }
+    pub async fn usage_summaries(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Vec<Option<UsageSummary>>, StateError> {
+        self.0.usage_summaries(session_ids).await
+    }
     pub async fn read_session(
         &self,
         session_id: &str,
@@ -547,10 +827,17 @@ pub trait HistoryCommitter: Send + Sync {
     async fn context_compaction(&self, _status: HistoryStatus) -> Result<(), StateError> {
         Ok(())
     }
+    /// Commit one model attempt. `messages` are the attempt's assistant
+    /// segments (public projection plus model context). When `response` is
+    /// present the attempt completed: the committer backfills the provider's
+    /// private `model_context`, structured output and `output_group_id` onto
+    /// those segments, and records the response's tool calls under the
+    /// `tool_parents` message until the batch completes (see
+    /// [`crate::RunMessage::pending`]).
     async fn model_attempt(
         &self,
         step: HistoryStep,
-        messages: Vec<HistoryMessage>,
+        messages: Vec<crate::RunMessage>,
         response: Option<ChatResponse>,
         tool_parents: std::collections::BTreeMap<RunId, String>,
     ) -> Result<(), StateError>;

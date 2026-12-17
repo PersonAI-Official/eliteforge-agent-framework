@@ -95,6 +95,18 @@ pub trait ConversationStore: Send + Sync {
         ))
     }
 
+    /// Read one branch's committed model context without claiming a lease or
+    /// creating anything. `None` when the branch has no messages yet.
+    async fn snapshot(
+        &self,
+        key: &ConversationKey,
+    ) -> Result<Option<ConversationSnapshot>, ConversationError> {
+        Ok(self
+            .history(&key.session_id)
+            .await?
+            .into_iter()
+            .find(|snapshot| snapshot.key == *key))
+    }
     async fn open(
         &self,
         session_id: &str,

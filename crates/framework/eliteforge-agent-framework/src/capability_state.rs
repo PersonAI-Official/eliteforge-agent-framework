@@ -39,11 +39,12 @@ impl StateStore for CapabilityBoundState {
     async fn create(
         &self,
         mut checkpoint: Checkpoint,
+        delta: RunCommitDelta,
         previous_run: Option<RunId>,
     ) -> Result<Checkpoint, StateError> {
         checkpoint.capability_versions = self.versions.clone();
         self.protect(checkpoint.run_id).await?;
-        self.store.create(checkpoint, previous_run).await
+        self.store.create(checkpoint, delta, previous_run).await
     }
     async fn load(&self, run: RunId) -> Result<Checkpoint, StateError> {
         let checkpoint = self.store.load(run).await?;
@@ -89,6 +90,7 @@ impl StateStore for CapabilityBoundState {
         lease: &ExecutionLease,
         revision: u64,
         mut next: Checkpoint,
+        delta: RunCommitDelta,
     ) -> Result<Checkpoint, StateError> {
         if next.capability_versions != self.versions && !next.capability_versions.is_empty() {
             return Err(StateError::Invalid(
@@ -97,7 +99,7 @@ impl StateStore for CapabilityBoundState {
         }
         next.capability_versions = self.versions.clone();
         self.protect(next.run_id).await?;
-        let committed = self.store.commit(lease, revision, next).await?;
+        let committed = self.store.commit(lease, revision, next, delta).await?;
         if committed.status.is_terminal() {
             self.release_pins(committed.run_id).await?;
         }

@@ -262,4 +262,3 @@ fn value_at_path<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
 fn to_u32(value: u64) -> Option<u32> {
     u32::try_from(value).ok()
 }
-

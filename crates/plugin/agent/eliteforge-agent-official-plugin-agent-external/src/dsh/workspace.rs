@@ -163,13 +163,12 @@ impl WorkspaceRun {
             let mut cmd = prepare(command, Some(&self.directory), &patch);
             cmd.stdin(Stdio::null());
             let child = cmd.spawn().map_err(failed)?;
-            let _tree =
-                eliteforge_agent_process::ProcessTree::attach(
-                    child
-                        .id()
-                        .ok_or_else(|| failed("missing dsh inspection PID"))?,
-                )
-                .map_err(failed)?;
+            let _tree = eliteforge_agent_process::ProcessTree::attach(
+                child
+                    .id()
+                    .ok_or_else(|| failed("missing dsh inspection PID"))?,
+            )
+            .map_err(failed)?;
             let output = child.wait_with_output().await.map_err(failed)?;
             if !output.status.success() {
                 return Err(failed(format!(

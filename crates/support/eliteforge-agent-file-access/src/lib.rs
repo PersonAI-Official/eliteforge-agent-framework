@@ -1,5 +1,8 @@
 use eliteforge_agent_core::ToolError;
-use std::{fs, path::{Component, Path, PathBuf}};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
 
 const DEFAULT_MAX_READ_BYTES: usize = 64 * 1024;
 const DEFAULT_MAX_SEARCH_FILE_BYTES: usize = 256 * 1024;
@@ -115,37 +118,75 @@ impl ConfinedFileReader {
         Self(FileSystemToolsConfig::new(root))
     }
 
-    pub fn from_config(config: FileSystemToolsConfig) -> Self { Self(config) }
+    pub fn from_config(config: FileSystemToolsConfig) -> Self {
+        Self(config)
+    }
 
     pub fn read(&self, requested: &str, max_bytes: usize) -> Result<ConfinedFile, ToolError> {
         let config = &self.0;
-        let root = fs::canonicalize(&config.root).map_err(|e| ToolError::Failed(format!("filesystem root is unavailable: {e}")))?;
-        if !root.is_dir() { return Err(ToolError::Failed("filesystem root is not a directory".into())); }
+        let root = fs::canonicalize(&config.root)
+            .map_err(|e| ToolError::Failed(format!("filesystem root is unavailable: {e}")))?;
+        if !root.is_dir() {
+            return Err(ToolError::Failed(
+                "filesystem root is not a directory".into(),
+            ));
+        }
         let requested = Path::new(requested.trim());
-        if requested.as_os_str().is_empty() || requested.components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err(ToolError::Failed("empty paths and parent traversal are not allowed".into()));
+        if requested.as_os_str().is_empty()
+            || requested
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(ToolError::Failed(
+                "empty paths and parent traversal are not allowed".into(),
+            ));
         }
         let mut allowed = vec![root.clone()];
         if let Some(roots) = &config.authorized_roots {
-            allowed = roots.iter().map(|path| fs::canonicalize(path).map_err(|e| ToolError::Failed(format!("authorized root is unavailable: {e}"))))
-                .collect::<Result<Vec<_>,_>>()?;
-            if allowed.iter().any(|path| !path.is_dir()) { return Err(ToolError::Failed("authorized root is not a directory".into())); }
+            allowed = roots
+                .iter()
+                .map(|path| {
+                    fs::canonicalize(path).map_err(|e| {
+                        ToolError::Failed(format!("authorized root is unavailable: {e}"))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if allowed.iter().any(|path| !path.is_dir()) {
+                return Err(ToolError::Failed(
+                    "authorized root is not a directory".into(),
+                ));
+            }
         }
         // Normalize only configured aliases. On Windows canonical paths carry
         // a verbatim prefix that ordinary absolute input paths often lack.
         let candidate = if requested.is_absolute() {
-            config.authorized_roots.iter().flatten().zip(&allowed)
+            config
+                .authorized_roots
+                .iter()
+                .flatten()
+                .zip(&allowed)
                 .chain(std::iter::once((&config.root, &root)))
-                .filter_map(|(alias, canonical)| requested.strip_prefix(alias).ok()
-                    .map(|suffix| (alias.components().count(), canonical.join(suffix))))
+                .filter_map(|(alias, canonical)| {
+                    requested
+                        .strip_prefix(alias)
+                        .ok()
+                        .map(|suffix| (alias.components().count(), canonical.join(suffix)))
+                })
                 .max_by_key(|(depth, _)| *depth)
                 .map(|(_, path)| path)
                 .unwrap_or_else(|| requested.to_path_buf())
-        } else { root.join(requested) };
-        let selected = allowed.iter().filter(|base| candidate.starts_with(base)).max_by_key(|base| base.components().count())
+        } else {
+            root.join(requested)
+        };
+        let selected = allowed
+            .iter()
+            .filter(|base| candidate.starts_with(base))
+            .max_by_key(|base| base.components().count())
             .ok_or_else(|| ToolError::Failed("path is outside authorized roots".into()))?;
         if !config.follow_authorized_symlinks {
-            let relative = candidate.strip_prefix(selected).map_err(|_| ToolError::Failed("path is outside authorized roots".into()))?;
+            let relative = candidate
+                .strip_prefix(selected)
+                .map_err(|_| ToolError::Failed("path is outside authorized roots".into()))?;
             let mut current = selected.clone();
             for part in relative.components() {
                 current.push(part);
@@ -154,14 +195,34 @@ impl ConfinedFileReader {
                 }
             }
         }
-        let canonical = fs::canonicalize(&candidate).map_err(|e| ToolError::Failed(format!("file is unavailable: {e}")))?;
-        if !canonical.starts_with(selected) { return Err(ToolError::Failed("path is outside authorized roots".into())); }
+        let canonical = fs::canonicalize(&candidate)
+            .map_err(|e| ToolError::Failed(format!("file is unavailable: {e}")))?;
+        if !canonical.starts_with(selected) {
+            return Err(ToolError::Failed("path is outside authorized roots".into()));
+        }
         let metadata = fs::metadata(&canonical).map_err(|e| ToolError::Failed(e.to_string()))?;
-        if !metadata.is_file() { return Err(ToolError::Failed("path is not a regular file".into())); }
+        if !metadata.is_file() {
+            return Err(ToolError::Failed("path is not a regular file".into()));
+        }
         let limit = max_bytes.max(1).min(config.max_read_bytes);
-        if metadata.len() > limit as u64 { return Err(ToolError::Failed(format!("file exceeds the {limit} byte read limit"))); }
+        if metadata.len() > limit as u64 {
+            return Err(ToolError::Failed(format!(
+                "file exceeds the {limit} byte read limit"
+            )));
+        }
         let bytes = fs::read(&canonical).map_err(|e| ToolError::Failed(e.to_string()))?;
-        let display = if config.authorized_roots.is_some() { canonical.to_string_lossy().replace('\\', "/") } else { canonical.strip_prefix(selected).unwrap_or(&canonical).to_string_lossy().replace('\\', "/") };
-        Ok(ConfinedFile { path: display, bytes })
+        let display = if config.authorized_roots.is_some() {
+            canonical.to_string_lossy().replace('\\', "/")
+        } else {
+            canonical
+                .strip_prefix(selected)
+                .unwrap_or(&canonical)
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        Ok(ConfinedFile {
+            path: display,
+            bytes,
+        })
     }
 }

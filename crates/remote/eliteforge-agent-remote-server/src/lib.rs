@@ -282,7 +282,7 @@ impl RemoteAccessService {
     }
 
     pub async fn update_settings(&self, next: RemoteSettings) -> Result<RemoteStatus, RemoteError> {
-        if next.is_public() == false && !next.public_base_url.trim().is_empty() {
+        if !next.is_public() && !next.public_base_url.trim().is_empty() {
             return Err(RemoteError::Store(
                 "publicBaseUrl must start with https://".into(),
             ));
@@ -864,6 +864,7 @@ fn session_rpc(service: &Arc<RemoteAccessService>) -> Result<Arc<dyn SessionRpc>
 
 /// Streaming calls parse their params before the event channel exists, so a
 /// malformed request never leaves a sender open.
+#[allow(clippy::large_enum_variant)] // both variants are parsed directly from the wire
 enum StreamingCall {
     SendMessage(SessionSendMessageParams),
     WatchEvents(SessionWatchEventsParams),
@@ -1040,18 +1041,16 @@ async fn receive_noise(
     receiver: &mut futures_util::stream::SplitStream<WebSocket>,
     transport: Arc<Mutex<snow::TransportState>>,
 ) -> Result<Vec<u8>, RemoteError> {
-    loop {
-        let bytes = receive_binary(receiver).await?;
-        let mut plain = vec![0u8; 65535];
-        let len = {
-            let mut transport = transport.lock().await;
-            transport
-                .read_message(&bytes, &mut plain)
-                .map_err(|e| RemoteError::Noise(format!("{e:?}")))?
-        };
-        plain.truncate(len);
-        return Ok(plain);
-    }
+    let bytes = receive_binary(receiver).await?;
+    let mut plain = vec![0u8; 65535];
+    let len = {
+        let mut transport = transport.lock().await;
+        transport
+            .read_message(&bytes, &mut plain)
+            .map_err(|e| RemoteError::Noise(format!("{e:?}")))?
+    };
+    plain.truncate(len);
+    Ok(plain)
 }
 
 fn generate_server_node_identity() -> Result<NodeIdentity, RemoteError> {

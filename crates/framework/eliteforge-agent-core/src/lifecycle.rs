@@ -1,4 +1,5 @@
-//! Shared session, goal-record, managed-run and durable-event contracts.
+//! Shared session, goal-record and managed-run contracts. There is no
+//! durable session event log: state changes are the records themselves.
 use crate::*;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -157,37 +158,26 @@ pub struct ManagedRun {
     pub status: ManagedRunStatus,
     pub result: Option<RunResult>,
     pub error: Option<String>,
+    /// Trusted host metadata of the run. Terminal runs keep it here once their
+    /// checkpoint is gone, so a resume can still attribute the result.
+    #[serde(default)]
+    pub host_metadata: RunHostMetadata,
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
     pub lease_until_ms: u64,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionEvent {
-    pub id: String,
-    pub session_id: String,
-    pub run_id: Option<RunId>,
-    pub goal_id: Option<String>,
-    pub sequence: u64,
-    pub kind: String,
-    pub payload: Value,
-    pub created_at_ms: u64,
-}
-impl SessionEvent {
-    pub fn new(session_id: impl Into<String>, kind: impl Into<String>, payload: Value) -> Self {
-        Self {
-            id: RunId::new_v4().to_string(),
-            session_id: session_id.into(),
-            run_id: None,
-            goal_id: None,
-            sequence: 0,
-            kind: kind.into(),
-            payload,
-            created_at_ms: lifecycle_time_ms(),
-        }
+impl ManagedRun {
+    /// Terminal statuses whose checkpoint no longer exists.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.status,
+            ManagedRunStatus::Completed
+                | ManagedRunStatus::Exhausted
+                | ManagedRunStatus::Cancelled
+                | ManagedRunStatus::Failed
+        )
     }
 }
-
-/// Each mutation and its event are committed atomically by the storage adapter.
 #[crate::extension_point(single, adapter = crate::SessionLifecyclePlugin)]
 #[async_trait]
 pub trait SessionLifecycleStore: Send + Sync {
@@ -198,6 +188,8 @@ pub trait SessionLifecycleStore: Send + Sync {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SessionRecord>, StateError>;
+    /// Selected sessions in input order; absent sessions yield `None`.
+    async fn get_sessions(&self, ids: &[String]) -> Result<Vec<Option<SessionRecord>>, StateError>;
     async fn update_session(
         &self,
         session: SessionRecord,
@@ -207,12 +199,16 @@ pub trait SessionLifecycleStore: Send + Sync {
     async fn get_goal(&self, id: &str) -> Result<GoalRecord, StateError>;
     async fn active_goal(&self, session: &str) -> Result<Option<GoalRecord>, StateError>;
     async fn list_goals(&self, session: &str) -> Result<Vec<GoalRecord>, StateError>;
-    async fn update_goal(
+    /// Compare-and-set a goal. A change of `last_run_id` with a decision
+    /// records one judgement for that run; judging the same run twice is a
+    /// conflict. Runs that are already `FAILED`/`CANCELLED`/`EXHAUSTED`/
+    /// `RECOVERY_REQUIRED` cannot be judged.
+    async fn update_goal(&self, goal: GoalRecord, expected: u64) -> Result<GoalRecord, StateError>;
+    /// Sessions from the input that currently own an open goal.
+    async fn find_active_goal_sessions(
         &self,
-        goal: GoalRecord,
-        expected: u64,
-        event: SessionEvent,
-    ) -> Result<GoalRecord, StateError>;
+        session_ids: &[String],
+    ) -> Result<Vec<String>, StateError>;
     async fn register_run(&self, run: ManagedRun, resume: bool) -> Result<(), StateError>;
     async fn finish_run(&self, run: ManagedRun) -> Result<(), StateError>;
     async fn get_run(&self, id: RunId) -> Result<ManagedRun, StateError>;
@@ -231,33 +227,20 @@ pub trait SessionLifecycleStore: Send + Sync {
         Ok(runs)
     }
     async fn list_runs(&self, session: &str) -> Result<Vec<ManagedRun>, StateError>;
-    async fn append_event(&self, event: SessionEvent) -> Result<SessionEvent, StateError>;
-    async fn list_events(
-        &self,
-        session: &str,
-        after: u64,
-        limit: usize,
-    ) -> Result<Vec<SessionEvent>, StateError>;
-    /// Kind-filtered bounded listing. Every adapter must filter in storage.
-    async fn list_events_by_kind(
-        &self,
-        session: &str,
-        kind: &str,
-        after: u64,
-        limit: usize,
-    ) -> Result<Vec<SessionEvent>, StateError>;
-    /// Latest snapshot of one kind, without scanning all event pages.
-    async fn latest_event_by_kind(
-        &self,
-        session: &str,
-        kind: &str,
-    ) -> Result<Option<SessionEvent>, StateError>;
     async fn recover_expired_runs(&self) -> Result<usize, StateError>;
     async fn read_context(
         &self,
         session: &str,
         key: &str,
     ) -> Result<Option<(u64, Value)>, StateError>;
+    /// One context key across many sessions, in input order; absent keys
+    /// yield `None`. Lets hosts batch-assemble session projections without
+    /// cross-store joins.
+    async fn read_contexts(
+        &self,
+        session_ids: &[String],
+        key: &str,
+    ) -> Result<Vec<Option<(u64, Value)>>, StateError>;
     async fn write_context(
         &self,
         session: &str,
@@ -338,6 +321,13 @@ impl SessionService {
     ) -> Result<Option<(u64, Value)>, StateError> {
         self.store.read_context(id, key).await
     }
+    pub async fn read_contexts(
+        &self,
+        ids: &[String],
+        key: &str,
+    ) -> Result<Vec<Option<(u64, Value)>>, StateError> {
+        self.store.read_contexts(ids, key).await
+    }
     pub async fn write_context(
         &self,
         id: &str,
@@ -368,36 +358,5 @@ impl RunQueryService {
     }
     pub async fn list(&self, session: &str) -> Result<Vec<ManagedRun>, StateError> {
         self.0.list_runs(session).await
-    }
-}
-#[derive(Clone)]
-pub struct EventQueryService(pub Arc<dyn SessionLifecycleStore>);
-impl EventQueryService {
-    pub async fn latest_by_kind(
-        &self,
-        session: &str,
-        kind: &str,
-    ) -> Result<Option<SessionEvent>, StateError> {
-        self.0.latest_event_by_kind(session, kind).await
-    }
-
-    pub async fn list(
-        &self,
-        session: &str,
-        after: u64,
-        limit: usize,
-    ) -> Result<Vec<SessionEvent>, StateError> {
-        self.0.list_events(session, after, limit).await
-    }
-    pub async fn list_by_kind(
-        &self,
-        session: &str,
-        kind: &str,
-        after: u64,
-        limit: usize,
-    ) -> Result<Vec<SessionEvent>, StateError> {
-        self.0
-            .list_events_by_kind(session, kind, after, limit)
-            .await
     }
 }

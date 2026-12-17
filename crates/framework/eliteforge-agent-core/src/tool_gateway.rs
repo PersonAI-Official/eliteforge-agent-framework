@@ -347,11 +347,9 @@ impl crate::Tool for GatewaySearch {
         arguments: Value,
         context: &crate::RunContext,
     ) -> Result<crate::ToolOutput, crate::ToolError> {
-        let result = self.search(
-            arguments,
-            &|| context.is_cancelled(),
-            &|id| context.is_tool_revoked(id),
-        )?;
+        let result = self.search(arguments, &|| context.is_cancelled(), &|id| {
+            context.is_tool_revoked(id)
+        })?;
         let data =
             serde_json::to_value(result).map_err(|e| crate::ToolError::Failed(e.to_string()))?;
         let mut output = crate::ToolOutput::text(data.to_string());
@@ -487,11 +485,9 @@ impl crate::Tool for GatewaySchema {
         arguments: Value,
         context: &crate::RunContext,
     ) -> Result<crate::ToolOutput, crate::ToolError> {
-        let result = self.schema(
-            arguments,
-            &|| context.is_cancelled(),
-            &|id| context.is_tool_revoked(id),
-        )?;
+        let result = self.schema(arguments, &|| context.is_cancelled(), &|id| {
+            context.is_tool_revoked(id)
+        })?;
         let data =
             serde_json::to_value(result).map_err(|e| crate::ToolError::Failed(e.to_string()))?;
         let mut output = crate::ToolOutput::text(data.to_string());
@@ -536,9 +532,7 @@ impl GatewaySchema {
                 .unwrap_or(&entry.descriptor.description)
                 .clone()
         };
-        let input_schema = resolved
-            .model_input_schema
-            .unwrap_or(resolved.input_schema);
+        let input_schema = resolved.model_input_schema.unwrap_or(resolved.input_schema);
         Ok(ToolSchemaResult {
             call_name: entry.descriptor.call_name.clone(),
             description,

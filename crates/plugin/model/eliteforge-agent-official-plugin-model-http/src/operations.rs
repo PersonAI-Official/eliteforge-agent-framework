@@ -344,4 +344,3 @@ pub(crate) fn embedding_body(config: &AgentModelConfig, request: &fw::EmbeddingR
     }
     body
 }
-

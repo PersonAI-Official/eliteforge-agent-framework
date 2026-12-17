@@ -447,11 +447,12 @@ impl StateStore for RemoteImplementation {
     async fn create(
         &self,
         checkpoint: Checkpoint,
+        delta: RunCommitDelta,
         previous_run: Option<RunId>,
     ) -> Result<Checkpoint, StateError> {
         self.state(
             "create",
-            json!({"checkpoint":checkpoint,"previous_run":previous_run}),
+            json!({"checkpoint":checkpoint,"delta":delta,"previous_run":previous_run}),
         )
         .await
     }
@@ -501,13 +502,14 @@ impl StateStore for RemoteImplementation {
         lease: &ExecutionLease,
         expected_revision: u64,
         next: Checkpoint,
+        delta: RunCommitDelta,
     ) -> Result<Checkpoint, StateError> {
         if !self.instance.owns_state_lease(&self.declaration.id, lease) {
             return Err(StateError::LeaseLost);
         }
         self.state(
             "commit",
-            json!({"lease":lease,"expected_revision":expected_revision,"next":next}),
+            json!({"lease":lease,"expected_revision":expected_revision,"next":next,"delta":delta}),
         )
         .await
     }
@@ -642,6 +644,28 @@ fn conversation_error(error: RuntimeError) -> ConversationError {
 struct RemoteConversation(Arc<RemoteResource>);
 #[async_trait]
 impl ConversationStore for RemoteImplementation {
+    /// Read-only transcript access without opening a lease; the sidecar
+    /// serves both from its committed store.
+    async fn history(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ConversationSnapshot>, ConversationError> {
+        let value = self
+            .invoke("history", json!({"session_id":session_id}))
+            .await
+            .map_err(conversation_error)?;
+        serde_json::from_value(value).map_err(|e| ConversationError::Other(e.to_string()))
+    }
+    async fn snapshot(
+        &self,
+        key: &ConversationKey,
+    ) -> Result<Option<ConversationSnapshot>, ConversationError> {
+        let value = self
+            .invoke("snapshot", json!({"key":key}))
+            .await
+            .map_err(conversation_error)?;
+        serde_json::from_value(value).map_err(|e| ConversationError::Other(e.to_string()))
+    }
     async fn open(
         &self,
         session_id: &str,

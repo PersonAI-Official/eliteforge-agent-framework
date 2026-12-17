@@ -44,7 +44,9 @@
 
 React/Vue 对应节点保持一致；更细的 A2UI 挂点见主题文档。`data-theme-effect-layer="chat"` 是可选背景效果区域，使用 `pointer-events: none`，内容位于其上方。宿主负责效果生命周期和样式范围；公共包不接收或执行主题脚本。
 
-交付文件列表使用 `.ef-chat__artifacts*` 与 `data-theme-part="chat-artifacts"`，复用 Chat 正文、次要文字、表面、边框、主色、焦点和危险色变量，以及 `--agent-ui-control-radius`、`--agent-ui-space-*`，不新增变量。宿主可覆盖 `artifactLabels` 文案和 `artifactStates` 状态，不需要新的主题 token。
+交付文件列表使用 `.ef-chat__artifacts*` 与 `data-theme-part="chat-artifacts"`，复用 Chat 正文、次要文字、表面、边框、主色、焦点和危险色变量，以及 `--agent-ui-control-radius`、`--agent-ui-space-*`，不新增变量。Web 端卡片内的动作与失败重试是垂直居中的纯图标按钮；动作文案由按钮的 `aria-label` 提供，并仅在悬停或键盘聚焦时以 tooltip 显示。溢出菜单项保留可见文字，React 与 Vue 保持一致。宿主可覆盖 `artifactLabels` 文案和 `artifactStates` 状态，不需要新的主题 token。
+
+`ApprovalCard`（以及复用同一组合实现的 A2UI 审批卡片）题头直接从标题与工具名开始，不渲染左侧装饰图标；React 与 Vue 共用该渲染实现，React Native 原生映射同样不显示该图标。
 
 ## 消息辅助操作
 

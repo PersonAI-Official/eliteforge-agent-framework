@@ -10,5 +10,3 @@ repository.workspace = true
 eliteforge-agent-core = { path = "../../framework/eliteforge-agent-core" }
 eliteforge-agent-official-plugin-auto-routing = { path = "../../plugin/model/eliteforge-agent-official-plugin-auto-routing" }
 
-[dev-dependencies]
-serde_json.workspace = true

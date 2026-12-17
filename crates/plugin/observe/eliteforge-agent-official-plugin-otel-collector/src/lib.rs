@@ -220,10 +220,8 @@ impl eliteforge_agent_core::Plugin for CollectorPlugin {
         let period = self.config.cleanup_interval;
         let cleaner = tokio::spawn(async move {
             let initial_delay = period.min(std::time::Duration::from_secs(30));
-            let mut timer = tokio::time::interval_at(
-                tokio::time::Instant::now() + initial_delay,
-                period,
-            );
+            let mut timer =
+                tokio::time::interval_at(tokio::time::Instant::now() + initial_delay, period);
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let notifier = store.cleanup_notifier();
             loop {
@@ -271,4 +269,3 @@ impl eliteforge_agent_core::Plugin for CollectorPlugin {
         })
     }
 }
-

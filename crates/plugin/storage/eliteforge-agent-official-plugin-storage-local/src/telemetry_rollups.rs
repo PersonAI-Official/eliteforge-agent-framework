@@ -1,10 +1,7 @@
 //! Incremental list metrics. Placeholders retain child totals when parents arrive later.
 use eliteforge_agent_core::TelemetrySpan;
 use rusqlite::{Connection, OptionalExtension, params_from_iter, types::Value};
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::OnceLock,
-};
+use std::sync::OnceLock;
 
 const FIELDS: [&str; 7] = [
     "span_count",
@@ -29,7 +26,9 @@ fn own(name: &str, status: i32, attrs: &std::collections::BTreeMap<String, Strin
             Some("error") => true,
             _ => status == 2,
         };
-    let include = attrs.get("agent.telemetry.exclude_self").is_none_or(|value| value != "true");
+    let include = attrs
+        .get("agent.telemetry.exclude_self")
+        .is_none_or(|value| value != "true");
     let model = include && name == "agent.model";
     let token = |key: &str| {
         if model {
@@ -176,121 +175,4 @@ pub(super) fn write(c: &Connection, span: &TelemetrySpan) -> rusqlite::Result<()
         )?;
     }
     add_trace(c, &span.trace_id, delta)
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Seed {
-    trace_id: String,
-    span_id: String,
-    parent_span_id: Option<String>,
-    name: String,
-    status_code: i32,
-    attributes: std::collections::BTreeMap<String, String>,
-}
-struct Node {
-    parent: Option<String>,
-    own: Counters,
-    total: Counters,
-    children: usize,
-}
-
-/// One-time backfill uses a leaf-to-root pass, avoiding one ancestry query per old span.
-pub(super) fn backfill(c: &mut Connection) -> rusqlite::Result<()> {
-    if c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ef_telemetry_span_rollups)",
-        [],
-        |r| r.get::<_, bool>(0),
-    )? {
-        return Ok(());
-    }
-    let tx = c.transaction()?;
-    let mut nodes = HashMap::<(String, String), Node>::new();
-    {
-        let mut stmt = tx.prepare("SELECT data FROM ef_telemetry_spans")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let payload: String = row.get(0)?;
-            let seed: Seed =
-                serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let values = own(&seed.name, seed.status_code, &seed.attributes);
-            nodes.insert(
-                (seed.trace_id, seed.span_id),
-                Node {
-                    parent: seed.parent_span_id,
-                    own: values,
-                    total: values,
-                    children: 0,
-                },
-            );
-        }
-    }
-    let links = nodes
-        .iter()
-        .filter_map(|((trace, id), node)| {
-            node.parent
-                .as_ref()
-                .filter(|p| *p != id)
-                .map(|p| (trace.clone(), p.clone()))
-        })
-        .collect::<Vec<_>>();
-    for key in links {
-        nodes
-            .entry(key)
-            .or_insert(Node {
-                parent: None,
-                own: [0; 7],
-                total: [0; 7],
-                children: 0,
-            })
-            .children += 1;
-    }
-    let mut leaves = nodes
-        .iter()
-        .filter(|(_, node)| node.children == 0)
-        .map(|(key, _)| key.clone())
-        .collect::<VecDeque<_>>();
-    while let Some(key) = leaves.pop_front() {
-        let child = &nodes[&key];
-        let total = child.total;
-        if let Some(parent) = child.parent.clone().filter(|p| p != &key.1) {
-            let parent_key = (key.0, parent);
-            if let Some(node) = nodes.get_mut(&parent_key) {
-                for i in 0..7 {
-                    node.total[i] += total[i];
-                }
-                node.children -= 1;
-                if node.children == 0 {
-                    leaves.push_back(parent_key);
-                }
-            }
-        }
-    }
-    let mut traces = HashMap::<String, Counters>::new();
-    {
-        let sql = format!(
-            "INSERT INTO ef_telemetry_span_rollups(trace_id,span_id,parent_id,{},{}) VALUES({})",
-            own_columns(),
-            columns(),
-            vec!["?"; 17].join(",")
-        );
-        let mut insert = tx.prepare(&sql)?;
-        for ((trace, id), node) in nodes {
-            let trace_total = traces.entry(trace.clone()).or_insert([0; 7]);
-            for i in 0..7 {
-                trace_total[i] += node.own[i];
-            }
-            let mut values = vec![
-                Value::Text(trace),
-                Value::Text(id),
-                node.parent.map(Value::Text).unwrap_or(Value::Null),
-            ];
-            values.extend(node.own.into_iter().chain(node.total).map(Value::Integer));
-            insert.execute(params_from_iter(values))?;
-        }
-    }
-    for (trace, total) in traces {
-        add_trace(&tx, &trace, total)?;
-    }
-    tx.commit()
 }

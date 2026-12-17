@@ -184,9 +184,7 @@ impl Tool for SkillDiagnosticsTool {
             .await
             .map_err(tool_error)?;
         if let Some(name) = filter.name {
-            diagnostics.retain(|item| {
-                item.location.split(['/', '\\']).any(|part| part == name)
-            });
+            diagnostics.retain(|item| item.location.split(['/', '\\']).any(|part| part == name));
         }
         json_output(SkillDiagnosticsOutput { diagnostics })
     }

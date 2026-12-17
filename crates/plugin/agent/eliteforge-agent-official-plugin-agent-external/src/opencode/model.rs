@@ -22,10 +22,7 @@ pub(crate) fn parse_model_ref(
         return Ok(None);
     };
     let (model_part, inline_variant) = match raw.split_once('#') {
-        Some((model, variant)) => (
-            model.trim(),
-            Some(variant.trim()).filter(|v| !v.is_empty()),
-        ),
+        Some((model, variant)) => (model.trim(), Some(variant.trim()).filter(|v| !v.is_empty())),
         None => (raw, None),
     };
     let Some((provider_id, model_id)) = model_part.split_once('/') else {

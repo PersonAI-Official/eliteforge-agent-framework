@@ -58,15 +58,16 @@ impl eliteforge_agent_capability_runtime::McpDeclarationPluginFactory for McpDec
         namespace: String,
     ) -> Result<Arc<dyn Plugin>, PluginError> {
         let transport = match &declaration.transport {
-            eliteforge_agent_capability_runtime::McpDeclarationTransport::Stdio { args, .. } => {
-                McpTransport::Stdio {
-                    program: program.ok_or_else(|| PluginError::message("MCP stdio program is missing"))?,
-                    args: args.clone(),
-                    env: HashMap::new(),
-                    current_dir: Some(current_dir),
-                    inherit_env: true,
-                }
-            }
+            eliteforge_agent_capability_runtime::McpDeclarationTransport::Stdio {
+                args, ..
+            } => McpTransport::Stdio {
+                program: program
+                    .ok_or_else(|| PluginError::message("MCP stdio program is missing"))?,
+                args: args.clone(),
+                env: HashMap::new(),
+                current_dir: Some(current_dir),
+                inherit_env: true,
+            },
             eliteforge_agent_capability_runtime::McpDeclarationTransport::Http { url } => {
                 McpTransport::StreamableHttp {
                     url: url.clone(),
@@ -88,9 +89,11 @@ impl Plugin for McpDeclarationFactoryPlugin {
     }
 
     async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
-        context.provide(eliteforge_agent_capability_runtime::McpDeclarationFactoryService(
-            Arc::new(McpDeclarationFactory),
-        ))
+        context.provide(
+            eliteforge_agent_capability_runtime::McpDeclarationFactoryService(Arc::new(
+                McpDeclarationFactory,
+            )),
+        )
     }
 }
 

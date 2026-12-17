@@ -68,10 +68,7 @@ impl Operation {
         })
     }
 }
-const OPERATIONS: [Operation; 2] = [
-    Operation::GenerateImage,
-    Operation::QueryImage,
-];
+const OPERATIONS: [Operation; 2] = [Operation::GenerateImage, Operation::QueryImage];
 
 #[async_trait]
 impl ToolProvider for PersonAiToolProvider {

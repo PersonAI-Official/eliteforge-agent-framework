@@ -3,9 +3,7 @@
 use crate::*;
 use async_trait::async_trait;
 use eliteforge_agent_core as fw;
-use eliteforge_agent_model_protocols::{
-    AdapterKind, AuthData, ChatOptions, GenaiChatAdapter,
-};
+use eliteforge_agent_model_protocols::{AdapterKind, AuthData, ChatOptions, GenaiChatAdapter};
 use std::sync::Arc;
 
 pub(crate) const CONTINUATION: &str = "framework_genai_continuation_v1";

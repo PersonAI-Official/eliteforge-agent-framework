@@ -423,6 +423,7 @@ pub fn noise_prologue(node_id: &str, product_code: &str, transport: TransportMod
     out
 }
 
+#[allow(clippy::too_many_arguments)] // pairing ticket fields are fixed by the protocol
 pub fn pairing_uri(
     base_url: &str,
     product_code: &str,
@@ -449,6 +450,7 @@ pub fn pairing_uri(
 
 /// Pairing URI with explicit LAN and public candidates. `base_url` is the
 /// preferred fallback for clients that only understand a single address.
+#[allow(clippy::too_many_arguments)] // see pairing_uri
 pub fn pairing_uri_with_endpoints(
     base_url: &str,
     lan_base_url: Option<&str>,
@@ -471,10 +473,16 @@ pub fn pairing_uri_with_endpoints(
         .append_pair("key", public_key)
         .append_pair("kid", key_id)
         .append_pair("ticket", ticket);
-    if let Some(lan) = lan_base_url.map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(lan) = lan_base_url
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         url.query_pairs_mut().append_pair("lan", lan);
     }
-    if let Some(public) = public_base_url.map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(public) = public_base_url
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         url.query_pairs_mut().append_pair("public", public);
     }
     Ok(url.to_string())

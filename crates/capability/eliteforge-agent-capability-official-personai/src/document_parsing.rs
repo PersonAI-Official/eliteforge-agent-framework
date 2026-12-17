@@ -15,4 +15,3 @@ pub fn personai_document_parse_mode(method: PersonAiDocumentParsingIntent) -> Pa
         PersonAiDocumentParsingIntent::Layout => ParseMode::Precise,
     }
 }
-

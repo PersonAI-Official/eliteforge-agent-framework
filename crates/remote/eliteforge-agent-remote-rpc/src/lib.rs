@@ -241,23 +241,43 @@ pub struct SessionUnwatchEventsParams {
 
 #[async_trait]
 pub trait SessionRpc: Send + Sync {
-    async fn list(&self, ctx: &RemotePrincipal, params: SessionListParams) -> Result<SessionListResult, RpcError>;
-    async fn history(&self, ctx: &RemotePrincipal, params: SessionHistoryParams) -> Result<SessionHistoryResult, RpcError>;
-    async fn create(&self, ctx: &RemotePrincipal, params: SessionCreateParams) -> Result<SessionSummary, RpcError>;
+    async fn list(
+        &self,
+        ctx: &RemotePrincipal,
+        params: SessionListParams,
+    ) -> Result<SessionListResult, RpcError>;
+    async fn history(
+        &self,
+        ctx: &RemotePrincipal,
+        params: SessionHistoryParams,
+    ) -> Result<SessionHistoryResult, RpcError>;
+    async fn create(
+        &self,
+        ctx: &RemotePrincipal,
+        params: SessionCreateParams,
+    ) -> Result<SessionSummary, RpcError>;
     async fn send_message(
         &self,
         ctx: &RemotePrincipal,
         params: SessionSendMessageParams,
         events: EventEmitter,
     ) -> Result<SendMessageResult, RpcError>;
-    async fn stop_run(&self, ctx: &RemotePrincipal, params: SessionStopRunParams) -> Result<StopRunResult, RpcError>;
+    async fn stop_run(
+        &self,
+        ctx: &RemotePrincipal,
+        params: SessionStopRunParams,
+    ) -> Result<StopRunResult, RpcError>;
     async fn watch_events(
         &self,
         ctx: &RemotePrincipal,
         params: SessionWatchEventsParams,
         events: EventEmitter,
     ) -> Result<Subscription, RpcError>;
-    async fn unwatch_events(&self, ctx: &RemotePrincipal, params: SessionUnwatchEventsParams) -> Result<(), RpcError>;
+    async fn unwatch_events(
+        &self,
+        ctx: &RemotePrincipal,
+        params: SessionUnwatchEventsParams,
+    ) -> Result<(), RpcError>;
 }
 
 #[async_trait]
@@ -314,12 +334,15 @@ impl RpcRegistry {
         names
     }
 
-    pub async fn dispatch(&self, ctx: &RemotePrincipal, method: &str, params: Value) -> Result<Value, RpcError> {
-        let handler = self
-            .methods
-            .get(method)
-            .cloned()
-            .ok_or_else(|| RpcError::new("RPC_METHOD_NOT_FOUND", format!("unknown method: {method}")))?;
+    pub async fn dispatch(
+        &self,
+        ctx: &RemotePrincipal,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        let handler = self.methods.get(method).cloned().ok_or_else(|| {
+            RpcError::new("RPC_METHOD_NOT_FOUND", format!("unknown method: {method}"))
+        })?;
         handler.call(ctx, params).await
     }
 }

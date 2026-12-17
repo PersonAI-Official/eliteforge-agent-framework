@@ -1,4 +1,6 @@
-//! Durable execution contracts. Checkpoints are distinct from model projections.
+//! Durable execution contracts. A checkpoint is only the loop's private
+//! cursor; conversation, history and interaction records commit next to it as
+//! an explicit delta and are never embedded in the checkpoint payload.
 use crate::*;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -183,8 +185,13 @@ pub trait ToolPolicy: Send + Sync {
     ) -> Result<ToolPolicyDecision, AgentError>;
 }
 
-/// One atomic durable state transition. `state` is owned and versioned by the
-/// execution strategy. The transcript and event log commit in the same write.
+fn default_execution_scope() -> String {
+    "main".into()
+}
+
+/// The active-state cursor of one run. It holds only the loop's private
+/// state; stores delete it in the same transaction that moves the run to a
+/// terminal status, so an idle installation keeps zero checkpoint rows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Checkpoint {
     #[serde(default)]
@@ -196,30 +203,14 @@ pub struct Checkpoint {
     pub session_id: String,
     #[serde(default = "default_execution_scope")]
     pub execution_scope: String,
+    /// Conversation branch that owns this run's messages. Immutable per run.
+    #[serde(default = "default_execution_scope")]
+    pub branch: String,
     pub revision: u64,
     pub loop_id: String,
     pub loop_version: u32,
     pub status: ExecutionStatus,
     pub state: Value,
-    pub transcript: Vec<Message>,
-    /// Ownership of this run's suffix in the persistent conversation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_span: Option<ConversationSpan>,
-    pub events: Vec<EventEnvelope>,
-    /// Public records for this run only; private transcript is never a history API.
-    #[serde(default)]
-    pub history: crate::HistoryRecords,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConversationSpan {
-    pub key: crate::ConversationKey,
-    pub generation: String,
-    pub start: usize,
-}
-
-fn default_execution_scope() -> String {
-    "main".into()
 }
 
 impl Checkpoint {
@@ -229,6 +220,11 @@ impl Checkpoint {
     }
     pub fn with_execution_scope(mut self, scope: impl Into<String>) -> Self {
         self.execution_scope = scope.into();
+        self
+    }
+    /// Branch this run's conversation messages belong to.
+    pub fn with_branch(mut self, branch: impl Into<String>) -> Self {
+        self.branch = branch.into();
         self
     }
     pub fn new(
@@ -245,65 +241,36 @@ impl Checkpoint {
             run_id,
             session_id: session_id.into(),
             execution_scope: default_execution_scope(),
+            branch: default_execution_scope(),
             revision: 0,
             loop_id: loop_id.into(),
             loop_version,
             status: ExecutionStatus::Running,
             state,
-            transcript: Vec::new(),
-            conversation_span: None,
-            events: Vec::new(),
-            history: Default::default(),
         }
     }
     pub fn validate(&self) -> Result<(), StateError> {
-        self.history.validate(self.run_id)?;
-        if let Some(span) = &self.conversation_span {
-            if span.key.session_id != self.session_id
-                || span.generation.is_empty()
-                || span.start > self.transcript.len()
-            {
-                return Err(StateError::Invalid("invalid conversation span".into()));
-            }
-        }
         if self.schema_version != 1 || self.loop_version == 0 {
             return Err(StateError::UnsupportedVersion);
         }
         if self.run_id.is_nil()
             || self.session_id.trim().is_empty()
             || self.execution_scope.trim().is_empty()
+            || self.branch.trim().is_empty()
             || self.loop_id.trim().is_empty()
         {
             return Err(StateError::Invalid(
                 "checkpoint identity must be nonempty".into(),
             ));
         }
-        validate_messages(&self.transcript).map_err(|_| {
-            StateError::Invalid("checkpoint transcript contains incomplete tool exchanges".into())
-        })?;
-        let mut previous = 0;
-        for event in &self.events {
-            if event.schema_version != 1
-                || event.scope != crate::EventScope::Journal
-                || event.run_id != self.run_id
-                || event.session_id != self.session_id
-                || event.sequence <= previous
-            {
-                return Err(StateError::Invalid(
-                    "checkpoint events have invalid identity or order".into(),
-                ));
-            }
-            previous = event.sequence;
-        }
         Ok(())
     }
     pub fn validate_successor(&self, next: &Self) -> Result<(), StateError> {
         next.validate()?;
-        self.history.validate_successor(&next.history)?;
         if self.run_id != next.run_id
             || self.session_id != next.session_id
             || self.execution_scope != next.execution_scope
-            || self.conversation_span != next.conversation_span
+            || self.branch != next.branch
             || self.host_metadata != next.host_metadata
             || self.loop_id != next.loop_id
             || self.loop_version != next.loop_version
@@ -314,22 +281,6 @@ impl Checkpoint {
         }
         if self.status.is_terminal() {
             return Err(StateError::Conflict);
-        }
-        if !next.transcript.starts_with(&self.transcript) {
-            return Err(StateError::Invalid(
-                "source transcript is append-only".into(),
-            ));
-        }
-        if next.events.len() < self.events.len()
-            || next
-                .events
-                .iter()
-                .zip(&self.events)
-                .any(|(a, b)| serde_json::to_value(a).ok() != serde_json::to_value(b).ok())
-        {
-            return Err(StateError::Invalid(
-                "durable event log is append-only".into(),
-            ));
         }
         Ok(())
     }
@@ -367,19 +318,216 @@ pub enum StateError {
     Backend(String),
 }
 
+/// Records written atomically with a checkpoint. Every item is an upsert by
+/// identity; records absent from the delta stay untouched. Stores enforce the
+/// same immutability rules as [`HistoryRecords::validate_successor`] against
+/// their existing rows, and validate the whole delta against the run.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCommitDelta {
+    /// Conversation messages in commit order (see [`RunMessage`]).
+    pub messages: Vec<RunMessage>,
+    pub steps: Vec<HistoryStep>,
+    pub tool_calls: Vec<RunToolCall>,
+    pub interactions: Vec<HistoryInteraction>,
+}
+impl RunCommitDelta {
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+            && self.steps.is_empty()
+            && self.tool_calls.is_empty()
+            && self.interactions.is_empty()
+    }
+    /// Self-contained checks. Cross-record references (a tool call's message or
+    /// step committed in an earlier delta) are validated by the store against
+    /// the run's merged records.
+    pub fn validate(&self, run_id: RunId) -> Result<(), StateError> {
+        let mut ids = std::collections::HashSet::new();
+        for step in &self.steps {
+            if step.id.is_empty() || step.run_id != run_id || !ids.insert(&step.id) {
+                return Err(StateError::Invalid("invalid history step identity".into()));
+            }
+        }
+        ids.clear();
+        for message in &self.messages {
+            validate_annotations(&message.history.annotations).map_err(StateError::Invalid)?;
+            if message.history.id.is_empty()
+                || message.history.run_id != run_id
+                || !matches!(message.history.role, Role::User | Role::Assistant)
+                || !ids.insert(&message.history.id)
+                || matches!(message.context.role, Role::Tool)
+                || message.context.tool_call_id.is_some()
+            {
+                return Err(StateError::Invalid(
+                    "invalid commit message; tool results belong to tool call records".into(),
+                ));
+            }
+        }
+        let mut calls = std::collections::HashSet::new();
+        for call in &self.tool_calls {
+            if call.record.id.is_nil()
+                || call.record.run_id != run_id
+                || !calls.insert(call.record.id)
+            {
+                return Err(StateError::Invalid("invalid commit tool call".into()));
+            }
+            if let Some(result) = &call.model_result
+                && (result.role != Role::Tool
+                    || result.tool_call_id.as_deref() != Some(call.record.call_id.as_str()))
+            {
+                return Err(StateError::Invalid(
+                    "model result must be the tool message of its call".into(),
+                ));
+            }
+        }
+        let mut interactions = std::collections::HashSet::new();
+        for interaction in &self.interactions {
+            if interaction.id.is_nil()
+                || interaction.run_id != run_id
+                || !interactions.insert(interaction.id)
+                || (interaction.response.is_none() && interaction.response_provenance.is_some())
+            {
+                return Err(StateError::Invalid("invalid history interaction".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One conversation message: its public display projection and the
+/// provider-private model context of the same unit. `history.id` is the
+/// storage identity. A message carrying tool calls must only enter the model
+/// context (`in_model_context`) once every one of its calls has a committed
+/// model result, so the projected transcript never has unpaired tool calls.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunMessage {
+    pub history: HistoryMessage,
+    pub context: Message,
+    pub in_model_context: bool,
+}
+impl RunMessage {
+    pub fn in_context(history: HistoryMessage, context: Message) -> Self {
+        Self {
+            history,
+            context,
+            in_model_context: true,
+        }
+    }
+    /// A message the UI shows now but the model does not see yet: a streamed
+    /// segment before its response completes, or a carrier whose tool calls
+    /// have no results. Promotion happens in the commit that completes them.
+    pub fn pending(history: HistoryMessage, context: Message) -> Self {
+        Self {
+            history,
+            context,
+            in_model_context: false,
+        }
+    }
+    pub fn id(&self) -> &str {
+        &self.history.id
+    }
+}
+
+/// A tool call's public record plus the exact `Role::Tool` message the model
+/// receives for it. Batch children keep independent audit identity and carry
+/// no model result; one result per provider call is attached to the parent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunToolCall {
+    pub record: HistoryToolInvocation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_result: Option<Message>,
+}
+
+/// Everything a run has committed so far, read back for resume and audit.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRecords {
+    pub messages: Vec<RunMessage>,
+    pub steps: Vec<HistoryStep>,
+    pub tool_calls: Vec<RunToolCall>,
+    pub interactions: Vec<HistoryInteraction>,
+}
+impl RunRecords {
+    pub fn message(&self, id: &str) -> Option<&RunMessage> {
+        self.messages.iter().find(|m| m.id() == id)
+    }
+    pub fn message_mut(&mut self, id: &str) -> Option<&mut RunMessage> {
+        self.messages.iter_mut().find(|m| m.id() == id)
+    }
+    pub fn tool_call(&self, id: RunId) -> Option<&RunToolCall> {
+        self.tool_calls.iter().find(|t| t.record.id == id)
+    }
+    pub fn tool_call_mut(&mut self, id: RunId) -> Option<&mut RunToolCall> {
+        self.tool_calls.iter_mut().find(|t| t.record.id == id)
+    }
+    pub fn tool_calls_mut(&mut self) -> impl Iterator<Item = &mut RunToolCall> {
+        self.tool_calls.iter_mut()
+    }
+    /// Public history projection for framework history APIs.
+    pub fn history(&self) -> HistoryRecords {
+        HistoryRecords {
+            steps: self.steps.clone(),
+            messages: self.messages.iter().map(|m| m.history.clone()).collect(),
+            tool_invocations: self.tool_calls.iter().map(|t| t.record.clone()).collect(),
+            interactions: self.interactions.clone(),
+        }
+    }
+}
+
+/// Apply an upsert by identity: replace a matching record or append.
+pub trait RunRecord: Clone + PartialEq {
+    fn record_id(&self) -> String;
+}
+impl RunRecord for HistoryStep {
+    fn record_id(&self) -> String {
+        self.id.clone()
+    }
+}
+impl RunRecord for RunMessage {
+    fn record_id(&self) -> String {
+        self.history.id.clone()
+    }
+}
+impl RunRecord for RunToolCall {
+    fn record_id(&self) -> String {
+        self.record.id.to_string()
+    }
+}
+impl RunRecord for HistoryInteraction {
+    fn record_id(&self) -> String {
+        self.id.to_string()
+    }
+}
+pub fn upsert_record<T: RunRecord>(records: &mut Vec<T>, record: T) {
+    match records
+        .iter_mut()
+        .find(|r| r.record_id() == record.record_id())
+    {
+        Some(existing) => *existing = record,
+        None => records.push(record),
+    }
+}
+
 #[crate::extension_point(single, adapter = crate::StateStorePlugin)]
 #[async_trait]
 pub trait StateStore: Send + Sync {
-    /// Atomically replace the session/scope head iff it is `previous_run` and terminal.
-    /// A new checkpoint must retain that head's transcript as an exact prefix.
+    /// Register a new run at revision zero. `previous_run` is the active run
+    /// the caller observed in this execution scope, if any; the store rejects
+    /// the create with `Busy` while any run is active in the scope and with
+    /// `Conflict` when the active run differs from `previous_run`. The delta
+    /// commits in the same transaction as the checkpoint.
     async fn create(
         &self,
         checkpoint: Checkpoint,
+        delta: RunCommitDelta,
         previous_run: Option<RunId>,
     ) -> Result<Checkpoint, StateError>;
     async fn load(&self, run_id: RunId) -> Result<Checkpoint, StateError>;
+    /// Active checkpoint of the main scope, if any run is still running or waiting.
     async fn latest(&self, session_id: &str) -> Result<Option<Checkpoint>, StateError>;
-    /// Latest checkpoint in one execution scope; scopes are independent heads.
+    /// Active checkpoint in one execution scope; scopes are independent heads.
     async fn latest_scope(
         &self,
         session_id: &str,
@@ -401,13 +549,15 @@ pub trait StateStore: Send + Sync {
         lease: &ExecutionLease,
         ttl: Duration,
     ) -> Result<ExecutionLease, StateError>;
-    /// Validate fencing and revision and commit the whole checkpoint atomically.
+    /// Validate fencing and revision, then commit the checkpoint and its delta
+    /// atomically. A terminal checkpoint is deleted in this transaction.
     /// Return the committed revision. Never mutate a newer writer's state.
     async fn commit(
         &self,
         lease: &ExecutionLease,
         expected_revision: u64,
         next: Checkpoint,
+        delta: RunCommitDelta,
     ) -> Result<Checkpoint, StateError>;
     /// Release only this fencing identity. Retrying after an uncertain outcome
     /// must not affect a newer owner; already released/lost leases may return

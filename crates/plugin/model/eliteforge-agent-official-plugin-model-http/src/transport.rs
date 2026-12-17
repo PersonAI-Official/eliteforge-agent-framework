@@ -449,9 +449,7 @@ pub fn status_error(status: u16, body: &Value) -> ModelError {
         code
     };
     let category = match (status, code) {
-        (_, "device_unbound") => {
-            ProviderErrorCategory::AccountChanged
-        }
+        (_, "device_unbound") => ProviderErrorCategory::AccountChanged,
         (400, "decrypt_error" | "DecryptFailed")
             if message == "Decrypt failed" || message == "Client private key not found" =>
         {

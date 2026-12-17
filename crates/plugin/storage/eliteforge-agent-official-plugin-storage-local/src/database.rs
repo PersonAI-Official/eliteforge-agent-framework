@@ -49,9 +49,8 @@ impl SqliteDatabase {
                 // synchronous=NORMAL; only an OS-level power loss can lose the
                 // latest commits. FULL would fsync every commit for no
                 // practical gain in this embedded single-writer deployment.
-                c.execute_batch(
-                    "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
-                )
+                // The schema declares no physical foreign keys.
+                c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
             })
             .await
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -83,16 +82,12 @@ impl SqliteDatabase {
         if TRANSACTION.try_with(|_| ()).is_ok() {
             return self.call(operation).await;
         }
-        let reader = self.0
-            .readers
-            .read()
-            .ok()
-            .and_then(|readers| {
-                let count = readers.len();
-                (count > 0).then(|| {
-                    readers[self.0.reader_next.fetch_add(1, Ordering::Relaxed) % count].clone()
-                })
-            });
+        let reader = self.0.readers.read().ok().and_then(|readers| {
+            let count = readers.len();
+            (count > 0).then(|| {
+                readers[self.0.reader_next.fetch_add(1, Ordering::Relaxed) % count].clone()
+            })
+        });
         match reader {
             Some(reader) => reader.call(operation).await,
             None => self.call(operation).await,
@@ -160,9 +155,7 @@ impl SqliteDatabase {
         Self::block_on_call(|| Box::pin(self.call_read(operation)))
     }
 
-    fn block_on_call<T, E, Fut>(
-        call: impl FnOnce() -> Fut,
-    ) -> Result<T, tokio_rusqlite::Error<E>>
+    fn block_on_call<T, E, Fut>(call: impl FnOnce() -> Fut) -> Result<T, tokio_rusqlite::Error<E>>
     where
         Fut: Future<Output = Result<T, tokio_rusqlite::Error<E>>>,
     {
@@ -285,7 +278,8 @@ impl SqliteDatabase {
 }
 
 async fn open_readers(path: &Path) -> Vec<Connection> {
-    let is_memory = path.as_os_str() == ":memory:" || path.to_string_lossy().starts_with("file::memory:");
+    let is_memory =
+        path.as_os_str() == ":memory:" || path.to_string_lossy().starts_with("file::memory:");
     if is_memory {
         return Vec::new();
     }

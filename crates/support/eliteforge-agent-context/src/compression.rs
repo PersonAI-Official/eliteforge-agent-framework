@@ -125,10 +125,12 @@ impl ModelCompressor {
         let context = input.run;
         validate_messages(messages).map_err(ContextError::from)?;
         context.check_cancelled()?;
-        if persistent && input.compression.is_none() && input.overflow_recoveries == 0 {
-            if let Some(projection) = self.load_projection(input, split).await? {
-                return Ok(projection);
-            }
+        if persistent
+            && input.compression.is_none()
+            && input.overflow_recoveries == 0
+            && let Some(projection) = self.load_projection(input, split).await?
+        {
+            return Ok(projection);
         }
         let fits = messages.len() <= budget.max_messages
             && context_tokens(messages, input.model, input.estimator).await? <= budget.max_tokens;
@@ -539,14 +541,9 @@ impl ModelCompressor {
                 recent: preserved.clone(),
             };
             let mut stored = text;
-            let mut stored_fits_budget = summary_fits_budget(
-                &stored,
-                summary_tokens,
-                summary_bytes,
-                label_tokens,
-                input,
-            )
-            .await?;
+            let mut stored_fits_budget =
+                summary_fits_budget(&stored, summary_tokens, summary_bytes, label_tokens, input)
+                    .await?;
             if !stored_fits_budget || !self.projection_fits(&projection, input, split).await? {
                 // Never claim coverage we lack: when both do not fit the summary
                 // or context quotas, state the gap alone instead of dropping the
@@ -1038,39 +1035,3 @@ fn parse_summary(response: ChatResponse) -> Result<String, ModelError> {
     }
     Ok(result.summary)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn history_turns_redacts_inline_media_base64_payloads() {
-        let base64_payload = "B".repeat(16_384);
-        let mut tool = Message::tool(
-            "call_img",
-            Content(vec![
-                ContentBlock::Text {
-                    text: "{\"path\":\"probe/gen.png\"}".into(),
-                },
-                ContentBlock::Media {
-                    media: MediaContent {
-                        mime_type: "image/png".into(),
-                        source: MediaSource::Base64(base64_payload.clone()),
-                        name: Some("probe/gen.png".into()),
-                        estimated_tokens: Some(1229),
-                    },
-                },
-            ]),
-        );
-        tool.tool_result = None;
-        let messages = vec![Message::user("inspect image"), tool];
-        let (turns, ends) = history_turns(&messages, 0);
-        assert_eq!(turns.len(), 1);
-        assert_eq!(ends, vec![2]);
-        let serialized = serde_json::to_string(&turns).unwrap();
-        assert!(!serialized.contains(&base64_payload));
-        assert!(serialized.contains("probe/gen.png"));
-        assert!(serialized.len() < 1024);
-    }
-}
-

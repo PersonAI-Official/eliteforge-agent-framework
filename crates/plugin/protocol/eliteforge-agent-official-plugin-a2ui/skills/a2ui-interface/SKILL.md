@@ -19,6 +19,8 @@ Discover A2UI tools in the `a2ui` domain using the host's tool discovery flow. R
 
 Pass messages as a JSON array and responseSchema as a JSON object, never JSON-encoded strings. Send complete v0.9.1 JSON envelopes to the tools, never Markdown code blocks as a transport. Choose a stable session-scoped surfaceId, create it before updates, and use root as the root component ID. Keep lifecycle outside protocol envelopes. Only use negotiated components and expressions; function expressions are unsupported.
 
+`mode` is required: use `Display` or `Reusable` for `a2ui_publish`, and `SubmitOnce` for `a2ui_request_input`. In an `updateDataModel` envelope the data field is `value`, not `data`, with an optional `path`. Omit `value` to delete the value at `path`; omit `path` or use `/` to replace the whole model.
+
 Each item has exactly `version` and one operation. For example: `{"version":"v0.9.1","updateComponents":{"surfaceId":"form","components":[...]}}`. Never flatten `surfaceId`, `catalogId` or `components` onto the message root. Start a SubmitOnce form with a separate `createSurface` envelope. Validation errors identify the message index and field path; repair that operation or component instead of adding an unrelated operation.
 
 Bind fields to data-model paths. For SubmitOnce, bind the submit action's context.response to the response model and provide a matching responseSchema. Use host language for visible labels. Update only changed components and model paths so unrelated user input survives. A later action supplies structured context; treat it as input, then use existing business tools and permissions for actual operations.

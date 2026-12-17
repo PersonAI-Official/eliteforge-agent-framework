@@ -81,14 +81,10 @@ impl SqliteLongTermMemory {
 
         connection.call(|connection| -> Result<(), MemoryError> {
             connection.busy_timeout(std::time::Duration::from_secs(5)).map_err(database_error)?;
-            connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;").map_err(database_error)?;
             let tx = crate::database::begin(connection).map_err(database_error)?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS ef_long_term_memory_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL);
-                INSERT OR IGNORE INTO ef_long_term_memory_meta VALUES (1,1);
-                CREATE TABLE IF NOT EXISTS ef_long_term_memories (namespace TEXT NOT NULL, id TEXT NOT NULL, version TEXT NOT NULL, content TEXT NOT NULL, updated INTEGER NOT NULL, expires INTEGER, value TEXT NOT NULL, PRIMARY KEY(namespace,id));
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS ef_long_term_memories (namespace TEXT NOT NULL, id TEXT NOT NULL, version TEXT NOT NULL, content TEXT NOT NULL, updated INTEGER NOT NULL, expires INTEGER, value TEXT NOT NULL, PRIMARY KEY(namespace,id));
                 CREATE INDEX IF NOT EXISTS ef_long_term_memory_lookup ON ef_long_term_memories(namespace,updated DESC,id);").map_err(database_error)?;
-            let version: u32 = tx.query_row("SELECT version FROM ef_long_term_memory_meta WHERE id=1", [], |r| r.get(0)).map_err(database_error)?;
-            if version != 1 { return Err(invalid("unsupported long-term memory format version")); }
+            crate::schema::ensure_version(&tx, crate::schema::LONG_TERM_SCHEMA_SCOPE, crate::schema::LONG_TERM_SCHEMA_VERSION).map_err(memory_state)?;
             tx.commit().map_err(database_error)
         }).await.map_err(worker_error)?;
         Ok(Self {
@@ -302,6 +298,13 @@ pub(crate) fn now_ms() -> Result<u64, MemoryError> {
         .duration_since(UNIX_EPOCH)
         .map(|time| time.as_millis().min(i64::MAX as u128) as u64)
         .map_err(|_| backend("system clock precedes Unix epoch"))
+}
+fn memory_state(error: StateError) -> MemoryError {
+    match error {
+        StateError::UnsupportedVersion => invalid("unsupported long-term memory format version"),
+        StateError::Invalid(message) => MemoryError::Invalid(message),
+        _ => backend("long-term memory schema initialization failed"),
+    }
 }
 fn invalid(message: &str) -> MemoryError {
     MemoryError::Invalid(message.into())

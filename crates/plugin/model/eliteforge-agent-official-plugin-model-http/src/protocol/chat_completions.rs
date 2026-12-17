@@ -63,13 +63,21 @@ impl ModelProtocolAdapter for ChatCompletionsAdapter {
         .flatten()
         .filter(|event| !event.delta.is_empty())
         .collect();
-        let functions = delta.get("tool_calls").and_then(Value::as_array).into_iter().flatten()
+        let functions = delta
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
             .filter_map(|call| call.get("function"))
             .chain(delta.get("function_call"));
         for function in functions {
-            let generated = ["name", "arguments"].into_iter()
-                .filter_map(|key| function.get(key).and_then(Value::as_str)).collect::<String>();
-            if !generated.is_empty() { events.push(ModelStreamEvent::tool_call_delta(generated)); }
+            let generated = ["name", "arguments"]
+                .into_iter()
+                .filter_map(|key| function.get(key).and_then(Value::as_str))
+                .collect::<String>();
+            if !generated.is_empty() {
+                events.push(ModelStreamEvent::tool_call_delta(generated));
+            }
         }
         Ok(events)
     }
@@ -318,4 +326,3 @@ fn chat_reasoning_delta(delta: &Value) -> Option<String> {
     .iter()
     .find_map(|key| delta.get(key).and_then(text_from_content))
 }
-

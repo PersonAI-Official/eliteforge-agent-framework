@@ -287,7 +287,7 @@ impl Agent {
         child.handle.as_mut().expect("child handle").occupancy = Some(lease);
         Ok((child, output))
     }
-    /// Detached variant of [`start_child_owned`]: the child outlives the parent
+    /// Detached variant of [`Self::start_child_owned`]: the child outlives the parent
     /// run and is governed by the caller that owns the returned handle.
     pub async fn start_child_detached_owned(
         &self,

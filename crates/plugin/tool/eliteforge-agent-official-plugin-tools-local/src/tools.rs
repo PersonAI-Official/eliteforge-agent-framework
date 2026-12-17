@@ -168,7 +168,6 @@ fn patch_descriptor() -> ToolDescriptor {
         ]}))
         .with_display_resource(include_str!("tool-display.json"))
         .with_model_display_resource(include_str!("model-tool-display.json"))
-        .with_single_input()
         .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
 }
 

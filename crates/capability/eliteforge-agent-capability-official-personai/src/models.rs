@@ -1313,12 +1313,16 @@ impl SpeechRecognitionModel for BoundPersonAiModels {
     ) -> Result<SpeechRecognitionResponse, ModelError> {
         self.ensure_current()?;
         if model != "speech-auto" {
-            return Err(ModelError::Fatal("PersonAI transcription is server-selected; use speech-auto".into()));
+            return Err(ModelError::Fatal(
+                "PersonAI transcription is server-selected; use speech-auto".into(),
+            ));
         }
         let response = crate::speech::PersonAiSpeechRecognitionModel {
             client: self.services.audio_realtime.clone(),
             authorization: self.account.authorization.clone(),
-        }.transcribe(model, request).await?;
+        }
+        .transcribe(model, request)
+        .await?;
         self.ensure_current()?;
         Ok(response)
     }
@@ -1620,7 +1624,10 @@ fn parse_responses_response(response: Value) -> Result<ChatResponse, ModelError>
                     item["name"].as_str().unwrap_or_default(),
                     arguments,
                 ));
-            } else if !has_output_text && item["type"] == "message" && let Some(content) = item["content"].as_array() {
+            } else if !has_output_text
+                && item["type"] == "message"
+                && let Some(content) = item["content"].as_array()
+            {
                 for part in content {
                     if let Some(fragment) = part["text"].as_str() {
                         text.push_str(fragment);

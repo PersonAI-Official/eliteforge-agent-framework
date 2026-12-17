@@ -2,7 +2,7 @@
 name: eliteforge-agent-ui-integration
 description: "指导其他 agent 将 @personai/agent-ui-* npm 包接入 React/Vue 或浏览器应用，包括包选择、统一版本、样式、ChatAdapter、A2UI action、消息交付文件、Composer 回调和终端 transport；也用于从本地链接迁移到 npm。"
 metadata:
-  version: 1.0.33
+  version: 1.0.34
 ---
 
 # EliteForge Agent UI 对接
@@ -33,7 +33,7 @@ metadata:
 - 运行失败通知可显示宿主诊断：在终止 `RUN_ERROR` 事件上附带 `diagnostic: { traceId, href }`，chat-core 校验后带到 `runError` notice；`href` 必须是同源绝对路径。React/Vue 用 `workRailLabels.notices.traceId(traceId)` / `viewTrace` 翻译，React 可用 `renderRunNoticeExtra(notice)` 追加内容。诊断来自事件，`HistoryRun` 不携带 trace，刷新后的入口需宿主自行提供。
 - 消息操作行（复制按钮所在行）可通过 `renderMessageActions(message)` 追加宿主按钮；React 在每条消息的复制按钮之后渲染，节点复用 `ef-chat__icon-button` 保持悬停与图标尺寸一致（自 `1.0.0-preview.41` 起包含）。
 - A2UI 的协议 `version` / Catalog ID 与 npm 包版本不同；协议字段必须符合包内 schema，不得替换成 npm 版本号。A2UI 不自动发送网络请求或恢复审批。
-- 交付文件走 `ChatMessage.artifacts`（`version: "v1"` 的扁平 `items`），UI 不接收文件路径或 `source`。React/Vue adapter 实现 `artifactAction` / `artifactContentUrl` 并可按需声明 `supportsArtifacts`；`actions` 是权威列表，前两个动作以内联按钮展示（首个为主按钮），其余进入溢出菜单；未知版本、畸形载荷或空 `items` 不渲染。RN 使用 `ArtifactList`，预览只能由宿主提供；状态用 `artifactStates` 表达，失败重试重复上次动作。
+- 交付文件走 `ChatMessage.artifacts`（`version: "v1"` 的扁平 `items`），UI 不接收文件路径或 `source`。React/Vue adapter 实现 `artifactAction` / `artifactContentUrl` 并可按需声明 `supportsArtifacts`；`actions` 是权威列表，前两个动作以内联纯图标按钮展示（首个为主按钮，悬停或键盘聚焦时显示文案，其余动作进入保留文字的溢出菜单）；未知版本、畸形载荷或空 `items` 不渲染。RN 使用 `ArtifactList`，预览只能由宿主提供；状态用 `artifactStates` 表达，失败重试重复上次动作。
 - A2UI 每条消息包含 `version` 和一个操作，`surfaceId`、`components` 放在操作对象内。`1.0.0-preview.4` 支持 `TextField.placeholder` 字符串/路径绑定；启用时必须核对前后端 Catalog 和渲染版本，不将提示作为字段值。
 - A2UI Surface 展示消息沿用所属运行的状态，不独立代表执行中。`1.0.0-preview.4` 修复 Surface 缺少历史记录导致已完成运行持续显示“工作中”的问题；验收时同时检查历史恢复与真实执行中的状态。
 - 浏览器终端通过宿主 PTY 服务工作，不在前端创建 shell。服务端凭据、模型密钥和权限判断留在服务端。

@@ -21,11 +21,10 @@ use std::{
 
 use async_trait::async_trait;
 use eliteforge_agent_core::{
-    AgentError, ContextBlock, ContextContributor, ContextContributorService,
-    ContextInput, ContextSourceKind, ManagedDeveloperPrompts, Message, Plugin, PluginContext,
-    PluginError, PluginReadyContext, RunContext, RunMiddleware, RunNext, RunResult, SkillCatalog,
-    SkillDetail, SkillProvider, SkillResource, SkillSummary, ToolLease, ToolProvider,
-    ToolProviderService,
+    AgentError, ContextBlock, ContextContributor, ContextContributorService, ContextInput,
+    ContextSourceKind, ManagedDeveloperPrompts, Message, Plugin, PluginContext, PluginError,
+    PluginReadyContext, RunContext, RunMiddleware, RunNext, RunResult, SkillCatalog, SkillDetail,
+    SkillProvider, SkillResource, SkillSummary, ToolLease, ToolProvider, ToolProviderService,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -746,7 +745,6 @@ fn safe_cache_component(value: &str) -> String {
         .collect()
 }
 
-
 fn validate_resource_path(path: &str) -> Result<(), AgentError> {
     if path.trim() != path || path.is_empty() || Path::new(path).is_absolute() {
         return Err(AgentError::Run(
@@ -917,20 +915,19 @@ impl RunMiddleware for SkillsEndpoint {
         next: RunNext<'_>,
     ) -> Result<RunResult, AgentError> {
         let admission = async {
-            if request.resume.is_some() {
-                if let Some(state) = next.services.state.as_deref() {
-                    let saved = state.load(context.run_id).await?;
-                    if let Some(value) = saved.state.get("request") {
-                        let saved_request: eliteforge_agent_core::RunRequest =
-                            serde_json::from_value(value.clone()).map_err(|_| {
-                                AgentError::Run("invalid saved skill selection".into())
-                            })?;
-                        if let Some(selected) = context
-                            .extensions
-                            .get::<eliteforge_agent_core::RequestedSkills>()
-                        {
-                            selected.extend(&saved_request.requested_skills)?;
-                        }
+            if request.resume.is_some()
+                && let Some(state) = next.services.state.as_deref()
+            {
+                let saved = state.load(context.run_id).await?;
+                if let Some(value) = saved.state.get("request") {
+                    let saved_request: eliteforge_agent_core::RunRequest =
+                        serde_json::from_value(value.clone())
+                            .map_err(|_| AgentError::Run("invalid saved skill selection".into()))?;
+                    if let Some(selected) = context
+                        .extensions
+                        .get::<eliteforge_agent_core::RequestedSkills>()
+                    {
+                        selected.extend(&saved_request.requested_skills)?;
                     }
                 }
             }

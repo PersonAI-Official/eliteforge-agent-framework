@@ -361,6 +361,7 @@ impl TypedBackend {
                             store
                                 .create(
                                     decode(params["checkpoint"].clone())?,
+                                    decode_delta(&params)?,
                                     decode(params["previous_run"].clone())?,
                                 )
                                 .await
@@ -417,6 +418,7 @@ impl TypedBackend {
                                     &decode(params["lease"].clone())?,
                                     decode(params["expected_revision"].clone())?,
                                     decode(params["next"].clone())?,
+                                    decode_delta(&params)?,
                                 )
                                 .await
                                 .map_err(state_fault)?,
@@ -538,6 +540,32 @@ impl TypedBackend {
         id: &str,
         store: Arc<dyn ConversationStore>,
     ) -> RuntimeResult<()> {
+        // Read-only transcript reads mirror `ConversationStore::snapshot`/
+        // `history` on the host side; neither opens a lease.
+        let history_store = store.clone();
+        self.method(id, "history", move |params: Value, _| {
+            let store = history_store.clone();
+            async move {
+                encode(
+                    store
+                        .history(string(&params, "session_id")?)
+                        .await
+                        .map_err(conversation_fault)?,
+                )
+            }
+        })?;
+        let snapshot_store = store.clone();
+        self.method(id, "snapshot", move |params: Value, _| {
+            let store = snapshot_store.clone();
+            async move {
+                encode(
+                    store
+                        .snapshot(&decode(params["key"].clone())?)
+                        .await
+                        .map_err(conversation_fault)?,
+                )
+            }
+        })?;
         self.method(id, "open", move |params: Value, context| {
             let store = store.clone();
             async move {
@@ -655,6 +683,14 @@ fn string<'a>(params: &'a Value, field: &str) -> Result<&'a str, RpcFault> {
 }
 fn decode<T: DeserializeOwned>(params: Value) -> Result<T, RpcFault> {
     serde_json::from_value(params).map_err(|e| RpcFault::new(e.to_string()))
+}
+/// Records committed next to a checkpoint. An absent or null `delta` is an
+/// empty commit, matching the host-side dispatch.
+fn decode_delta(params: &Value) -> Result<RunCommitDelta, RpcFault> {
+    match params.get("delta") {
+        None | Some(Value::Null) => Ok(RunCommitDelta::default()),
+        Some(delta) => decode(delta.clone()),
+    }
 }
 fn encode<T: Serialize>(value: T) -> Result<Value, RpcFault> {
     serde_json::to_value(value).map_err(|e| RpcFault::new(e.to_string()))

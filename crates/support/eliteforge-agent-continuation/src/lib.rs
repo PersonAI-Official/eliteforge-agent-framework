@@ -241,19 +241,28 @@ impl AgentLoop for ContinuationLoop {
             deadline_unix_ms,
             failure: None,
         };
-        let mut checkpoint = Checkpoint::new(
+        let checkpoint = Checkpoint::new(
             context.run_id,
             &request.session_id,
             "framework.continuation",
             1,
             encode(&initial)?,
         )
-        .with_execution_scope(request.scope());
-        if let Some(previous) = &previous {
-            checkpoint.transcript = previous.transcript.clone();
-        }
-        checkpoint = store
-            .create(checkpoint, previous.map(|checkpoint| checkpoint.run_id))
+        .with_execution_scope(request.scope())
+        .with_branch(
+            request
+                .conversation_branch
+                .clone()
+                .unwrap_or_else(|| "main".into()),
+        );
+        // The journal is the checkpoint state itself; this loop commits no
+        // conversation, history or interaction records next to it.
+        let checkpoint = store
+            .create(
+                checkpoint,
+                RunCommitDelta::default(),
+                previous.map(|checkpoint| checkpoint.run_id),
+            )
             .await?;
         let ttl = Duration::from_secs(30);
         let lease = store
@@ -605,7 +614,12 @@ impl ContinuationJournalStore {
         }
         *current = self
             .store
-            .commit(&self.lease, current.revision, next)
+            .commit(
+                &self.lease,
+                current.revision,
+                next,
+                RunCommitDelta::default(),
+            )
             .await?;
         Ok(())
     }

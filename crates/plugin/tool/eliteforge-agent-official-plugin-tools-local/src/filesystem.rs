@@ -554,4 +554,3 @@ fn ensure_within(root: &Path, candidate: &Path) -> Result<(), ToolError> {
         ))
     }
 }
-

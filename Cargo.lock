@@ -1007,8 +1007,6 @@ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 name = "eliteforge-agent-capability-macros"
 version = "1.0.13"
 dependencies = [
- "async-trait",
- "eliteforge-agent-core",
  "proc-macro2",
  "quote",
  "sha2",
@@ -1021,7 +1019,6 @@ version = "1.0.13"
 dependencies = [
  "eliteforge-agent-core",
  "eliteforge-agent-official-plugin-auto-routing",
- "serde_json",
 ]
 
 [[package]]
@@ -1035,11 +1032,9 @@ dependencies = [
 name = "eliteforge-agent-capability-official-local-first"
 version = "1.0.13"
 dependencies = [
- "async-trait",
  "eliteforge-agent-capability-official-auto-routing",
  "eliteforge-agent-context",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
  "eliteforge-agent-official-plugin-agent-external",
  "eliteforge-agent-official-plugin-agui",
  "eliteforge-agent-official-plugin-goal",
@@ -1056,10 +1051,6 @@ dependencies = [
  "eliteforge-agent-official-plugin-tools-mcp",
  "eliteforge-agent-official-plugin-tools-media",
  "eliteforge-agent-official-plugin-tools-web",
- "http",
- "serde_json",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -1073,11 +1064,8 @@ dependencies = [
  "eliteforge-agent-framework",
  "eliteforge-agent-official-plugin-auto-routing",
  "eliteforge-agent-official-plugin-tools-discovery",
- "eliteforge-agent-plugin-core",
  "futures",
- "rand 0.8.8",
  "reqwest 0.12.28",
- "rsa",
  "serde",
  "serde_json",
  "tokio",
@@ -1114,7 +1102,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
@@ -1282,7 +1269,6 @@ version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
- "serde_json",
 ]
 
 [[package]]
@@ -1364,9 +1350,7 @@ dependencies = [
  "eliteforge-agent-core",
  "eliteforge-agent-model-protocols",
  "hex",
- "rand 0.8.8",
  "reqwest 0.12.28",
- "rsa",
  "serde",
  "serde_json",
  "sha2",
@@ -1474,10 +1458,8 @@ version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
  "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -1486,7 +1468,6 @@ version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
  "serde",
  "serde_json",
 ]
@@ -1544,12 +1525,10 @@ dependencies = [
  "base64 0.22.1",
  "eliteforge-agent-core",
  "eliteforge-agent-file-access",
- "eliteforge-agent-framework",
  "image",
  "pdf-extract",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
 ]
 
@@ -1559,7 +1538,6 @@ version = "1.0.13"
 dependencies = [
  "async-trait",
  "eliteforge-agent-core",
- "eliteforge-agent-framework",
  "reqwest 0.12.28",
  "scraper",
  "serde",

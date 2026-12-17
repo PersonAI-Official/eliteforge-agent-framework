@@ -219,4 +219,3 @@ impl MultimodalEmbeddingAutoRouter for PersonAiAutoRouter {
     }
 }
 implement!(RerankAutoRouter);
-

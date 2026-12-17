@@ -1,4 +1,7 @@
-//! Versioned, derived conversation summaries. Source transcripts remain authoritative.
+//! Versioned, derived conversation summaries. Source transcripts remain
+//! authoritative. The summary key is normalized into scalar columns: the policy
+//! profile (policy version, configuration digest, generation and block id)
+//! forms one text key instead of a serialized JSON key.
 use crate::SqliteDatabase as Connection;
 use async_trait::async_trait;
 use eliteforge_agent_core::ContextError;
@@ -9,6 +12,9 @@ use tokio_rusqlite::rusqlite::{OptionalExtension, params};
 pub use eliteforge_agent_context_contracts::{
     ConversationSummary, SummaryKey, SummaryStore, VersionedSummary,
 };
+
+/// `policy_version`, `configuration_digest`, `generation`, `block_id`.
+const PROFILE_SEPARATOR: &str = "\u{1f}";
 
 #[derive(Debug, Clone)]
 pub struct SummaryStoreOptions {
@@ -38,6 +44,12 @@ impl SummaryStoreOptions {
     }
 }
 
+struct Key {
+    session_id: String,
+    branch: String,
+    profile_key: String,
+}
+
 /// A local persistent cache with atomic compare-and-swap. SQLite is confined to
 /// the plugin crate; the Framework has no database dependency.
 #[derive(Clone)]
@@ -61,18 +73,15 @@ impl SqliteSummaryStore {
     ) -> Result<Self, ContextError> {
         options.validate()?;
 
-        connection.call(|connection| -> Result<(), ContextError> {
-            connection.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql_error)?;
-            connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;").map_err(sql_error)?;
-            let transaction = crate::database::begin(connection).map_err(sql_error)?;
-            transaction.execute_batch("CREATE TABLE IF NOT EXISTS ef_context_summary_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL);
-                INSERT OR IGNORE INTO ef_context_summary_meta VALUES (1, 1);
-                CREATE TABLE IF NOT EXISTS ef_context_summaries (key TEXT PRIMARY KEY, version TEXT NOT NULL, source_revision INTEGER NOT NULL, value TEXT NOT NULL);").map_err(sql_error)?;
-            crate::lifecycle::initialize(&transaction).map_err(|e|error(&e.to_string()))?;
-            let version: u32 = transaction.query_row("SELECT version FROM ef_context_summary_meta WHERE id=1", [], |row| row.get(0)).map_err(sql_error)?;
-            if version != 1 { return Err(error("unsupported summary database version")); }
-            transaction.commit().map_err(sql_error)
-        }).await.map_err(worker_error)?;
+        connection
+            .call(|connection| -> Result<(), ContextError> {
+                connection
+                    .busy_timeout(std::time::Duration::from_secs(5))
+                    .map_err(sql_error)?;
+                crate::schema::initialize(connection).map_err(|e| error(&e.to_string()))
+            })
+            .await
+            .map_err(worker_error)?;
         Ok(Self {
             connection,
             admission: Arc::new(Semaphore::new(options.max_pending_operations)),
@@ -110,12 +119,22 @@ impl SummaryStore for SqliteSummaryStore {
         let key = encode_key(key)?;
         let max = self.options.max_record_bytes;
         let loaded = self.execute(move |connection| {
-            connection.query_row("SELECT version, length(CAST(value AS BLOB)), value FROM ef_context_summaries WHERE key=?1", [key], |row| {
-                let length: usize = row.get(1)?;
-                if length > max { return Err(tokio_rusqlite::rusqlite::Error::InvalidQuery); }
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(2)?))
-            }).optional().map_err(sql_error)
-        }).await?;
+            connection
+                .query_row(
+                    "SELECT version, length(CAST(summary_json AS BLOB)), summary_json FROM ef_context_summaries WHERE session_id=?1 AND branch=?2 AND profile_key=?3",
+                    params![key.session_id, key.branch, key.profile_key],
+                    |row| {
+                        let length: usize = row.get(1)?;
+                        if length > max {
+                            return Err(tokio_rusqlite::rusqlite::Error::InvalidQuery);
+                        }
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(2)?))
+                    },
+                )
+                .optional()
+                .map_err(sql_error)
+        })
+        .await?;
         loaded
             .map(|(version, data)| {
                 let value: ConversationSummary =
@@ -131,26 +150,62 @@ impl SummaryStore for SqliteSummaryStore {
         expected: Option<&str>,
         value: &ConversationSummary,
     ) -> Result<bool, ContextError> {
-        let session_id = key.conversation.session_id.clone();
         let key = encode_key(key)?;
         let data = encode_value(value, self.options.max_record_bytes)?;
-        let source_revision = i64::try_from(value.source_revision)
-            .map_err(|_| error("summary source revision overflow"))?;
+        let value = value.clone();
+        let covered = i64::try_from(value.covered_messages)
+            .map_err(|_| error("summary covered count overflow"))?;
         let expected = expected.map(str::to_owned);
         let max_records = self.options.max_records;
         self.execute(move |connection| {
             let tx = crate::database::begin(connection).map_err(sql_error)?;
-            crate::lifecycle::ensure_session(&tx,&session_id).map_err(|e|error(&e.to_string()))?;
-            let current: Option<(String, i64)> = tx.query_row("SELECT version, source_revision FROM ef_context_summaries WHERE key=?1", [&key], |row| Ok((row.get(0)?, row.get(1)?))).optional().map_err(sql_error)?;
-            if current.as_ref().map(|v| &v.0) != expected.as_ref() || current.as_ref().is_some_and(|v| v.1 > source_revision) { return Ok(false); }
-            if current.is_none() {
-                let count: usize = tx.query_row("SELECT count(*) FROM ef_context_summaries", [], |row| row.get(0)).map_err(sql_error)?;
-                if count >= max_records { return Err(error("summary store record limit reached")); }
+            crate::lifecycle::ensure_session(&tx, &key.session_id)
+                .map_err(|e| error(&e.to_string()))?;
+            let current: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT version, summary_json FROM ef_context_summaries WHERE session_id=?1 AND branch=?2 AND profile_key=?3",
+                    params![key.session_id, key.branch, key.profile_key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(sql_error)?;
+            // A newer source revision is never replaced by an older summary.
+            if let Some((_, data)) = &current {
+                let stored: ConversationSummary =
+                    serde_json::from_str(data).map_err(|_| error("invalid persisted summary"))?;
+                if stored.source_revision > value.source_revision {
+                    return Ok(false);
+                }
             }
-            tx.execute("INSERT INTO ef_context_summaries (key,version,source_revision,value) VALUES (?1,?2,?3,?4) ON CONFLICT(key) DO UPDATE SET version=excluded.version, source_revision=excluded.source_revision, value=excluded.value", params![key, uuid::Uuid::new_v4().to_string(), source_revision, data]).map_err(sql_error)?;
+            if current.as_ref().map(|(version, _)| version) != expected.as_ref() {
+                return Ok(false);
+            }
+            if current.is_none() {
+                let count: usize = tx
+                    .query_row("SELECT count(*) FROM ef_context_summaries", [], |row| row.get(0))
+                    .map_err(sql_error)?;
+                if count >= max_records {
+                    return Err(error("summary store record limit reached"));
+                }
+            }
+            tx.execute(
+                "INSERT INTO ef_context_summaries (session_id,branch,profile_key,version,covered_through_seq,summary_json,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7)
+                 ON CONFLICT(session_id,branch,profile_key) DO UPDATE SET version=excluded.version, covered_through_seq=excluded.covered_through_seq, summary_json=excluded.summary_json, updated_at_ms=excluded.updated_at_ms",
+                params![
+                    key.session_id,
+                    key.branch,
+                    key.profile_key,
+                    uuid::Uuid::new_v4().to_string(),
+                    covered,
+                    data,
+                    eliteforge_agent_core::unix_time_ms() as i64
+                ],
+            )
+            .map_err(sql_error)?;
             tx.commit().map_err(sql_error)?;
             Ok(true)
-        }).await
+        })
+        .await
     }
     async fn delete(&self, key: &SummaryKey, expected: &str) -> Result<bool, ContextError> {
         let key = encode_key(key)?;
@@ -158,8 +213,8 @@ impl SummaryStore for SqliteSummaryStore {
         self.execute(move |connection| {
             Ok(connection
                 .execute(
-                    "DELETE FROM ef_context_summaries WHERE key=?1 AND version=?2",
-                    params![key, expected],
+                    "DELETE FROM ef_context_summaries WHERE session_id=?1 AND branch=?2 AND profile_key=?3 AND version=?4",
+                    params![key.session_id, key.branch, key.profile_key, expected],
                 )
                 .map_err(sql_error)?
                 == 1)
@@ -181,11 +236,11 @@ fn worker_error(failure: tokio_rusqlite::Error<ContextError>) -> ContextError {
         _ => error("summary database worker unavailable"),
     }
 }
-fn encode_key(key: &SummaryKey) -> Result<String, ContextError> {
+fn encode_key(key: &SummaryKey) -> Result<Key, ContextError> {
     key.conversation.validate()?;
     if [&key.generation, &key.block_id, &key.policy_version]
         .iter()
-        .any(|s| s.trim().is_empty() || s.len() > 1024)
+        .any(|s| s.trim().is_empty() || s.len() > 1024 || s.contains(PROFILE_SEPARATOR))
     {
         return Err(error("invalid summary key"));
     }
@@ -197,11 +252,17 @@ fn encode_key(key: &SummaryKey) -> Result<String, ContextError> {
     {
         return Err(error("invalid summary configuration digest"));
     }
-    let encoded = serde_json::to_string(key).map_err(|_| error("invalid summary key"))?;
-    if encoded.len() > 4096 {
-        return Err(error("summary key exceeds size limit"));
-    }
-    Ok(encoded)
+    Ok(Key {
+        session_id: key.conversation.session_id.clone(),
+        branch: key.conversation.branch.clone(),
+        profile_key: [
+            key.policy_version.as_str(),
+            key.configuration_digest.as_str(),
+            key.generation.as_str(),
+            key.block_id.as_str(),
+        ]
+        .join(PROFILE_SEPARATOR),
+    })
 }
 fn encode_value(value: &ConversationSummary, max: usize) -> Result<String, ContextError> {
     if value.format_version != 1

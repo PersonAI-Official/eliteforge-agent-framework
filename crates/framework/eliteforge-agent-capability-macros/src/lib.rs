@@ -1240,4 +1240,3 @@ fn default_factory_signature(pack: &LitStr, self_ty: &Type) -> TokenStream2 {
         "::default"
     ))
 }
-

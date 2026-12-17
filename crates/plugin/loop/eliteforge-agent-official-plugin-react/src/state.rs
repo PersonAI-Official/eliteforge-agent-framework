@@ -9,14 +9,16 @@ pub(super) enum ReactCursor {
     Tools {
         assistant: Box<Message>,
         executions: Vec<ToolExecution>,
+        /// Storage identity of the step message carrying the provider's tool
+        /// calls. It enters the model context once every call has a result.
+        #[serde(default)]
+        message_id: String,
     },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct ReactState {
     pub(super) request: RunRequest,
-    #[serde(default)]
-    pub(super) conversation_generation: Option<String>,
     pub(super) steps: usize,
     #[serde(default)]
     pub(super) phase_continuations: usize,
@@ -28,9 +30,6 @@ pub(super) struct ReactState {
     /// advances. Recovery consumes it without dispatching the model again.
     #[serde(default)]
     pub(super) pending_model_response: Option<ChatResponse>,
-    /// Original response order awaiting completion of the tool batch.
-    #[serde(default)]
-    pub(super) pending_assistant_messages: Vec<Message>,
     pub(super) visible_tools: BTreeSet<String>,
     #[serde(default)]
     pub(super) revoked_tools: BTreeSet<String>,

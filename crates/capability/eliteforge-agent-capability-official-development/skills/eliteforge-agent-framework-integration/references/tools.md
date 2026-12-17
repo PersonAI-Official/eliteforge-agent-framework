@@ -25,21 +25,23 @@ let selection = AgentSelection {
 | --- | --- | --- |
 | `fs_read_text` | `items: [{path, startLine?, endLine?, maxBytes?}]`，单项也用数组 | 实际返回范围、截断与内容；附件不授予工作区编辑凭证 |
 | `fs_write_text` | `items: [{path, content, mode}]`；mode 必填 create/overwrite/append | 按输入顺序的逐项结果；独立批量允许部分成功 |
-| `fs_apply_patch` | `mode: text` 配合 path/oldText/newText，或 `mode: patch` 配合 Begin Patch 内容 | status、受影响路径、diff 和冲突原因 |
+| `fs_apply_patch` | `items: [{mode, ...}]`；每项用 `mode: text` 配合 path/oldText/newText，或 `mode: patch` 配合 Begin Patch 内容 | status、受影响路径、diff 和冲突原因 |
 | `search_grep` / `search_glob` / `search_path` | 传查询及根内范围；有 nextCursor 可续页 | complete、limitReason、truncated |
 
 这是破坏性协议更新。不要调用 `fs_apply_unified_patch`，不要传 `expectedVersion`/`expectedVersions` 或旧 action/target 参数。text 模式要求非空 oldText，默认唯一精确匹配；多处替换必须同时给出 replaceAll=true 与准确 expectedCount。patch 模式可选 cwd/dryRun，不接受 text 模式参数；移动文件使用 `*** Update File: 旧路径` 加下一行 `*** Move to: 新路径`。授权或路径变化导致未执行时先核对当前状态，再发起新调用。
+
+`fs_apply_patch` 与其他文件工具一致使用 `items` 批量入口，单项也必须包装成数组；每项独立校验和执行。同一文件的多个写项会因重叠被拒绝；同一文件的多处修改应写成一个 `mode: patch` 项，在同一个 `*** Update File: 路径` 块下按文件顺序列出多个 `@@` hunk。该 patch 项在同一文件租约下整次提交，任一 hunk 冲突都会回滚，不会留下逐项执行的半完成状态。一个 patch 信封内不要为同一路径重复写多个 Update File 块。
 
 ```json
 {"items":[{"path":"a.txt","content":"A","mode":"create"},{"path":"b.txt","content":"B","mode":"create"}]}
 ```
 
 ```json
-{"mode":"text","path":"src/main.rs","oldText":"old","newText":"new"}
+{"items":[{"mode":"text","path":"src/main.rs","oldText":"old","newText":"new"}]}
 ```
 
 ```json
-{"mode":"patch","patch":"*** Begin Patch\n*** Update File: note.txt\n@@\n-old\n+new\n*** End Patch"}
+{"items":[{"mode":"patch","patch":"*** Begin Patch\n*** Update File: note.txt\n@@\n-old\n+new\n*** End Patch"}]}
 ```
 
 创建要求目标不存在；覆盖已有文件和删除要求完整且未过期的读取基线；移动要求源版本未变、目标不存在；追加在锁内写入最新的已有内容。局部修改的旧文本与上下文必须实际读过。整文件哈希变化后仍可在最新内容上精确匹配，保留其他主体的无关修改；缺失或歧义才要求重读相关片段。dryRun 不授予读取凭证。

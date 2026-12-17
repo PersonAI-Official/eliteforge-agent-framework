@@ -238,6 +238,7 @@ impl AgentBuilder {
                     .map(|s| s.0.clone())
                     .collect(),
                 state: registry.get::<StateStoreService>().map(|s| s.0.clone()),
+                history: registry.get::<HistoryStoreService>().map(|s| s.0.clone()),
                 tool_policy: registry
                     .all::<ToolPolicyService>()
                     .iter()
@@ -1367,11 +1368,9 @@ impl AgentGeneration {
             }
             request.extensions.insert((*budget).clone());
         }
-        if let Some(journal) = parent.and_then(|parent| {
-            parent
-                .extensions
-                .get::<ContinuationJournalService>()
-        }) {
+        if let Some(journal) =
+            parent.and_then(|parent| parent.extensions.get::<ContinuationJournalService>())
+        {
             request.extensions.insert((*journal).clone());
         }
         let model_dispatches = parent
@@ -1466,10 +1465,7 @@ impl AgentGeneration {
         );
         if request.execution_scope.is_none()
             && (parent.is_some_and(|p| p.session_id == request.session_id)
-                || request
-                    .extensions
-                    .get::<RunLineageOverride>()
-                    .is_some())
+                || request.extensions.get::<RunLineageOverride>().is_some())
         {
             request.execution_scope = Some(format!("execution/{run_id}"));
         }
@@ -1622,6 +1618,7 @@ impl AgentGeneration {
             status: ManagedRunStatus::Running,
             result: None,
             error: None,
+            host_metadata: request.host_metadata(),
             started_at_ms: unix_time_ms(),
             finished_at_ms: None,
             lease_until_ms: deadline_unix_ms
@@ -1662,6 +1659,49 @@ impl AgentGeneration {
                         }
                     }
                     Err(error) => {
+                        // Terminal checkpoints are deleted. A resume of a run
+                        // that already finished returns its stored result and
+                        // never re-registers or dispatches the loop again.
+                        if matches!(
+                            error.primary(),
+                            AgentError::State(StateError::NotFound)
+                        ) && let Some(lifecycle) = &lifecycle
+                            && let Ok(prior) = lifecycle.0.get_run(run_id).await
+                            && prior.is_terminal()
+                        {
+                            context.publish(started.clone());
+                            let metadata = prior.host_metadata.clone();
+                            request.host_context = metadata.host_context.clone();
+                            if request.message_provenance.is_none() {
+                                request.message_provenance = metadata.message_provenance.clone();
+                            }
+                            request.assistant_provenance = metadata.assistant_provenance.clone();
+                            if let Some(service) = context.extensions.get::<RunHostMetadataService>() {
+                                *service.0.write().unwrap_or_else(|e| e.into_inner()) =
+                                    request.host_metadata();
+                            }
+                            let result: Result<RunResult, AgentError> = match prior.result {
+                                Some(result) => Ok(result),
+                                None => Err(prior
+                                    .error
+                                    .map(AgentError::Run)
+                                    .unwrap_or_else(|| AgentError::Run("persisted run ended without a result".into()))),
+                            };
+                            if let Ok(result) = &result {
+                                context.emit_output(OutputEvent::RunResult(Box::new(result.clone())));
+                            }
+                            context.publish(match &result {
+                                Ok(result) => AgentEvent::RunFinished { status: result.status.clone() },
+                                Err(error) if matches!(error.primary(), AgentError::Cancelled) => AgentEvent::RunCancelled,
+                                Err(error) => AgentEvent::RunFailed(error.to_string()),
+                            });
+                            if let Some(observers) = &context.observers {
+                                observers.finish(request.limits.cleanup_timeout).await;
+                            }
+                            drop(registration);
+                            let _ = result_sender.send(result);
+                            return;
+                        }
                         context.publish(started.clone());
                         context.publish(if matches!(error.primary(), AgentError::Cancelled) {
                             AgentEvent::RunCancelled
@@ -1672,7 +1712,7 @@ impl AgentGeneration {
                             observers.finish(request.limits.cleanup_timeout).await;
                         }
                         drop(registration);
-                        let _ = result_sender.send(Err(error.into()));
+                        let _ = result_sender.send(Err(error));
                         return;
                     }
                 }
@@ -1857,10 +1897,10 @@ impl AgentGeneration {
         request: RunRequest,
         parent: &RunContext,
     ) -> Result<ChildRunHandle, AgentError> {
-        if !parent
+        if parent
             .extensions
             .get::<ContinuationAdmission>()
-            .is_some_and(|admission| admission.0 == parent.run_id)
+            .is_none_or(|admission| admission.0 != parent.run_id)
         {
             return Err(AgentError::InvalidConfiguration(
                 "continuation admission required".into(),
@@ -1930,10 +1970,7 @@ impl AgentGeneration {
         };
         let child_run_id = request.run_id.unwrap_or_else(RunId::new_v4);
         request.extensions.insert(ChildRunIdentity(child_run_id));
-        if let Some(journal) = parent
-            .extensions
-            .get::<ContinuationJournalService>()
-        {
+        if let Some(journal) = parent.extensions.get::<ContinuationJournalService>() {
             journal.0.child_intent(parent, child_run_id).await?;
         }
         let started = parent.check_cancelled().and_then(|()| {

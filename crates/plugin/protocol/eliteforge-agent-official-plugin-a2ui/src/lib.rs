@@ -526,10 +526,9 @@ impl A2uiService {
             .metadata
             .pointer("/a2uiClientDataModel/surfaces")
             .and_then(Value::as_object)
+            && let Some(model) = models.get(id)
         {
-            if let Some(model) = models.get(id) {
-                state.surfaces.get_mut(id).unwrap().snapshot.data_model = model.clone();
-            }
+            state.surfaces.get_mut(id).unwrap().snapshot.data_model = model.clone();
         }
         // Admission changes the canonical surface, even if the model later emits
         // no UI update. Another page must not submit against the old revision.
@@ -670,12 +669,12 @@ fn validate_tree(components: &BTreeMap<String, Value>) -> Result<(), AgentError>
             if let Some(options) = v["options"].as_array() {
                 let mut values = BTreeSet::new();
                 for option in options {
-                    if let Some(value) = option["value"].as_str() {
-                        if !values.insert(value) {
-                            return Err(invalid(format!(
-                                "Component {id} repeats option value {value:?}. Each option value must be unique; remove duplicate options or use distinct values for distinct choices."
-                            )));
-                        }
+                    if let Some(value) = option["value"].as_str()
+                        && !values.insert(value)
+                    {
+                        return Err(invalid(format!(
+                            "Component {id} repeats option value {value:?}. Each option value must be unique; remove duplicate options or use distinct values for distinct choices."
+                        )));
                     }
                 }
             }
@@ -788,14 +787,120 @@ impl Plugin for A2uiPlugin {
     }
 }
 pub fn tool_descriptors() -> Vec<ToolDescriptor> {
-    [false,true].into_iter().map(|input| ToolDescriptor::new(
-        if input {"a2ui.request_input"} else {"a2ui.publish"},
-        if input {"a2ui_request_input"} else {"a2ui_publish"},
-        if input {"plugin.a2ui.description.request_input"} else {"plugin.a2ui.description.publish"},
-        json!({"type":"object","additionalProperties":false,"required":["mode","messages"],"properties":{"mode":{"enum":if input{vec!["SubmitOnce"]}else{vec!["Display","Reusable"]}},"messages":{"type":"array","description":"Complete v0.9.1 envelopes. Put surfaceId and components inside the operation, e.g. {\"version\":\"v0.9.1\",\"updateComponents\":{\"surfaceId\":\"form\",\"components\":[...]}}.","minItems":1,"maxItems":128,"items":{"type":"object","required":["version"],"minProperties":2,"maxProperties":2,"additionalProperties":false,"properties":{"version":{"const":VERSION},"createSurface":{"type":"object"},"updateComponents":{"type":"object"},"updateDataModel":{"type":"object"},"deleteSurface":{"type":"object"}}}},"responseSchema":{"type":"object"}}})
-    ).with_display_resource(include_str!("tool-display.json"))
-        .with_model_display_resource(include_str!("model-tool-display.json"))
-        .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command).with_single_input()).collect()
+    [false, true]
+        .into_iter()
+        .map(|input| {
+            ToolDescriptor::new(
+                if input {
+                    "a2ui.request_input"
+                } else {
+                    "a2ui.publish"
+                },
+                if input {
+                    "a2ui_request_input"
+                } else {
+                    "a2ui_publish"
+                },
+                if input {
+                    "plugin.a2ui.description.request_input"
+                } else {
+                    "plugin.a2ui.description.publish"
+                },
+                a2ui_input_schema(input),
+            )
+            .with_display_resource(include_str!("tool-display.json"))
+            .with_model_display_resource(include_str!("model-tool-display.json"))
+            .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
+            .with_single_input()
+        })
+        .collect()
+}
+fn a2ui_input_schema(input: bool) -> Value {
+    let mut update_data_model = json!({
+        "type":"object",
+        "description":"Update an existing surface's data model. Use `value` (never `data`) with an optional `path`. Omitting `value` removes the value at `path`; omitting `path` or using `/` applies to the whole model.",
+        "additionalProperties":false,
+        "required":["surfaceId"],
+        "properties":{
+            "surfaceId":{"type":"string","minLength":1},
+            "path":{"type":"string","description":"Optional data-model path such as /form/name; omit or use / for the whole model."},
+            "value":{"description":"Replacement data at `path`. The field is named `value`, not `data`. Omit to delete the value at `path`."}
+        }
+    });
+    if input {
+        update_data_model["description"] = json!(
+            "Update a form surface's data model, usually on the surface created by the leading createSurface envelope. Use `value` (never `data`) with an optional `path`. Omitting `value` removes the value at `path`; omitting `path` or using `/` applies to the whole model."
+        );
+    }
+    json!({
+        "type":"object",
+        "additionalProperties":false,
+        "required":["mode","messages"],
+        "properties":{
+            "mode":{
+                "enum":if input{vec!["SubmitOnce"]}else{vec!["Display","Reusable"]},
+                "description":if input{
+                    "Required. SubmitOnce publishes a validated form and resumes the original run with its answer."
+                }else{
+                    "Required. Display publishes read-only content; Reusable lets actions start another run."
+                }
+            },
+            "messages":{
+                "type":"array",
+                "description":"Complete v0.9.1 envelopes. Each item has exactly `version` and one operation. Put surfaceId and operation fields inside createSurface/updateComponents/updateDataModel/deleteSurface, e.g. {\"version\":\"v0.9.1\",\"updateComponents\":{\"surfaceId\":\"form\",\"components\":[...]}}.",
+                "minItems":1,
+                "maxItems":128,
+                "items":{
+                    "type":"object",
+                    "required":["version"],
+                    "minProperties":2,
+                    "maxProperties":2,
+                    "additionalProperties":false,
+                    "properties":{
+                        "version":{"const":VERSION},
+                        "createSurface":{
+                            "type":"object",
+                            "description":"Create the surface before updating it.",
+                            "additionalProperties":false,
+                            "required":["surfaceId","catalogId"],
+                            "properties":{
+                                "surfaceId":{"type":"string","minLength":1},
+                                "catalogId":{"type":"string","minLength":1},
+                                "theme":{"type":"object","description":"Optional theme parameters from the negotiated catalog."},
+                                "sendDataModel":{"type":"boolean"}
+                            }
+                        },
+                        "updateComponents":{
+                            "type":"object",
+                            "description":"Add or replace components on an existing surface; include a root component.",
+                            "additionalProperties":false,
+                            "required":["surfaceId","components"],
+                            "properties":{
+                                "surfaceId":{"type":"string","minLength":1},
+                                "components":{"type":"array","minItems":1,"items":{"type":"object"}}
+                            }
+                        },
+                        "updateDataModel":update_data_model,
+                        "deleteSurface":{
+                            "type":"object",
+                            "description":"Delete an existing surface.",
+                            "additionalProperties":false,
+                            "required":["surfaceId"],
+                            "properties":{"surfaceId":{"type":"string","minLength":1}}
+                        }
+                    }
+                }
+            },
+            "responseSchema":{
+                "type":"object",
+                "description":if input{
+                    "Required JSON Schema for the SubmitOnce response; omit for a2ui_publish."
+                }else{
+                    "Unused for a2ui_publish; forms use a2ui_request_input."
+                }
+            }
+        }
+    })
 }
 pub fn tool_category() -> eliteforge_agent_core::ToolCategory {
     eliteforge_agent_core::ToolCategory::named("interaction", "Interaction tools")
@@ -955,4 +1060,3 @@ fn validate_input_messages(
     }
     Ok(())
 }
-

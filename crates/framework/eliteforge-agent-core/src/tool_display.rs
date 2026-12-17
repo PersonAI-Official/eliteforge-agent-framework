@@ -183,7 +183,9 @@ impl ToolDescriptor {
 
     pub fn resolve_display(&self) -> ResolvedToolDisplay {
         match &self.display {
-            Some(display) => display.resolve(&self.call_name, &self.description, &self.input_schema),
+            Some(display) => {
+                display.resolve(&self.call_name, &self.description, &self.input_schema)
+            }
             None => ResolvedToolDisplay {
                 name: self.call_name.clone(),
                 description: self.description.clone(),

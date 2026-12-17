@@ -38,11 +38,10 @@ impl SqliteModelCatalogStore {
             .call(|c| -> Result<(), ModelError> {
                 c.busy_timeout(Duration::from_secs(5)).map_err(error)?;
                 c.execute_batch(
-                    "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-                 CREATE TABLE IF NOT EXISTS ef_model_catalog_snapshots (
-                     account_scope TEXT PRIMARY KEY, revision INTEGER NOT NULL,
-                     synced_at_unix_ms INTEGER NOT NULL, snapshot TEXT NOT NULL
-                 );",
+                    "CREATE TABLE IF NOT EXISTS ef_model_catalog_snapshots (
+                      account_scope TEXT PRIMARY KEY, revision INTEGER NOT NULL,
+                      synced_at_unix_ms INTEGER NOT NULL, snapshot TEXT NOT NULL
+                  );",
                 )
                 .map_err(error)
             })
@@ -164,4 +163,3 @@ impl crate::extensions::SqliteExtensionHost for SqliteModelCatalogStore {
             .map_err(|_| crate::extensions::ExtensionError::Worker)?
     }
 }
-

@@ -200,6 +200,7 @@ impl DshModelProbe {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // one argument per transport/probe option
 pub(crate) async fn invoke(
     command: &str,
     directory: Option<&str>,
@@ -253,7 +254,12 @@ pub(crate) async fn invoke(
     }
     cmd.arg("--json");
     if auto_approve {
-        cmd.args(["--permission-mode", "danger-full-access", "--approval-policy", "never"]);
+        cmd.args([
+            "--permission-mode",
+            "danger-full-access",
+            "--approval-policy",
+            "never",
+        ]);
     } else if non_interactive {
         cmd.args(["--approval-policy", "never"]);
     }
@@ -476,4 +482,3 @@ impl Output {
         });
     }
 }
-

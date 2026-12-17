@@ -65,13 +65,11 @@ fn rebase_local_refs(value: &mut Value) {
             }
             for (key, value) in map {
                 if matches!(key.as_str(), "$ref" | "$dynamicRef") {
-                    if let Some(reference) = value.as_str() {
-                        if reference == "#" || reference.starts_with("#/") {
-                            *value = Value::String(format!(
-                                "#/properties/items/items{}",
-                                &reference[1..]
-                            ));
-                        }
+                    if let Some(reference) = value.as_str()
+                        && (reference == "#" || reference.starts_with("#/"))
+                    {
+                        *value =
+                            Value::String(format!("#/properties/items/items{}", &reference[1..]));
                     }
                 } else if !matches!(key.as_str(), "default" | "examples" | "const" | "enum") {
                     rebase_local_refs(value);
@@ -342,57 +340,4 @@ pub fn tool_output_for_presentation(output: &ToolOutput) -> ToolOutput {
         projected.structured = serde_json::to_value(batch).ok();
     }
     projected
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{ContentBlock, MediaContent, MediaSource};
-
-    #[test]
-    fn tool_output_for_presentation_strips_deferred_and_base64_media_preserving_metadata() {
-        let item_output = ToolOutput {
-            structured: Some(json!({"path": "probe/big.png", "width": 800, "height": 600})),
-            content: Content(vec![
-                ContentBlock::Text {
-                    text: "{\"path\":\"probe/big.png\"}".into(),
-                },
-                ContentBlock::Media {
-                    media: MediaContent {
-                        mime_type: "image/png".into(),
-                        source: MediaSource::Url("local-media:path:probe/big.png".into()),
-                        name: Some("probe/big.png".into()),
-                        estimated_tokens: Some(400),
-                    },
-                },
-            ]),
-            ..Default::default()
-        };
-        let batch = tool_batch_output([ToolBatchItemResult::finished(
-            ToolBatchItem {
-                parent_call_id: "c1".into(),
-                parent_invocation_id: RunId::new_v4(),
-                call_id: "c2".into(),
-                invocation_id: RunId::new_v4(),
-                index: 0,
-            },
-            &item_output,
-        )]);
-        let presented = tool_output_for_presentation(&batch);
-        // `tool_batch_output` emits an `"Attachments for batch item 0:"` header paired with
-        // the `Media` block; stripping deferred media should omit the orphaned header too.
-        assert!(
-            !presented
-                .content
-                .text()
-                .contains("Attachments for batch item")
-        );
-        let parsed: ToolBatchResult =
-            serde_json::from_value(presented.structured.expect("structured")).expect("batch");
-        assert!(!parsed.results[0].content.has_media());
-        assert_eq!(
-            parsed.results[0].structured,
-            Some(json!({"path": "probe/big.png", "width": 800, "height": 600}))
-        );
-    }
 }

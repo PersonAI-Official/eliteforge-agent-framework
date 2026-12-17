@@ -5,7 +5,11 @@ use eliteforge_agent_core::budget::{BudgetJournal, ExecutionCounters, UsageLedge
 use eliteforge_agent_core::*;
 use eliteforge_agent_framework::*;
 use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 #[path = "tool_batches.rs"]
 mod tool_batches;
 pub struct ModelExecutionEngine {
@@ -30,24 +34,20 @@ impl ModelExecutionEngine {
             .state
             .clone()
             .ok_or(AgentError::MissingService("StateStore"))?;
-        let mut conversation = Some(
-            services
-                .conversations
-                .open_branch(&ConversationKey {
-                    session_id: request.session_id.clone(),
-                    branch: request
-                        .conversation_branch
-                        .clone()
-                        .unwrap_or_else(|| "main".into()),
-                })
-                .await?,
-        );
+        // Conversation messages commit with the checkpoint (single write path).
+        // A resumed run keeps the branch recorded on its checkpoint; the
+        // request only selects the branch of a new run.
+        let branch = request
+            .conversation_branch
+            .clone()
+            .unwrap_or_else(|| "main".into());
+        let history = services.history.clone();
         let mut initial_tools = if request.resume.is_none() {
             Some(crate::react_support::ToolSet::load(&services.tools, context).await?)
         } else {
             None
         };
-        let mut checkpoint = if let Some(resume) = &request.resume {
+        let (mut checkpoint, mut records) = if let Some(resume) = &request.resume {
             let checkpoint = store.load(resume.run_id).await?;
             if checkpoint.session_id != request.session_id
                 || checkpoint.execution_scope != request.scope()
@@ -58,7 +58,9 @@ impl ModelExecutionEngine {
                     "resume identity or ReAct version mismatch".into(),
                 ));
             }
-            checkpoint
+            // Committed records, not the checkpoint, carry history; they are
+            // read back under the lease below, together with the cursor.
+            (checkpoint, RunRecords::default())
         } else {
             let previous = store
                 .latest_scope(&request.session_id, request.scope())
@@ -66,37 +68,14 @@ impl ModelExecutionEngine {
             let mut saved_request = request.clone();
             saved_request.resume = None;
             saved_request.extensions = Extensions::default();
-            let initial_snapshot = if let Some(session) = &mut conversation {
-                let snapshot = session.snapshot().await?;
-                if let Some(previous) = &previous
-                    && previous.loop_id == "framework.react"
-                    && previous.status.is_terminal()
-                {
-                    let prior: ReactState =
-                        serde_json::from_value(previous.state.clone()).map_err(state_encoding)?;
-                    if prior.conversation_generation.as_deref() == Some(&snapshot.generation) {
-                        sync_transcript(
-                            session.as_mut(),
-                            &previous.transcript,
-                            prior.conversation_generation.as_deref(),
-                        )
-                        .await?;
-                    }
-                }
-                Some(session.snapshot().await?)
-            } else {
-                None
-            };
             let state = ReactState {
                 request: saved_request,
-                conversation_generation: initial_snapshot.as_ref().map(|s| s.generation.clone()),
                 steps: 0,
                 phase_continuations: 0,
                 tool_calls: 0,
                 tool_batch_limit_reached: false,
                 cursor: ReactCursor::Model,
                 pending_model_response: None,
-                pending_assistant_messages: Vec::new(),
                 visible_tools: initial_tools
                     .as_ref()
                     .expect("new run catalog")
@@ -115,7 +94,7 @@ impl ModelExecutionEngine {
                 child_runs: 0,
                 outcome: None,
             };
-            let mut checkpoint = Checkpoint::new(
+            let checkpoint = Checkpoint::new(
                 context.run_id,
                 &request.session_id,
                 "framework.react",
@@ -123,31 +102,30 @@ impl ModelExecutionEngine {
                 serde_json::to_value(state).map_err(state_encoding)?,
             )
             .with_execution_scope(request.scope())
+            .with_branch(branch.clone())
             .with_host_metadata(request);
-            if let Some(snapshot) = initial_snapshot {
-                checkpoint.conversation_span = Some(ConversationSpan {
-                    key: snapshot.key,
-                    generation: snapshot.generation,
-                    start: snapshot.messages.len(),
-                });
-                checkpoint.transcript = snapshot.messages;
-            } else if let Some(previous) = &previous {
-                checkpoint.transcript = previous.transcript.clone();
-            }
-            checkpoint.transcript.push(
+            let history = HistoryMessage::user(context.run_id, &request.input)
+                .with_annotations(request.annotations.clone())
+                .with_requested_skills(request.requested_skills.clone())
+                .with_provenance(request.message_provenance.clone());
+            let input = RunMessage::in_context(
+                history,
                 Message::user(&request.input)
                     .with_annotations(request.annotations.clone())
                     .with_provenance(request.message_provenance.clone()),
             );
-
-            checkpoint.history.messages.push(
-                HistoryMessage::user(context.run_id, &request.input)
-                    .with_annotations(request.annotations.clone())
-                    .with_requested_skills(request.requested_skills.clone())
-                    .with_provenance(request.message_provenance.clone()),
-            );
-
-            store.create(checkpoint, previous.map(|p| p.run_id)).await?
+            let delta = RunCommitDelta {
+                messages: vec![input.clone()],
+                ..Default::default()
+            };
+            let checkpoint = store
+                .create(checkpoint, delta, previous.map(|p| p.run_id))
+                .await?;
+            let records = RunRecords {
+                messages: vec![input],
+                ..Default::default()
+            };
+            (checkpoint, records)
         };
         let state: ReactState =
             serde_json::from_value(checkpoint.state.clone()).map_err(state_encoding)?;
@@ -182,14 +160,6 @@ impl ModelExecutionEngine {
                     "terminal run cannot accept a new answer".into(),
                 ));
             }
-            if let Some(session) = &mut conversation {
-                sync_transcript(
-                    session.as_mut(),
-                    &checkpoint.transcript,
-                    state.conversation_generation.as_deref(),
-                )
-                .await?;
-            }
             let result = match checkpoint.status {
                 ExecutionStatus::Cancelled => Err(AgentError::Cancelled),
                 ExecutionStatus::Failed => Err(AgentError::Run("persisted ReAct failed".into())),
@@ -207,10 +177,6 @@ impl ModelExecutionEngine {
                     external_session: None,
                 }),
             };
-            if let Some(session) = &mut conversation {
-                let finished = session.finish(ConversationOutcome::Stopped).await;
-                return finish_with_cleanup(result, finished.map_err(Into::into));
-            }
             return result;
         }
         let mut tools = match initial_tools.take() {
@@ -231,16 +197,25 @@ impl ModelExecutionEngine {
             // Reload under the acquired fencing token: state may have advanced after
             // the optimistic read but before claim. Resume always acts on that state.
             checkpoint = store.load(checkpoint.run_id).await?;
+            // Answers captured below are injected as new history records; the head
+            // must stay the last committed state so their delta is written instead
+            // of being treated as already persisted.
+            let mut committed_records = RunRecords::default();
+            if request.resume.is_some() {
+                records = run_records(&history, checkpoint.run_id).await?;
+                committed_records = records.clone();
+            }
             let mut state: ReactState =
                 serde_json::from_value(checkpoint.state.clone()).map_err(state_encoding)?;
             if let ReactCursor::Tools {
                 assistant,
                 executions,
+                message_id,
             } = &mut state.cursor
             {
                 // The durable invocation remains authoritative, including when
                 // loading a checkpoint written before ToolCall carried its ID.
-                for execution in executions {
+                for execution in executions.iter_mut() {
                     execution.call.invocation_id = execution.invocation_id;
                     if let Some(call) = assistant
                         .tool_calls
@@ -249,6 +224,16 @@ impl ModelExecutionEngine {
                     {
                         call.invocation_id = execution.invocation_id;
                     }
+                }
+                // The last message of the step carries the provider's calls.
+                // Durable tool records name that step when the cursor does not.
+                if message_id.is_empty() {
+                    *message_id = records
+                        .tool_calls
+                        .iter()
+                        .find(|t| executions.iter().any(|e| e.invocation_id == t.record.id))
+                        .and_then(|t| step_message_id(&records, &t.record.step_id))
+                        .unwrap_or_default();
                 }
             }
             // The optimistic snapshot can be replaced before we acquire the
@@ -344,11 +329,11 @@ impl ModelExecutionEngine {
                         let mut answered = incoming.clone();
                         answered.message_provenance = record.response_provenance;
                         answered.resume = Some(ResumeRequest {run_id:context.run_id,response:Some(response)});
-                        apply_resume(&answered, &mut state, &mut checkpoint, &tools)?;
+                        apply_resume(&answered, &mut state, &checkpoint, &mut records, &tools)?;
                     }
                 }
             }
-            let resumed = apply_resume(&incoming, &mut state, &mut checkpoint, &tools);
+            let resumed = apply_resume(&incoming, &mut state, &checkpoint, &mut records, &tools);
             for binding in tools.by_name.values_mut() {
                 binding.exposed = (tools.gateway
                     && (is_gateway_descriptor(&binding.descriptor)
@@ -362,32 +347,42 @@ impl ModelExecutionEngine {
                 Ok(()) => {
                     checkpoint.status = ExecutionStatus::Running;
                     if request.resume.is_some() {
-                        for message in &mut checkpoint.history.messages {
-                            if message.status==HistoryStatus::Running {message.status=HistoryStatus::Interrupted;}
+                        // The former executor is gone; its open records are closed.
+                        for message in &mut records.messages {
+                            if message.history.status == HistoryStatus::Running {
+                                message.history.status = HistoryStatus::Interrupted;
+                            }
                         }
-                        for step in &mut checkpoint.history.steps {
-                            if step.status==HistoryStatus::Running {step.status=HistoryStatus::Interrupted;step.finished_at_ms=Some(unix_time_ms());}
+                        for step in &mut records.steps {
+                            if step.status == HistoryStatus::Running {
+                                step.status = HistoryStatus::Interrupted;
+                                step.finished_at_ms = Some(unix_time_ms());
+                            }
                         }
                     }
+                    // One authority for this lease: the cursor and every record
+                    // the loop and the model committer write next to it.
                     let journal = Arc::new(ReactBudgetJournal {
                         store: store.clone(),
                         lease: lease.clone(),
-                        checkpoint: tokio::sync::Mutex::new(checkpoint.clone()),
+                        assistant_provenance: context.assistant_provenance(),
+                        head: tokio::sync::Mutex::new(RunHead {
+                            checkpoint: checkpoint.clone(),
+                            records: committed_records,
+                        }),
                     });
                     let mut runtime = ModelExecutionRuntime {
                         journal,
                         store: store.as_ref(),
                         lease: &lease,
                         checkpoint,
+                        records,
                         state,
                         tools,
                         context,
                         services,
                         processed_results: Default::default(),
                         published_batch_snapshots: Default::default(),
-                        conversation: conversation
-                            .as_mut()
-                            .map(|s| s.as_mut() as &mut dyn ConversationSession),
                     };
                     let result = match runtime.save(None).await {
                         Ok(()) => runtime.execute().await,
@@ -406,13 +401,14 @@ impl ModelExecutionEngine {
                             let saved = runtime
                                 .save(Some(AgentEvent::RunFailed(error.to_string())))
                                 .await;
-                            if saved.is_ok() {
-                                if let ReactCursor::Tools {assistant,executions} = &runtime.state.cursor {
+                            if saved.is_ok()
+                                && let ReactCursor::Tools { assistant, executions, .. } =
+                                    &runtime.state.cursor
+                                {
                                     for event in tool_batches::interrupted_result_events(assistant,executions) {
                                         runtime.context.emit_output(event);
                                     }
                                 }
-                            }
                             return finish_with_cleanup(result, saved);
                         }
                     }
@@ -422,41 +418,25 @@ impl ModelExecutionEngine {
         }
         .await;
         let released = guard.close().await;
-        let result = finish_with_cleanup(result, released.map_err(Into::into));
-        if let Some(session) = &mut conversation {
-            let outcome = match &result {
-                Ok(r) if r.status == RunStatus::Completed => ConversationOutcome::Completed,
-                Ok(r) if r.status == RunStatus::AwaitingInput => ConversationOutcome::AwaitingInput,
-                Ok(_) => ConversationOutcome::Stopped,
-                Err(e) if matches!(e.primary(), AgentError::Cancelled) => {
-                    ConversationOutcome::Cancelled
-                }
-                Err(_) => ConversationOutcome::Failed,
-            };
-            let finished = session.finish(outcome).await;
-            return finish_with_cleanup(result, finished.map_err(Into::into));
-        }
-        result
+        finish_with_cleanup(result, released.map_err(Into::into))
     }
 }
 
-async fn sync_transcript(
-    session: &mut dyn ConversationSession,
-    transcript: &[Message],
-    generation: Option<&str>,
-) -> Result<(), AgentError> {
-    let snapshot = session.snapshot().await?;
-    if generation.is_some_and(|g| g != snapshot.generation)
-        || !transcript.starts_with(&snapshot.messages)
-    {
-        return Err(ConversationError::Conflict.into());
+/// A run's committed records for resume. A new run needs none; a resumed run
+/// cannot continue without its messages and tool records, so a missing history
+/// store is a hard error rather than an empty transcript.
+async fn run_records(
+    history: &Option<Arc<dyn HistoryStore>>,
+    run_id: RunId,
+) -> Result<RunRecords, AgentError> {
+    let history = history
+        .as_ref()
+        .ok_or(AgentError::MissingService("HistoryStore"))?;
+    match history.run_records(run_id).await {
+        Ok(records) => Ok(records),
+        Err(StateError::NotFound) => Ok(RunRecords::default()),
+        Err(error) => Err(error.into()),
     }
-    if snapshot.messages.len() < transcript.len() {
-        session
-            .append_at(snapshot.revision, &transcript[snapshot.messages.len()..])
-            .await?;
-    }
-    Ok(())
 }
 
 fn state_encoding(_: serde_json::Error) -> AgentError {
@@ -465,10 +445,22 @@ fn state_encoding(_: serde_json::Error) -> AgentError {
     ))
 }
 
+/// The last committed message of one model step. It carries the provider's
+/// tool calls and enters the model context once every call has a result.
+fn step_message_id(records: &RunRecords, step_id: &str) -> Option<String> {
+    records
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.history.step_id.as_deref() == Some(step_id))
+        .map(|m| m.id().to_owned())
+}
+
 fn apply_resume(
     request: &RunRequest,
     state: &mut ReactState,
-    checkpoint: &mut Checkpoint,
+    checkpoint: &Checkpoint,
+    records: &mut RunRecords,
     tools: &crate::react_support::ToolSet,
 ) -> Result<(), AgentError> {
     let Some(resume) = &request.resume else {
@@ -502,14 +494,14 @@ fn apply_resume(
             match interaction.kind {
                 InteractionKind::Input => {
                     if let ReactCursor::Tools {
-                        assistant,
                         executions,
+                        message_id,
+                        ..
                     } = &state.cursor
                     {
                         if !executions.iter().any(|e| matches!(&e.state, ToolExecutionState::Finished(output) if matches!(&output.effect, ToolEffect::RequestInput(r) if r.id == interaction.id))) {
                             return Err(AgentError::InvalidConfiguration("input interaction has no matching tool result".into()));
                         }
-                        let mut batch = vec![assistant.as_ref().clone()];
                         let mut completed = Vec::new();
                         for execution in executions {
                             let ToolExecutionState::Finished(output) = &execution.state else {
@@ -548,13 +540,34 @@ fn apply_resume(
                             }
                             completed.push((execution, output));
                         }
-                        batch.extend(tool_batches::result_messages(&completed));
-                        checkpoint.transcript.extend(batch);
+                        // The answered batch is complete: pair every provider
+                        // call with its result and release the step message.
+                        for (invocation_id, message) in tool_batches::model_results(&completed) {
+                            if let Some(record) = records.tool_call_mut(invocation_id)
+                                && record.model_result.is_none()
+                            {
+                                record.model_result = Some(message);
+                            }
+                        }
+                        promote_carrying_message(records, message_id);
                         state.cursor = ReactCursor::Model;
                     }
-                    checkpoint.transcript.push(Message::user(Content(vec![ContentBlock::Json {
+                    let content = Content(vec![ContentBlock::Json {
                         value: serde_json::json!({"interaction_id":response.interaction_id,"answer":response.value}),
-                    }])).with_provenance(request.message_provenance.clone()));
+                    }]);
+                    // One durable answer message per interaction; replaying a
+                    // committed answer replaces the same identity.
+                    let mut history = HistoryMessage::user(checkpoint.run_id, &content)
+                        .with_provenance(request.message_provenance.clone());
+                    history.id = format!("answer/{}", response.interaction_id);
+                    upsert_record(
+                        &mut records.messages,
+                        RunMessage::in_context(
+                            history,
+                            Message::user(content)
+                                .with_provenance(request.message_provenance.clone()),
+                        ),
+                    );
                 }
                 InteractionKind::Approval { invocation_id } => {
                     let ReactCursor::Tools { executions, .. } = &mut state.cursor else {
@@ -572,8 +585,7 @@ fn apply_resume(
                     };
                 }
             }
-            if let Some(record) = checkpoint
-                .history
+            if let Some(record) = records
                 .interactions
                 .iter_mut()
                 .find(|i| i.id == response.interaction_id)
@@ -588,6 +600,73 @@ fn apply_resume(
     Ok(())
 }
 
+/// A message carrying tool calls enters the model context only once every
+/// top-level call of its step has a committed result; the store projects those
+/// results right after the message, so the transcript never has an unpaired
+/// call. A call without a durable record keeps the message out of the context.
+fn promote_carrying_message(records: &mut RunRecords, message_id: &str) {
+    if message_id.is_empty() {
+        return;
+    }
+    let Some(message) = records.message(message_id) else {
+        return;
+    };
+    if message.context.tool_calls.is_empty() || message.in_model_context {
+        return;
+    }
+    let Some(step_id) = message.history.step_id.as_deref() else {
+        return;
+    };
+    let calls = || {
+        records
+            .tool_calls
+            .iter()
+            .filter(move |t| t.record.step_id == step_id && t.record.batch.is_none())
+    };
+    let pending = calls().any(|t| t.model_result.is_none());
+    let recorded = message
+        .context
+        .tool_calls
+        .iter()
+        .all(|call| calls().any(|t| t.record.call_id == call.id));
+    if !pending
+        && recorded
+        && let Some(message) = records.message_mut(message_id)
+    {
+        message.in_model_context = true;
+    }
+}
+
+/// Records of `next` that differ from the committed `head`.
+fn delta_since(head: &RunRecords, next: &RunRecords) -> RunCommitDelta {
+    RunCommitDelta {
+        messages: next
+            .messages
+            .iter()
+            .filter(|message| head.message(message.id()) != Some(message))
+            .cloned()
+            .collect(),
+        steps: next
+            .steps
+            .iter()
+            .filter(|step| !head.steps.contains(step))
+            .cloned()
+            .collect(),
+        tool_calls: next
+            .tool_calls
+            .iter()
+            .filter(|call| head.tool_call(call.record.id) != Some(call))
+            .cloned()
+            .collect(),
+        interactions: next
+            .interactions
+            .iter()
+            .filter(|interaction| !head.interactions.contains(interaction))
+            .cloned()
+            .collect(),
+    }
+}
+
 struct ModelExecutionRuntime<'a> {
     // One authority for this lease, shared by every model/tool stage and any
     // retained child-accounting context. Phase-local snapshots can go stale.
@@ -595,6 +674,10 @@ struct ModelExecutionRuntime<'a> {
     store: &'a dyn StateStore,
     lease: &'a ExecutionLease,
     checkpoint: Checkpoint,
+    // This lease's working copy of the shared head's records. It is reloaded
+    // from the head after every model invocation, which commits through the
+    // committer; `save` commits it back with the next checkpoint.
+    records: RunRecords,
     state: ReactState,
     tools: crate::react_support::ToolSet,
     context: &'a RunContext,
@@ -604,11 +687,18 @@ struct ModelExecutionRuntime<'a> {
     processed_results: BTreeSet<RunId>,
     published_batch_snapshots:
         std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
-    conversation: Option<&'a mut dyn ConversationSession>,
 }
 impl ModelExecutionRuntime<'_> {
     fn has_started_tools(&self) -> bool {
         matches!(&self.state.cursor,ReactCursor::Tools { executions,.. } if executions.iter().any(|e|matches!(e.state,ToolExecutionState::Started)))
+    }
+    /// Adopt the shared head's latest cursor and records. Model and budget
+    /// stages commit through the head while tools run; a stale working copy
+    /// must never overwrite them.
+    async fn reload_head(&mut self) {
+        let head = self.journal.head.lock().await.clone();
+        self.checkpoint = head.checkpoint;
+        self.records = head.records;
     }
     fn result(&self, status: RunStatus) -> RunResult {
         RunResult {
@@ -623,25 +713,32 @@ impl ModelExecutionRuntime<'_> {
             external_session: None,
         }
     }
+    /// Project the cursor's executions onto the run's durable records. Tool
+    /// results live on tool-call records (`ef_tool_calls`), never as messages.
     fn update_history(&mut self) {
         let now = unix_time_ms();
-        if let ReactCursor::Tools { executions, .. } = &self.state.cursor {
+        if let ReactCursor::Tools {
+            executions,
+            message_id,
+            ..
+        } = &self.state.cursor
+        {
             tool_batches::update_batch_history(
                 executions,
-                &mut self.checkpoint.history,
+                &mut self.records.tool_calls,
                 now,
                 self.checkpoint.status.is_terminal(),
             );
             for execution in executions {
                 let Some(record) = self
-                    .checkpoint
-                    .history
-                    .tool_invocations
+                    .records
+                    .tool_calls
                     .iter_mut()
-                    .find(|t| t.id == execution.invocation_id)
+                    .find(|t| t.record.id == execution.invocation_id)
                 else {
                     continue;
                 };
+                let record = &mut record.record;
                 record.tool_id = execution.tool_id.clone();
                 record.status = match &execution.state {
                     ToolExecutionState::Planned => HistoryStatus::Planned,
@@ -679,38 +776,53 @@ impl ModelExecutionRuntime<'_> {
                     record.started_at_ms.get_or_insert(now);
                 }
             }
+            // One model result per provider call, from the processed output the
+            // execution state holds (host redaction applies to the model too).
+            // A batch parent pairs only once all its children finished.
+            let complete = executions
+                .iter()
+                .all(|e| matches!(e.state, ToolExecutionState::Finished(_)));
+            let completed: Vec<_> = executions
+                .iter()
+                .filter_map(|e| match &e.state {
+                    ToolExecutionState::Finished(output) if complete || e.batch_item.is_none() => {
+                        Some((e, output.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for (invocation_id, message) in tool_batches::model_results(&completed) {
+                if let Some(record) = self.records.tool_call_mut(invocation_id)
+                    && record.record.batch.is_none()
+                    && record.record.is_error.is_some()
+                    && record.model_result.is_none()
+                {
+                    record.model_result = Some(message);
+                }
+            }
+            promote_carrying_message(&mut self.records, message_id);
         }
         for request in &self.state.interactions {
-            if !self
-                .checkpoint
-                .history
-                .interactions
-                .iter()
-                .any(|i| i.id == request.id)
-            {
-                self.checkpoint
-                    .history
-                    .interactions
-                    .push(HistoryInteraction {
-                        id: request.id,
-                        run_id: self.context.run_id,
-                        invocation_id: match request.kind {
-                            InteractionKind::Approval { invocation_id } => Some(invocation_id),
-                            InteractionKind::Input => None,
-                        },
-                        prompt: history_content(&request.prompt),
-                        response_schema: request.response_schema.clone(),
-                        presentation: request.presentation.clone(),
-                        response: None,
-                        response_provenance: None,
-                        expires_at_ms: request.expires_at_unix_ms,
-                    });
+            if !self.records.interactions.iter().any(|i| i.id == request.id) {
+                self.records.interactions.push(HistoryInteraction {
+                    id: request.id,
+                    run_id: self.context.run_id,
+                    invocation_id: match request.kind {
+                        InteractionKind::Approval { invocation_id } => Some(invocation_id),
+                        InteractionKind::Input => None,
+                    },
+                    prompt: history_content(&request.prompt),
+                    response_schema: request.response_schema.clone(),
+                    presentation: request.presentation.clone(),
+                    response: None,
+                    response_provenance: None,
+                    expires_at_ms: request.expires_at_unix_ms,
+                });
             }
         }
         for response in &self.state.answers {
             if let Some(record) = self
-                .checkpoint
-                .history
+                .records
                 .interactions
                 .iter_mut()
                 .find(|i| i.id == response.interaction_id)
@@ -730,12 +842,9 @@ impl ModelExecutionRuntime<'_> {
                 matches!(e.state, ToolExecutionState::Finished(_))
                     && !self.processed_results.contains(&e.invocation_id)
                     && self
-                        .checkpoint
-                        .history
-                        .tool_invocations
-                        .iter()
-                        .find(|t| t.id == e.invocation_id)
-                        .is_none_or(|t| t.is_error.is_none())
+                        .records
+                        .tool_call(e.invocation_id)
+                        .is_none_or(|t| t.record.is_error.is_none())
             })
             .map(|(i, e)| (i, e.clone()))
             .collect();
@@ -817,25 +926,11 @@ impl ModelExecutionRuntime<'_> {
         }
         Ok(output)
     }
+    /// Commit the cursor and the records this lease changed in one write. The
+    /// model committer and this path share the lease's head, so no message is
+    /// ever written twice and the projected transcript is exactly the delta.
     async fn save(&mut self, mut event: Option<AgentEvent>) -> Result<(), AgentError> {
         self.process_finished_history_tools().await?;
-        // Commit recovery context together with terminal history. A later user
-        // turn must see confirmed effects and unknown outcomes, not repeat the
-        // original plan. Keep the cursor for audit; terminal runs never dispatch it.
-        if self.checkpoint.status.is_terminal()
-            && let ReactCursor::Tools {
-                assistant,
-                executions,
-            } = &self.state.cursor
-            && !self.checkpoint.transcript.contains(assistant.as_ref())
-        {
-            self.checkpoint.transcript.push(assistant.as_ref().clone());
-            self.checkpoint
-                .transcript
-                .extend(tool_batches::interrupted_result_messages(
-                    assistant, executions,
-                ));
-        }
         if let Some(AgentEvent::ToolFinished {
             call_id, is_error, ..
         }) = &mut event
@@ -852,6 +947,10 @@ impl ModelExecutionRuntime<'_> {
         self.update_history();
         if self.checkpoint.status.is_terminal() {
             self.state.interactions.clear();
+            // A later user turn must see confirmed effects and unknown outcomes,
+            // not repeat the original plan. Keep the cursor for audit; terminal
+            // runs never dispatch it.
+            self.finalize_interrupted_batch();
         }
         self.state.revoked_tools = self
             .context
@@ -863,8 +962,8 @@ impl ModelExecutionRuntime<'_> {
         // and earlier stages. Only this lease's shared head supplies the revision;
         // an external executor still must pass the store's CAS and fencing checks.
         let journal = self.journal.clone();
-        let mut current = journal.checkpoint.lock().await;
-        self.checkpoint.revision = current.revision;
+        let mut current = journal.head.lock().await;
+        self.checkpoint.revision = current.checkpoint.revision;
         self.state.budget_usage = self
             .context
             .usage
@@ -876,26 +975,22 @@ impl ModelExecutionRuntime<'_> {
             .child_runs
             .load(std::sync::atomic::Ordering::Acquire);
         self.checkpoint.state = serde_json::to_value(&self.state).map_err(state_encoding)?;
-        if let Some(event) = &event {
-            self.checkpoint.events.push(EventEnvelope {
-                scope: EventScope::Journal,
-                schema_version: 1,
-                run_id: self.checkpoint.run_id,
-                session_id: self.checkpoint.session_id.clone(),
-                sequence: self.checkpoint.events.last().map_or(1, |e| e.sequence + 1),
-                timestamp_unix_ms: unix_time_ms(),
-                event: event.clone(),
-            });
-        }
+        // Only records that changed since the head's last commit travel in
+        // the delta; the store merges them over the rows it already holds.
+        let delta = delta_since(&current.records, &self.records);
         self.checkpoint = self
             .store
             .commit(
                 self.lease,
                 self.checkpoint.revision,
                 self.checkpoint.clone(),
+                delta,
             )
             .await?;
-        *current = self.checkpoint.clone();
+        *current = RunHead {
+            checkpoint: self.checkpoint.clone(),
+            records: self.records.clone(),
+        };
         drop(current);
         if self.checkpoint.status.is_terminal() {
             if let Some(manager) = &self.services.interactions {
@@ -914,17 +1009,17 @@ impl ModelExecutionRuntime<'_> {
                 .publish(&publications, self.context)
                 .await?;
         }
-        self.sync_conversation().await?;
         // Publish only committed states. Resumes get a fresh snapshot, while
         // repeated saves of the same state produce no duplicate progress frame.
         if !self.checkpoint.status.is_terminal()
             && let ReactCursor::Tools {
                 assistant,
                 executions,
+                ..
             } = &self.state.cursor
         {
             for event in
-                tool_batches::batch_snapshot_events(assistant, executions, &self.checkpoint.history)
+                tool_batches::batch_snapshot_events(assistant, executions, &self.records.history())
             {
                 if let OutputEvent::ActivitySnapshot { id, content, .. } = &event {
                     if self.published_batch_snapshots.get(id) == Some(content) {
@@ -937,7 +1032,7 @@ impl ModelExecutionRuntime<'_> {
             }
         }
         if let Some(event) = event {
-            // Agent owns the sole live terminal event; checkpoints keep a separate journal.
+            // Agent owns the sole live terminal event.
             if !matches!(
                 event,
                 AgentEvent::RunFailed(_)
@@ -949,16 +1044,27 @@ impl ModelExecutionRuntime<'_> {
         }
         Ok(())
     }
-    async fn sync_conversation(&mut self) -> Result<(), AgentError> {
-        if let Some(session) = &mut self.conversation {
-            sync_transcript(
-                *session,
-                &self.checkpoint.transcript,
-                self.state.conversation_generation.as_deref(),
-            )
-            .await?;
+    /// Close an unfinished batch when the run stops: confirmed results stay,
+    /// started calls report an unknown outcome and the rest did not run. The
+    /// carrying message is released in the same commit, so the transcript the
+    /// next user turn reads stays valid.
+    fn finalize_interrupted_batch(&mut self) {
+        let ReactCursor::Tools {
+            assistant,
+            executions,
+            message_id,
+        } = &self.state.cursor
+        else {
+            return;
+        };
+        for (invocation_id, message) in tool_batches::interrupted_results(assistant, executions) {
+            if let Some(record) = self.records.tool_call_mut(invocation_id)
+                && record.model_result.is_none()
+            {
+                record.model_result = Some(message);
+            }
         }
-        Ok(())
+        promote_carrying_message(&mut self.records, message_id);
     }
     async fn record_steering(&mut self, pending: Vec<LiveInput>) -> Result<(), AgentError> {
         for input in pending {
@@ -984,21 +1090,23 @@ impl ModelExecutionRuntime<'_> {
                 .provenance
                 .or_else(|| self.context.message_provenance());
             let input = input.content;
-            self.checkpoint.history.messages.push(
-                HistoryMessage::user(self.context.run_id, &input)
-                    .with_annotations(annotations.clone())
-                    .with_requested_skills(requested_skills)
-                    .with_provenance(provenance.clone()),
+            let text = input.protocol_text();
+            // One durable user message per live input, public and model views.
+            upsert_record(
+                &mut self.records.messages,
+                RunMessage::in_context(
+                    HistoryMessage::user(self.context.run_id, &input)
+                        .with_annotations(annotations.clone())
+                        .with_requested_skills(requested_skills)
+                        .with_provenance(provenance.clone()),
+                    Message::user(input)
+                        .with_annotations(annotations)
+                        .with_provenance(provenance),
+                ),
             );
-            self.checkpoint.transcript.push(
-                Message::user(input.clone())
-                    .with_annotations(annotations)
-                    .with_provenance(provenance),
-            );
-            // Persist the message and its journal event together before
-            // publishing the live event, including at the final reply boundary.
-            self.save(Some(AgentEvent::Steered(input.protocol_text())))
-                .await?;
+            // Persist the message before publishing the live event, including
+            // at the final reply boundary.
+            self.save(Some(AgentEvent::Steered(text))).await?;
         }
         Ok(())
     }
@@ -1022,6 +1130,7 @@ impl ModelExecutionRuntime<'_> {
         if let ReactCursor::Tools {
             assistant,
             executions,
+            ..
         } = &self.state.cursor
         {
             let completed: Vec<_> = executions
@@ -1030,14 +1139,14 @@ impl ModelExecutionRuntime<'_> {
                     let ToolExecutionState::Finished(output) = &execution.state else {
                         return None;
                     };
-                    if let Some(item) = &execution.batch_item {
-                        if executions.iter().any(|e| {
+                    if let Some(item) = &execution.batch_item
+                        && executions.iter().any(|e| {
                             e.batch_item.as_ref().is_some_and(|i| {
                                 i.parent_invocation_id == item.parent_invocation_id
                             }) && !matches!(e.state, ToolExecutionState::Finished(_))
-                        }) {
-                            return None;
-                        }
+                        })
+                    {
+                        return None;
                     }
                     Some((execution, output.clone()))
                 })
@@ -1089,19 +1198,16 @@ impl ModelExecutionRuntime<'_> {
                         .filter(|tool| !self.context.is_tool_revoked(&tool.id))
                         .map(|tool| tool.resolve_model_display())
                         .collect();
-                    let mut memory = if let Some(session) = &mut self.conversation {
-                        TranscriptProjection::from_snapshot(session.snapshot().await?)
-                    } else {
-                        TranscriptProjection::new(self.checkpoint.transcript.clone()).with_key(
-                            ConversationKey::new(&self.context.session_id).branch(
-                                serde_json::to_string(&(
-                                    self.context.run_id,
-                                    "framework.react",
-                                    &self.state.request.model_stage,
-                                ))
-                                .expect("ReAct identity is serializable"),
-                            ),
-                        )
+                    // The committed conversation projection is the model
+                    // context. This loop only reads it: messages land once,
+                    // through the model committer and the checkpoint delta.
+                    let key = ConversationKey {
+                        session_id: self.checkpoint.session_id.clone(),
+                        branch: self.checkpoint.branch.clone(),
+                    };
+                    let mut memory = match self.services.conversations.snapshot(&key).await? {
+                        Some(snapshot) => TranscriptProjection::from_snapshot(snapshot),
+                        None => TranscriptProjection::new(Vec::new()).with_key(key),
                     };
                     let journal = self.journal.clone();
                     let mut model_context = self.context.clone();
@@ -1131,7 +1237,9 @@ impl ModelExecutionRuntime<'_> {
                             )
                             .await
                     };
-                    self.checkpoint = journal.checkpoint.lock().await.clone();
+                    // The committer committed this step's messages, tool calls
+                    // and recovery response under the shared head.
+                    self.reload_head().await;
                     let response = response?;
                     // Maintenance assembles and persists context through the same model
                     // service, but has no reply message or further ReAct stage.
@@ -1150,21 +1258,7 @@ impl ModelExecutionRuntime<'_> {
                     self.state.output = response.content.clone();
                     self.state.structured = response.structured.clone();
                     let disposition = response.disposition;
-                    let mut assistant_messages = response.assistant_messages();
-                    let output_group_id = (!response.output_items.is_empty()).then(|| {
-                        self.checkpoint
-                            .history
-                            .steps
-                            .last()
-                            .map(|step| step.id.clone())
-                            .unwrap_or_else(|| RunId::new_v4().to_string())
-                    });
-                    for message in &mut assistant_messages {
-                        message.provenance = self.context.assistant_provenance();
-                        message.output_group_id = output_group_id.clone();
-                    }
                     if response.tool_calls.is_empty() {
-                        self.checkpoint.transcript.extend(assistant_messages);
                         if disposition == Some(ModelDisposition::Continue) {
                             if self.state.phase_continuations
                                 >= self.state.request.limits.max_phase_continuations
@@ -1205,10 +1299,9 @@ impl ModelExecutionRuntime<'_> {
                         self.record_steering(steering).await?;
                     } else {
                         // The execution cursor needs the whole call batch; the
-                        // ordered provider messages are persisted separately.
+                        // provider messages and tool records are already durable.
                         let mut assistant = Message::assistant(response.content.clone());
                         assistant.tool_calls = response.tool_calls.clone();
-                        self.state.pending_assistant_messages = assistant_messages;
                         let expanded =
                             tool_batches::expand_calls(&assistant.tool_calls, &self.tools)?;
                         let remaining = if self.state.request.limits.max_tool_calls
@@ -1346,9 +1439,19 @@ impl ModelExecutionRuntime<'_> {
                             });
                         }
                         self.state.tool_calls += admitted;
+                        // The step's last message carries the provider calls;
+                        // it stays out of the model context until the batch
+                        // has a result for every call.
+                        let message_id = self
+                            .records
+                            .steps
+                            .last()
+                            .and_then(|step| step_message_id(&self.records, &step.id))
+                            .unwrap_or_default();
                         self.state.cursor = ReactCursor::Tools {
                             assistant: Box::new(assistant),
                             executions,
+                            message_id,
                         };
                         self.save(None).await?;
                     }
@@ -1560,7 +1663,7 @@ impl ModelExecutionRuntime<'_> {
                         self.state.request.limits.tool_timeout,
                     )
                     .await;
-                self.checkpoint = journal.checkpoint.lock().await.clone();
+                self.reload_head().await;
                 self.finish_tool_result(index, result).await?;
             }
         }
@@ -1709,7 +1812,7 @@ impl ModelExecutionRuntime<'_> {
                 let execution = self.execution(index).clone();
                 // Persist only the calls occupying a dispatch slot. Queued calls
                 // remain Planned/Approved and become NotExecuted on cancellation.
-                self.checkpoint = journal.checkpoint.lock().await.clone();
+                self.reload_head().await;
                 self.execution_mut(index).state = ToolExecutionState::Started;
                 self.save(Some(AgentEvent::ToolStarted {
                     tool_id: execution.tool_id.clone(),
@@ -1739,7 +1842,7 @@ impl ModelExecutionRuntime<'_> {
             };
             // Share the revision with concurrent budget reservations. Never let
             // an older journal checkpoint overwrite a completed sibling.
-            self.checkpoint = journal.checkpoint.lock().await.clone();
+            self.reload_head().await;
             let saved = self.finish_tool_result(index, result).await;
             if let Err(error) = saved {
                 if error.contains_state_error() {
@@ -1760,15 +1863,10 @@ impl ModelExecutionRuntime<'_> {
         let ReactCursor::Tools {
             assistant,
             executions,
+            message_id,
         } = self.state.cursor.clone()
         else {
             unreachable!()
-        };
-        let mut batch = if self.state.pending_assistant_messages.is_empty() {
-            // Checkpoints created before message segmentation stored only this.
-            vec![assistant.as_ref().clone()]
-        } else {
-            std::mem::take(&mut self.state.pending_assistant_messages)
         };
         let mut completed = Vec::new();
         for execution in &executions {
@@ -1777,9 +1875,17 @@ impl ModelExecutionRuntime<'_> {
             };
             completed.push((execution, output));
         }
-        batch.extend(tool_batches::result_messages(&completed));
+        // Every provider call has its final processed result: pair the batch
+        // parents as well, then release the step message into the model context.
+        for (invocation_id, message) in tool_batches::model_results(&completed) {
+            if let Some(record) = self.records.tool_call_mut(invocation_id)
+                && record.model_result.is_none()
+            {
+                record.model_result = Some(message);
+            }
+        }
         let outputs = tool_batches::result_events(&assistant, &completed);
-        self.checkpoint.transcript.extend(batch);
+        promote_carrying_message(&mut self.records, &message_id);
         self.state.cursor = ReactCursor::Model;
         self.save(None).await?;
         for output in outputs {
@@ -1801,34 +1907,62 @@ impl ModelExecutionRuntime<'_> {
     }
 }
 
+/// The lease's single authority: the loop cursor and every record committed
+/// next to it. Model and budget stages commit through the head while the
+/// runtime works on a copy, which it reloads after each model invocation.
+#[derive(Clone)]
+struct RunHead {
+    checkpoint: Checkpoint,
+    records: RunRecords,
+}
+
 struct ReactBudgetJournal {
     store: Arc<dyn StateStore>,
     lease: ExecutionLease,
-    checkpoint: tokio::sync::Mutex<Checkpoint>,
+    assistant_provenance: Option<MessageProvenance>,
+    head: tokio::sync::Mutex<RunHead>,
+}
+impl ReactBudgetJournal {
+    /// Commit `next` at the head's revision and adopt the stored checkpoint.
+    async fn commit_head(
+        &self,
+        current: &mut RunHead,
+        next: RunHead,
+        delta: RunCommitDelta,
+    ) -> Result<(), StateError> {
+        let revision = current.checkpoint.revision;
+        let checkpoint = self
+            .store
+            .commit(&self.lease, revision, next.checkpoint, delta)
+            .await?;
+        *current = RunHead {
+            checkpoint,
+            records: next.records,
+        };
+        Ok(())
+    }
 }
 #[async_trait]
 impl HistoryCommitter for ReactBudgetJournal {
     async fn context_compaction(&self, status: HistoryStatus) -> Result<(), StateError> {
-        let mut current = self.checkpoint.lock().await;
+        let mut current = self.head.lock().await;
         let mut next = current.clone();
-        let pending = next.history.steps.iter_mut().rev().find(|step| {
+        let run_id = next.checkpoint.run_id;
+        let pending = next.records.steps.iter_mut().rev().find(|step| {
             step.name == CONTEXT_COMPACTION_STEP && step.status == HistoryStatus::Running
         });
         let now = unix_time_ms();
-        if let Some(step) = pending {
+        let step = if let Some(pending) = pending {
             if status == HistoryStatus::Running {
                 return Ok(());
             }
-            step.status = status;
-            step.finished_at_ms = Some(now);
+            pending.status = status;
+            pending.finished_at_ms = Some(now);
+            pending.clone()
         } else if status == HistoryStatus::Running {
-            next.history.steps.push(HistoryStep {
-                id: format!(
-                    "context-compaction/{}/{}",
-                    next.run_id,
-                    next.history.steps.len()
-                ),
-                run_id: next.run_id,
+            let step = HistoryStep {
+                id: format!("context-compaction/{}/{}", run_id, next.records.steps.len()),
+                run_id,
                 sequence: 0,
                 attempt: 1,
                 name: CONTEXT_COMPACTION_STEP.into(),
@@ -1837,110 +1971,197 @@ impl HistoryCommitter for ReactBudgetJournal {
                 usage: None,
                 started_at_ms: now,
                 finished_at_ms: None,
-            });
+                detail: None,
+            };
+            next.records.steps.push(step.clone());
+            step
         } else {
             return Ok(());
-        }
-        *current = self
-            .store
-            .commit(&self.lease, current.revision, next)
-            .await?;
-        Ok(())
+        };
+        let delta = RunCommitDelta {
+            steps: vec![step],
+            ..Default::default()
+        };
+        self.commit_head(&mut current, next, delta).await
     }
+    /// Land one model attempt exactly once: its step, its messages and the
+    /// tool calls the provider requested, all in the same commit as the cursor.
     async fn model_attempt(
         &self,
-        step: HistoryStep,
-        messages: Vec<HistoryMessage>,
+        mut step: HistoryStep,
+        messages: Vec<RunMessage>,
         response: Option<ChatResponse>,
-        tool_parents: std::collections::BTreeMap<RunId, String>,
+        tool_parents: BTreeMap<RunId, String>,
     ) -> Result<(), StateError> {
-        let mut current = self.checkpoint.lock().await;
+        let mut current = self.head.lock().await;
         let mut next = current.clone();
-        if let Some(old) = next.history.steps.iter_mut().find(|s| s.id == step.id) {
-            *old = step.clone();
-        } else {
-            next.history.steps.push(step.clone());
+        let mut delta = RunCommitDelta::default();
+        // Only the terminal response closes the attempt and reports its usage.
+        if let Some(response) = &response {
+            step.status = HistoryStatus::Completed;
+            step.finished_at_ms = Some(unix_time_ms());
+            step.usage = Some((&response.usage).into());
+            step.detail = provider_detail(response);
         }
-        for message in &messages {
-            if let Some(old) = next
-                .history
+        upsert_record(&mut next.records.steps, step.clone());
+        delta.steps.push(step.clone());
+        // A failed or interrupted attempt stays public but never enters the
+        // model context: only a successful response used to join the transcript.
+        let hidden = matches!(
+            step.status,
+            HistoryStatus::Failed | HistoryStatus::Interrupted
+        );
+        // Segments keep provider order inside the step even when a later
+        // segment ends first; a re-sent record replaces its earlier version.
+        let last_message_id = messages.last().map(|m| m.id().to_owned());
+        for message in messages {
+            let id = message.id().to_owned();
+            let mut message = message;
+            if hidden {
+                message.in_model_context = false;
+            }
+            // Hidden or pending messages stay so: a later segment update must
+            // neither re-enable them ahead of their results nor after a failed
+            // attempt, nor drop the step's calls or provider continuation.
+            if let Some(existing) = next.records.message(&id) {
+                if !existing.in_model_context {
+                    message.in_model_context = false;
+                }
+                if !existing.context.tool_calls.is_empty() {
+                    message.context.tool_calls = existing.context.tool_calls.clone();
+                    message.context.model_context = existing.context.model_context.clone();
+                    message.context.structured = existing.context.structured.clone();
+                }
+            }
+            let (step_id, output_index) = (
+                message.history.step_id.clone(),
+                message.history.output_index,
+            );
+            let ordered = step_id
+                .as_deref()
+                .zip(output_index)
+                .filter(|_| next.records.message(&id).is_none())
+                .and_then(|(step_id, output_index)| {
+                    next.records.messages.iter().position(|existing| {
+                        existing.history.step_id.as_deref() == Some(step_id)
+                            && existing
+                                .history
+                                .output_index
+                                .is_some_and(|index| index > output_index)
+                    })
+                });
+            match ordered {
+                Some(position) => next.records.messages.insert(position, message),
+                None => upsert_record(&mut next.records.messages, message),
+            }
+        }
+        if hidden {
+            // The whole attempt leaves the model context in this commit,
+            // including any segment not re-sent on the failure path.
+            for record in next
+                .records
                 .messages
                 .iter_mut()
-                .find(|m| m.id == message.id)
+                .filter(|m| m.history.step_id.as_deref() == Some(step.id.as_str()))
             {
-                *old = message.clone();
-            } else if let (Some(step_id), Some(output_index)) =
-                (&message.step_id, message.output_index)
+                record.in_model_context = false;
+            }
+        }
+        if let Some(response) = &response {
+            // Backfill what only the terminal response carries.
+            for record in next
+                .records
+                .messages
+                .iter_mut()
+                .filter(|m| m.history.step_id.as_deref() == Some(step.id.as_str()))
             {
-                let position = next.history.messages.iter().position(|existing| {
-                    existing.step_id.as_ref() == Some(step_id)
-                        && existing
-                            .output_index
-                            .is_some_and(|index| index > output_index)
-                });
-                if let Some(position) = position {
-                    next.history.messages.insert(position, message.clone());
-                } else {
-                    next.history.messages.push(message.clone());
+                record.context.output_group_id = Some(step.id.clone());
+                record.context.provenance = self.assistant_provenance.clone();
+            }
+            // The step's last message carries the provider-faithful calls. It
+            // leaves the model context until every call has a result.
+            let carrying = step_message_id(&next.records, &step.id).ok_or_else(|| {
+                StateError::Invalid("model attempt completed without a message".into())
+            })?;
+            if let Some(last) = next.records.message_mut(&carrying) {
+                last.context.tool_calls = response.tool_calls.clone();
+                last.context.structured = response.structured.clone();
+                // Provider continuation (Gemini thought signatures, Anthropic
+                // thinking) is model-private and must reach the next turn.
+                last.context.model_context = response.model_context.clone();
+                if !last.context.tool_calls.is_empty() {
+                    last.in_model_context = false;
                 }
-            } else {
-                next.history.messages.push(message.clone());
             }
-        }
-        for call in response
-            .as_ref()
-            .map(|r| r.tool_calls.clone())
-            .unwrap_or_default()
-        {
-            if !next
-                .history
-                .tool_invocations
-                .iter()
-                .any(|t| t.id == call.invocation_id)
-            {
-                // Gateway envelopes record the inner tool for durable history;
-                // the update path rewrites tool_id from the execution anyway.
-                let presented = presented_call(&call);
-                let call = presented.as_ref().unwrap_or(&call);
-                next.history.tool_invocations.push(HistoryToolInvocation {
-                    batch_revision: None,
-                    batch: None,
-                    id: call.invocation_id,
-                    run_id: step.run_id,
-                    step_id: step.id.clone(),
-                    message_id: tool_parents
-                        .get(&call.invocation_id)
-                        .cloned()
-                        .or_else(|| messages.last().map(|m| m.id.clone()))
-                        .ok_or_else(|| {
-                            StateError::Invalid("tool call requires a history message".into())
-                        })?,
-                    call_id: call.id.clone(),
-                    tool_id: call.call_name.clone(),
-                    tool_name: call.call_name.clone(),
-                    arguments: call.arguments.clone(),
-                    status: HistoryStatus::Planned,
-                    content: Vec::new(),
-                    structured: None,
-                    is_error: None,
-                    result_reference: None,
-                    started_at_ms: None,
-                    finished_at_ms: None,
-                });
+            // Segments were hidden while streaming; a completed response brings
+            // them into the model context. Only a carrier with pending calls waits.
+            for record in next.records.messages.iter_mut().filter(|m| {
+                m.history.step_id.as_deref() == Some(step.id.as_str())
+                    && m.context.tool_calls.is_empty()
+            }) {
+                record.in_model_context = true;
             }
-        }
-        if let Some(response) = response {
-            let mut state: ReactState = serde_json::from_value(next.state.clone())
+            // Planned tool records. Gateway envelopes keep the inner tool for
+            // durable history; the update path rewrites tool_id from the execution.
+            for call in &response.tool_calls {
+                if next
+                    .records
+                    .tool_calls
+                    .iter()
+                    .any(|t| t.record.id == call.invocation_id)
+                {
+                    continue;
+                }
+                let presented = presented_call(call);
+                let durable = presented.as_ref().unwrap_or(call);
+                let message_id = tool_parents
+                    .get(&call.invocation_id)
+                    .cloned()
+                    .or(last_message_id.clone())
+                    .ok_or_else(|| {
+                        StateError::Invalid("tool call requires a history message".into())
+                    })?;
+                let record = RunToolCall {
+                    record: HistoryToolInvocation {
+                        batch_revision: None,
+                        batch: None,
+                        id: call.invocation_id,
+                        run_id: step.run_id,
+                        step_id: step.id.clone(),
+                        message_id,
+                        call_id: call.id.clone(),
+                        tool_id: durable.call_name.clone(),
+                        tool_name: durable.call_name.clone(),
+                        arguments: durable.arguments.clone(),
+                        status: HistoryStatus::Planned,
+                        content: Vec::new(),
+                        structured: None,
+                        is_error: None,
+                        result_reference: None,
+                        started_at_ms: None,
+                        finished_at_ms: None,
+                    },
+                    model_result: None,
+                };
+                next.records.tool_calls.push(record.clone());
+                delta.tool_calls.push(record);
+            }
+            // Recovery consumes the committed response without dispatching again.
+            let mut state: ReactState = serde_json::from_value(next.checkpoint.state.clone())
                 .map_err(|_| StateError::Invalid("invalid history ReAct state".into()))?;
-            state.pending_model_response = Some(response);
-            next.state = serde_json::to_value(state)
+            state.pending_model_response = Some(response.clone());
+            next.checkpoint.state = serde_json::to_value(state)
                 .map_err(|_| StateError::Invalid("invalid history ReAct state".into()))?;
         }
-        *current = self
-            .store
-            .commit(&self.lease, current.revision, next)
-            .await?;
-        Ok(())
+        // The whole step, after the backfill, so the delta is the stored truth.
+        delta.messages = next
+            .records
+            .messages
+            .iter()
+            .filter(|m| m.history.step_id.as_deref() == Some(step.id.as_str()))
+            .cloned()
+            .collect();
+        self.commit_head(&mut current, next, delta).await
     }
 }
 #[async_trait]
@@ -1950,9 +2171,9 @@ impl BudgetJournal for ReactBudgetJournal {
         ledger: Arc<std::sync::Mutex<UsageLedger>>,
         child_runs: Arc<std::sync::atomic::AtomicUsize>,
     ) -> Result<(), StateError> {
-        let mut current = self.checkpoint.lock().await;
+        let mut current = self.head.lock().await;
         let mut next = current.clone();
-        let mut state: ReactState = serde_json::from_value(next.state.clone())
+        let mut state: ReactState = serde_json::from_value(next.checkpoint.state.clone())
             .map_err(|_| StateError::Invalid("invalid ReAct budget state".into()))?;
         // Read the ledger after acquiring the journal lock. Concurrent callers
         // cannot commit an older, smaller reservation snapshot after a newer one.
@@ -1961,14 +2182,24 @@ impl BudgetJournal for ReactBudgetJournal {
             .unwrap_or_else(|e| e.into_inner())
             .including_reservations();
         state.child_runs = child_runs.load(std::sync::atomic::Ordering::Acquire);
-        next.state = serde_json::to_value(state)
+        next.checkpoint.state = serde_json::to_value(state)
             .map_err(|_| StateError::Invalid("invalid ReAct budget state".into()))?;
-        *current = self
-            .store
-            .commit(&self.lease, current.revision, next)
-            .await?;
-        Ok(())
+        self.commit_head(&mut current, next, RunCommitDelta::default())
+            .await
     }
+}
+
+/// Provider-reported token details, indexed by stores as columns.
+fn provider_detail(response: &ChatResponse) -> Option<serde_json::Value> {
+    let metrics = response.provider_metrics()?;
+    let mut detail = serde_json::Map::new();
+    if let Some(cached) = metrics.cached_input_tokens {
+        detail.insert("cachedInputTokens".into(), cached.into());
+    }
+    if let Some(reasoning) = metrics.reasoning_tokens {
+        detail.insert("reasoningTokens".into(), reasoning.into());
+    }
+    (!detail.is_empty()).then_some(serde_json::Value::Object(detail))
 }
 
 fn admit_native_step(context: &RunContext, local_limit: usize) -> bool {

@@ -36,9 +36,9 @@ use eliteforge_agent_core::{
     ToolProviderPlugin,
 };
 
+pub use eliteforge_agent_core::{FileReferenceReader, FileReferenceReaderService, ReferencedFile};
 pub use eliteforge_agent_file_access::{ConfinedFile, ConfinedFileReader, FileSystemToolsConfig};
 pub use filesystem::SystemCommandConfig;
-pub use eliteforge_agent_core::{FileReferenceReader, FileReferenceReaderService, ReferencedFile};
 mod command_shell;
 pub use command_shell::default_shell_program;
 
@@ -346,11 +346,11 @@ impl Plugin for SystemCommandPlugin {
 
 mod scope;
 pub use scope::{
-    LocalToolGrant, LocalToolScopeProvider, LocalToolScopeRevision, LocalToolScopeSnapshot,
-    ScopedLocalToolsPlugin,
+    LocalToolAuthorityRevision, LocalToolGrant, LocalToolScopeProvider, LocalToolScopeRevision,
+    LocalToolScopeSnapshot, ScopedLocalToolsPlugin,
 };
 
-/// Product-owned resource authority now lives in the core API re-exported above.
+// Product-owned resource authority now lives in the core API re-exported above.
 
 /// Optional host projection of command output while the initial invocation waits.
 /// Results remain authoritative and cursor-readable; progress is presentation only.
@@ -372,7 +372,14 @@ impl CommandTaskService {
         self.0.list_running(session_id)
     }
 
-    pub fn read_output(&self, session_id: &str, task_id: &str, stdout_cursor: u64, stderr_cursor: u64, max_bytes: usize) -> Result<CommandTaskOutput, eliteforge_agent_core::ToolError> {
+    pub fn read_output(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        stdout_cursor: u64,
+        stderr_cursor: u64,
+        max_bytes: usize,
+    ) -> Result<CommandTaskOutput, eliteforge_agent_core::ToolError> {
         let task = self.0.get(session_id, task_id)?;
         Ok(task.view(stdout_cursor, stderr_cursor, max_bytes))
     }
@@ -385,9 +392,19 @@ impl CommandTaskService {
         self.0.stop(session_id, task_id).await
     }
 
-    pub fn stop_now(&self, session_id: &str, task_id: &str) -> Result<(), eliteforge_agent_core::ToolError> { self.0.stop_now(session_id, task_id) }
+    pub fn stop_now(
+        &self,
+        session_id: &str,
+        task_id: &str,
+    ) -> Result<(), eliteforge_agent_core::ToolError> {
+        self.0.stop_now(session_id, task_id)
+    }
 
-    pub fn detach(&self, session_id: &str, task_id: &str) -> Result<(), eliteforge_agent_core::ToolError> {
+    pub fn detach(
+        &self,
+        session_id: &str,
+        task_id: &str,
+    ) -> Result<(), eliteforge_agent_core::ToolError> {
         self.0.make_permanent(session_id, task_id)
     }
 
@@ -430,12 +447,17 @@ impl CommandCompletions {
 
     pub fn detach(&self, task_id: &str) {
         self.suppress(task_id);
-        self.detached.lock().unwrap_or_else(|p| p.into_inner()).insert(task_id.to_owned());
+        self.detached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(task_id.to_owned());
         // Keep a permit if the waiter has not registered yet.
         self.changed.notify_one();
     }
 
-    pub async fn wait_changed(&self) { self.changed.notified().await; }
+    pub async fn wait_changed(&self) {
+        self.changed.notified().await;
+    }
 
     pub(crate) fn is_suppressed(&self, task_id: &str) -> bool {
         self.suppressed

@@ -132,9 +132,13 @@ fn subject(run: &RunContext) -> FileSubject {
         })
 }
 fn revision(root: &FileSystemRoot, run: &RunContext) -> String {
+    if let Some(authority) = run.extensions.get::<crate::LocalToolAuthorityRevision>() {
+        return authority.0.clone();
+    }
+    // Older hosts attach only the full scope revision.
     run.extensions
         .get::<crate::LocalToolScopeRevision>()
-        .map(|r| r.0.clone())
+        .map(|revision| revision.0.clone())
         .unwrap_or_else(|| root.authorization_revision())
 }
 fn paths(

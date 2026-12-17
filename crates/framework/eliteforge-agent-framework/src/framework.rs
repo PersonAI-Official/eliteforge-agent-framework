@@ -547,9 +547,6 @@ impl Framework {
     pub fn runs(&self) -> Result<RunQueryService, AgentError> {
         Ok(RunQueryService(self.sessions()?.store))
     }
-    pub fn events(&self) -> Result<EventQueryService, AgentError> {
-        Ok(EventQueryService(self.sessions()?.store))
-    }
     /// Framework and host repository writes automatically join this transaction.
     pub async fn transaction<T: Send>(
         &self,

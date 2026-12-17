@@ -208,12 +208,17 @@ impl CapabilityPackManifest {
                 )));
             }
         }
-        let mut tool_ids=std::collections::HashSet::new();
-        let mut call_names=std::collections::HashSet::new();
+        let mut tool_ids = std::collections::HashSet::new();
+        let mut call_names = std::collections::HashSet::new();
         for tool in &self.tools {
             validate_id(&tool.descriptor.id)?;
-            if tool.descriptor.call_name.is_empty() || !tool_ids.insert(&tool.descriptor.id) || !call_names.insert(&tool.descriptor.call_name) {
-                return Err(RuntimeError::Invalid("duplicate or invalid tool catalog identity".into()));
+            if tool.descriptor.call_name.is_empty()
+                || !tool_ids.insert(&tool.descriptor.id)
+                || !call_names.insert(&tool.descriptor.call_name)
+            {
+                return Err(RuntimeError::Invalid(
+                    "duplicate or invalid tool catalog identity".into(),
+                ));
             }
         }
         let mut contracts = std::collections::HashSet::new();

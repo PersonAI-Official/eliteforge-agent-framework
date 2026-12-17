@@ -56,7 +56,7 @@ impl RealtimeModel for PersonAiRealtimeAdapter {
         let client = AudioTranscriptionsClient::new(&self.server_base_url)
             .map_err(|e| ModelError::Fatal(e.to_string()))?;
         let mut websocket = client
-            .connect(&account)
+            .connect(account)
             .await
             .map_err(|e| ModelError::Transient(e.to_string()))?;
         websocket
@@ -173,4 +173,3 @@ fn map_event(message: &Value) -> Option<RealtimeEvent> {
         .or_else(|| payload["delta"].as_str());
     text.map(|value| RealtimeEvent::Transcript(value.into()))
 }
-

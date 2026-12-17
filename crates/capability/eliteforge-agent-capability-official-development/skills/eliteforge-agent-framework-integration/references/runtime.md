@@ -186,10 +186,15 @@ let result = agent.run(request).await?;
 
 ```rust
 let runs = framework.runs()?.list("chat-1").await?;
-let events = framework.events()?.list("chat-1", 0, 100).await?;
+let history = framework.history()?;
+let page = history.read_session("chat-1", HistoryQuery::default()).await?;
 ```
 
-先完成宿主授权再查询。持久事件用于状态查询，不等同于逐 token SSE 回放。
+先完成宿主授权再查询。Framework 没有持久化事件日志：`ef_messages` 与 `ef_tool_calls` 是界面展示与模型上下文的唯一数据源，会话状态本身就是记录。`page.records` 含步骤、消息与工具调用，`page.pending_interactions` / `page.active_runs` 供状态展示；SSE 仍是唯一的逐 token 实时通道，不要用历史模拟流式回放。
+
+Token 明细来自步骤记录：`HistoryStep.usage` 给出输入/输出 token，`HistoryStep.detail`（`cached_input_tokens()` / `reasoning_tokens()`）给出供应商私有指标。界面上的用量面板请用批量聚合 `history.usage_summaries(&session_ids)`（会话级合计与最新一步，一次查询），不要分页拉取全部消息来求和。上下文预算与装配快照属于宿主业务数据，不要写入 Framework 事件。
+
+批量组装会话投影时使用批量接口而不是跨库 JOIN：`sessions().get_sessions(&ids)`、`read_contexts(&ids, key)`、`find_active_goal_sessions(&ids)`，以及 `history.latest_non_summary_runs(&ids)`、`history.pending_interaction_counts(&ids)`，结果均按输入顺序返回、缺失项为 `None`。
 
 删除普通对话轮次：
 
@@ -199,7 +204,15 @@ let version = history.context_revision("chat-1").await?;
 let new_version = history.delete_turn("chat-1", root_run_id, &version).await?;
 ```
 
-`root_run_id` 来自要删除的真实轮次。要求会话空闲并匹配版本；逻辑删除重建后续模型上下文、失效摘要，不撤销外部操作。外部 Agent 原生上下文不能通过这个入口重建。
+`root_run_id` 来自要删除的真实轮次。要求会话空闲并匹配版本；逻辑删除把该轮消息移出后续模型上下文（`in_model_context = 0`）并失效摘要，不撤销外部操作。外部 Agent 原生上下文不能通过这个入口重建。
+
+导入或派生会话历史（无执行过程）使用一次事务写入：
+
+```rust
+history.import_history(session_record, runs, RunRecords { messages, steps, tool_calls, interactions }).await?;
+```
+
+自定义 Loop 接入存储：`Checkpoint` 只是运行中的轻量游标（进入终态即删除，空闲时 0 行），消息、工具调用、步骤与交互通过 `StateStore::create/commit` 的 `RunCommitDelta` 与检查点同一事务提交；恢复时用 `history.run_records(run_id)` 读回记录。携带工具调用的助手消息先以 `in_model_context = false` 落库，待该批次全部工具的 `model_result` 写入后再置回 `true`，保证投影出的转录始终满足 `validate_messages`。
 
 | 现象 | 按顺序处理 |
 | --- | --- |

@@ -7,13 +7,12 @@ mod agent;
 mod assembly;
 pub use agent::*;
 pub mod models;
-pub use models::*;
 pub use eliteforge_agent_run_support::TranscriptProjection;
+pub use models::*;
 mod model_recovery;
 mod model_runtime;
 pub use model_recovery::*;
 pub use model_runtime::*;
-
 
 mod capability_state;
 
@@ -28,4 +27,3 @@ pub use eliteforge_agent_continuation::*;
 
 mod framework;
 pub use framework::*;
-

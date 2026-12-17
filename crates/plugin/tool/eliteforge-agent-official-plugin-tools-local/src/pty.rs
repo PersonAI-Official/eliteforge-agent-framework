@@ -447,7 +447,6 @@ fn terminal_start_fingerprint(request: &PtyStart) -> u64 {
     hasher.finish()
 }
 
-
 /// Registers a host-shared terminal service with Agent lifecycle cleanup.
 pub struct PtyPlugin(pub PtyService);
 #[async_trait::async_trait]

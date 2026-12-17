@@ -12,6 +12,3 @@ async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-[dev-dependencies]
-eliteforge-agent-framework = { path = "../../../framework/eliteforge-agent-framework", default-features = false }
-tokio.workspace = true

@@ -91,6 +91,77 @@ pub struct TelemetryBucketQuery {
     pub end: i64,
     pub width_ms: i64,
 }
+/// Precomputed counters of one trace or of one execution root span.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryRollup {
+    pub span_count: usize,
+    pub error_count: usize,
+    pub model_count: usize,
+    pub tool_count: usize,
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+/// Structured, host-neutral record query. Attribute names are supplied by the
+/// host; the storage adapter owns the SQL, indexes and keyword matching.
+#[derive(Clone, Debug, Default)]
+pub struct TelemetryRecordQuery {
+    pub trace_id: Option<String>,
+    /// Attribute equalities on the record (trace attributes for traces, span
+    /// attributes for spans). AND-ed.
+    pub attributes: Vec<(String, String)>,
+    /// `(attribute, values)`: the attribute, or the empty string when absent,
+    /// must not equal any value.
+    pub excluded: Vec<(String, Vec<String>)>,
+    /// Structured predicate over attributes, status, completion and abandonment.
+    pub predicate: Option<TelemetryTracePredicate>,
+    /// Case-insensitive substring of the trace id or any attribute value.
+    pub keyword: Option<String>,
+    /// OR-ed alternatives to `keyword`, each matched case-insensitively against
+    /// attribute values only (hosts use them for localized display names).
+    pub keyword_aliases: Vec<String>,
+    /// The trace contains this span, or an execution root that contains it.
+    pub contains_span: Option<String>,
+    pub sorts: Vec<TelemetryRecordSort>,
+    pub offset: usize,
+    pub limit: usize,
+    /// Reference time used for the duration of unfinished records.
+    pub now: i64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TelemetryRecordSort {
+    /// `true` sorts descending.
+    StartedAt(bool),
+    Duration(bool),
+    SpanCount(bool),
+    /// Input plus output tokens.
+    Tokens(bool),
+    Errors(bool),
+}
+/// A trace with its execution root span and precomputed counters.
+#[derive(Clone, Debug)]
+pub struct TelemetryTraceRecord {
+    pub trace: TelemetryTrace,
+    pub root_span: Option<TelemetrySpan>,
+    pub rollup: TelemetryRollup,
+}
+/// An execution root span with its precomputed counters.
+#[derive(Clone, Debug)]
+pub struct TelemetrySpanRecord {
+    pub span: TelemetrySpan,
+    pub rollup: TelemetryRollup,
+}
+/// Selects execution roots: spans named in `names`, except a span named `root`
+/// whose parent span is named `parent` for each `(root, parent)` pair in
+/// `excluded_parents` (nested roots of the same trace).
+#[derive(Clone, Debug, Default)]
+pub struct TelemetryRootSpanSelector {
+    pub names: Vec<String>,
+    pub excluded_parents: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TelemetryTraceStatistics {
     pub total: usize,
@@ -130,6 +201,11 @@ impl TelemetryRetention {
         }
         Ok(())
     }
+}
+fn unsupported(operation: &str) -> TelemetryError {
+    TelemetryError::Storage(format!(
+        "{operation} is not supported by this telemetry store"
+    ))
 }
 #[derive(Debug, thiserror::Error)]
 pub enum TelemetryError {
@@ -191,6 +267,96 @@ pub trait TelemetryStore: Send + Sync {
         name: String,
         resource: BTreeMap<String, String>,
     ) -> Result<Option<TelemetryMetricPoint>, TelemetryError>;
+    /// Page traces matching `query`, each with its execution root span: the
+    /// first span whose name starts with `root_prefix`, else the parentless
+    /// span. Counters come from the trace rollup.
+    async fn query_trace_records(
+        &self,
+        _query: TelemetryRecordQuery,
+        _root_prefix: Option<&str>,
+    ) -> Result<TelemetryPage<TelemetryTraceRecord>, TelemetryError> {
+        Err(unsupported("query_trace_records"))
+    }
+    /// Page execution root spans selected by `selector` and matching `query`,
+    /// each with the rollup of the span subtree.
+    async fn query_root_spans(
+        &self,
+        _selector: TelemetryRootSpanSelector,
+        _query: TelemetryRecordQuery,
+    ) -> Result<TelemetryPage<TelemetrySpanRecord>, TelemetryError> {
+        Err(unsupported("query_root_spans"))
+    }
+    /// Distinct non-empty values of one span attribute on execution roots.
+    async fn distinct_span_attributes(
+        &self,
+        _selector: TelemetryRootSpanSelector,
+        _attribute: &str,
+        _query: TelemetryRecordQuery,
+    ) -> Result<Vec<String>, TelemetryError> {
+        Err(unsupported("distinct_span_attributes"))
+    }
+    /// Parent chain of one span from the span itself up to the trace root.
+    /// Lets hosts backtrack from a leaf to the execution that contains it.
+    async fn ancestor_spans(
+        &self,
+        trace_id: &str,
+        span_id: &str,
+    ) -> Result<Vec<TelemetrySpan>, TelemetryError> {
+        let spans = self.spans(trace_id.to_owned()).await?;
+        let mut chain = Vec::new();
+        let mut current = span_id.to_owned();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(span) = spans
+            .iter()
+            .find(|span| span.span_id == current)
+            .filter(|_| seen.insert(current.clone()))
+        {
+            chain.push(span.clone());
+            match &span.parent_span_id {
+                Some(parent) => current = parent.clone(),
+                None => break,
+            }
+        }
+        Ok(chain)
+    }
+    /// Execution root spans of several traces keyed by trace id, preferring
+    /// the first span whose name starts with `root_prefix` over a parentless one.
+    async fn root_spans(
+        &self,
+        trace_ids: Vec<String>,
+        root_prefix: Option<&str>,
+    ) -> Result<BTreeMap<String, TelemetrySpan>, TelemetryError> {
+        let mut roots = BTreeMap::new();
+        for trace_id in trace_ids {
+            if let Some(root) = self
+                .trace_root_span(&trace_id, root_prefix)
+                .await?
+                .filter(|_| !roots.contains_key(&trace_id))
+            {
+                roots.insert(trace_id, root);
+            }
+        }
+        Ok(roots)
+    }
+    /// Execution root span of one trace.
+    async fn trace_root_span(
+        &self,
+        trace_id: &str,
+        root_prefix: Option<&str>,
+    ) -> Result<Option<TelemetrySpan>, TelemetryError> {
+        let spans = self.spans(trace_id.to_owned()).await?;
+        let score = |span: &TelemetrySpan| {
+            let preferred = root_prefix.is_some_and(|prefix| span.name.starts_with(prefix));
+            (!preferred, span.parent_span_id.is_some(), span.started_at)
+        };
+        Ok(spans
+            .into_iter()
+            .filter(|span| {
+                span.parent_span_id.is_none()
+                    || root_prefix.is_some_and(|p| span.name.starts_with(p))
+            })
+            .min_by_key(score))
+    }
     async fn cleanup(&self) -> Result<(), TelemetryError>;
     /// Run a bounded cleanup slice. Returns `true` if more cleanup work remains immediately.
     async fn cleanup_step(&self) -> Result<bool, TelemetryError> {

@@ -275,7 +275,9 @@ pub(crate) fn encode_history(history: &[AgentMessage]) -> Result<Vec<Message>, S
                 if id.is_empty() {
                     *id = format!("wire-legacy-{sequence}-{part_index}");
                 }
-                if pending.is_empty() { pending_group = message.output_group_id.clone(); }
+                if pending.is_empty() {
+                    pending_group = message.output_group_id.clone();
+                }
                 pending.push_back((tool_name.clone(), id.clone()));
             }
             if let AgentMessagePart::ToolResult {
@@ -291,7 +293,9 @@ pub(crate) fn encode_history(history: &[AgentMessage]) -> Result<Vec<Message>, S
                 });
                 if let Some(index) = found {
                     *call_id = Some(pending.remove(index).unwrap().1);
-                    if pending.is_empty() { pending_group = None; }
+                    if pending.is_empty() {
+                        pending_group = None;
+                    }
                 } else {
                     close_pending(&mut pending, &mut output);
                     output.push(Message::user(Content(vec![ContentBlock::Json {

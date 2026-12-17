@@ -295,4 +295,3 @@ fn failed(message: impl Into<String>) -> ToolError {
 fn io_error(error: std::io::Error) -> ToolError {
     failed(error.to_string())
 }
-

@@ -85,8 +85,7 @@ pub fn prepare_inline_image_evidence(
                 * u128::from(rgb.height()).div_ceil(32)
                 * 12)
                 .div_ceil(10))
-            .min(4096)
-            .max(1) as usize;
+            .clamp(1, 4096) as usize;
             let name = name.as_ref().map(|source| {
                 format!(
                     "{source} [SDK resized evidence {}x{} from {width}x{height}]",

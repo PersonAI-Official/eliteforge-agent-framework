@@ -15,6 +15,3 @@ quote = "1"
 sha2 = "0.10"
 syn = { version = "2", features = ["full", "parsing"] }
 
-[dev-dependencies]
-async-trait.workspace = true
-eliteforge-agent-core = { path = "../eliteforge-agent-core" }

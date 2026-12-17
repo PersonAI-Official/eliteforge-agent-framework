@@ -99,7 +99,11 @@ pub enum ModelFinish {
 
 /// Ordered provider output, kept separate from the legacy assistant projection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ModelOutputItem {
     Message {
         output_index: usize,
@@ -109,8 +113,14 @@ pub enum ModelOutputItem {
         phase: Option<String>,
         text: String,
     },
-    ReasoningSummary { output_index: usize, text: String },
-    ToolCall { output_index: usize, call: ToolCall },
+    ReasoningSummary {
+        output_index: usize,
+        text: String,
+    },
+    ToolCall {
+        output_index: usize,
+        call: ToolCall,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156,7 +166,13 @@ pub enum ModelStreamEventKind {
 impl ModelStreamEvent {
     /// Generated tool name/argument fragments; never assistant-visible text.
     pub fn tool_call_delta(delta: impl Into<String>) -> Self {
-        Self { kind: ModelStreamEventKind::ToolCallDelta, delta: delta.into(), output_index: None, item_id: None, phase: None }
+        Self {
+            kind: ModelStreamEventKind::ToolCallDelta,
+            delta: delta.into(),
+            output_index: None,
+            item_id: None,
+            phase: None,
+        }
     }
 
     pub fn text_delta(delta: impl Into<String>) -> Self {
@@ -362,15 +378,25 @@ impl ModelResponse {
         if self.output_items.is_empty() {
             return self.assistant.output_text_content();
         }
-        let has_final = self.output_items.iter().any(|item| matches!(item,
+        let has_final = self.output_items.iter().any(|item| {
+            matches!(item,
             ModelOutputItem::Message { phase: Some(phase), text, .. }
-                if phase == "final_answer" && !text.trim().is_empty()));
-        self.output_items.iter().filter_map(|item| match item {
-            ModelOutputItem::Message { phase, text, .. }
-                if !text.is_empty() && (phase.as_deref() == Some("final_answer")
-                    || (!has_final && phase.is_none())) => Some(text.as_str()),
-            _ => None,
-        }).collect::<Vec<_>>().join("\n\n")
+                if phase == "final_answer" && !text.trim().is_empty())
+        });
+        self.output_items
+            .iter()
+            .filter_map(|item| match item {
+                ModelOutputItem::Message { phase, text, .. }
+                    if !text.is_empty()
+                        && (phase.as_deref() == Some("final_answer")
+                            || (!has_final && phase.is_none())) =>
+                {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     pub fn tool_calls(&self) -> Vec<ToolCall> {
@@ -464,11 +490,13 @@ pub(crate) fn responses_input_item_json(message: &AgentMessage) -> Value {
                 "role": message.role.as_str(),
                 "content": responses_message_content(message),
             });
-            if message.role == "assistant" && let Some(phase) = &message.phase {
+            if message.role == "assistant"
+                && let Some(phase) = &message.phase
+            {
                 item["phase"] = json!(phase);
             }
             item
-        },
+        }
         "tool" => match message.parts.iter().find_map(tool_result_part) {
             Some((Some(call_id), output)) => {
                 json!({

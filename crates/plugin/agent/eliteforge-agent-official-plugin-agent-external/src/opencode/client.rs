@@ -261,10 +261,10 @@ async fn ensure_success(response: Response) -> Result<Response, ClientError> {
 }
 
 fn unwrap_data<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ClientError> {
-    if let Some(data) = value.get("data") {
-        if let Ok(decoded) = serde_json::from_value::<T>(data.clone()) {
-            return Ok(decoded);
-        }
+    if let Some(data) = value.get("data")
+        && let Ok(decoded) = serde_json::from_value::<T>(data.clone())
+    {
+        return Ok(decoded);
     }
     serde_json::from_value::<T>(value).map_err(|error| ClientError::Decode(error.to_string()))
 }
