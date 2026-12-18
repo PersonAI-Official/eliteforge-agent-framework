@@ -254,6 +254,14 @@ pub trait SessionLifecycleStore: Send + Sync {
         artifact: &str,
         owned: bool,
     ) -> Result<(), StateError>;
+    /// Whether `session` currently owns a reference to `artifact`.
+    ///
+    /// Custom stores fail closed (`Ok(false)`) so artifact reads cannot succeed
+    /// without an explicit ownership record. Storage adapters that keep
+    /// `ef_session_artifacts` must answer the membership query.
+    async fn has_artifact(&self, _session: &str, _artifact: &str) -> Result<bool, StateError> {
+        Ok(false)
+    }
 }
 pub struct SessionLifecycleStoreService(pub Arc<dyn SessionLifecycleStore>);
 pub struct SessionLifecyclePlugin(pub Arc<dyn SessionLifecycleStore>);
@@ -344,6 +352,10 @@ impl SessionService {
         owned: bool,
     ) -> Result<(), StateError> {
         self.store.attach_artifact(id, artifact, owned).await
+    }
+    /// Whether the session owns a reference to the artifact (fail-closed).
+    pub async fn has_artifact(&self, id: &str, artifact: &str) -> Result<bool, StateError> {
+        self.store.has_artifact(id, artifact).await
     }
 }
 

@@ -33,10 +33,16 @@ pub(crate) fn expand_calls(
             TOOL_SEARCH_CALL_NAME | TOOL_SCHEMA_CALL_NAME
         );
         let native_batch_tool = binding.is_some_and(|b| tools.is_native(&b.descriptor.id));
+        // A hidden legacy alias keeps its historical batch-wrapped contract:
+        // old persisted calls carry `{"items":[{"id":...,"length":...}]}` even
+        // though the alias is no longer a whitelisted native tool. Single-input
+        // legacy bindings stay unaffected by the input-mode guard below.
+        let legacy_batch_tool = binding.is_some_and(|b| b.legacy_alias);
         let batch = ((!tools.gateway && binding.is_some_and(|b| b.executor.direct_batch_input()))
             || envelope.is_some()
             || gateway_batch_tool
-            || native_batch_tool)
+            || native_batch_tool
+            || legacy_batch_tool)
             && binding.is_some_and(|b| b.descriptor.input_mode == ToolInputMode::Batch);
         if !batch {
             let error = (tools.gateway
@@ -97,6 +103,15 @@ fn grouped_results(
             if !seen.insert(&item.parent_call_id) {
                 continue;
             }
+            let members = || {
+                completed.iter().filter(|(e, _)| {
+                    e.batch_item
+                        .as_ref()
+                        .is_some_and(|i| i.parent_call_id == item.parent_call_id)
+                })
+            };
+            let file_ref = members().find_map(|(e, _)| e.batch_file_ref.clone());
+            let retrieval_hint = members().find_map(|(e, _)| e.batch_retrieval_hint.clone());
             let items = completed.iter().filter_map(|(e, output)| {
                 e.batch_item
                     .as_ref()
@@ -106,7 +121,7 @@ fn grouped_results(
             (
                 item.parent_invocation_id,
                 item.parent_call_id.clone(),
-                tool_batch_output(items),
+                tool_batch_output_with_offload(items, file_ref, retrieval_hint),
             )
         } else {
             (
@@ -179,7 +194,7 @@ pub(crate) fn update_batch_history(
     executions: &[ToolExecution],
     tool_calls: &mut Vec<RunToolCall>,
     now: u64,
-    terminal: bool,
+    finalize: bool,
 ) {
     // Keep the model's immutable aggregate arguments, and create independent
     // children for per-item approvals, middleware, result processing and audit.
@@ -245,14 +260,19 @@ pub(crate) fn update_batch_history(
             record.tool_id = first.tool_id.clone();
         }
         let previous_status = record.status;
-        let output = execution_batch_output(&children, terminal).for_presentation();
+        // `finalize` is true once the whole tool step is complete (or the run
+        // is terminal). Final result fields must stay provisional before that:
+        // committed rows with `is_error: Some` are immutable and the budget
+        // pass on the final save may still rewrite the batch output.
+        let output = execution_batch_output(&children, finalize).for_presentation();
         let content = history_content(&output.content);
         let changed = record.content != content || record.structured != output.structured;
         record.content = content;
         record.structured = output.structured;
-        if children
-            .iter()
-            .all(|e| matches!(e.state, ToolExecutionState::Finished(_)))
+        if finalize
+            && children
+                .iter()
+                .all(|e| matches!(e.state, ToolExecutionState::Finished(_)))
         {
             record.status = if output.is_error {
                 HistoryStatus::Failed
@@ -261,7 +281,7 @@ pub(crate) fn update_batch_history(
             };
             record.is_error = Some(output.is_error);
             record.finished_at_ms = Some(now);
-        } else if terminal {
+        } else if finalize {
             record.status = HistoryStatus::Unknown;
             record.is_error = Some(output.is_error);
             record.finished_at_ms.get_or_insert(now);
@@ -311,22 +331,157 @@ pub(crate) fn invocation_context(run: &RunContext, execution: &ToolExecution) ->
 
 /// A single projector owns both durable history and interrupted live results.
 fn execution_batch_output(executions: &[&ToolExecution], terminal: bool) -> ToolOutput {
-    tool_batch_output(executions.iter().map(|execution| {
-        let identity = execution.batch_item.as_ref().expect("batch child").clone();
-        match &execution.state {
-            ToolExecutionState::Finished(output) => ToolBatchItemResult::finished(identity, output),
-            state => ToolBatchItemResult::pending(
-                identity,
-                match state {
-                    ToolExecutionState::Started if terminal => ToolBatchStatus::Unknown,
-                    ToolExecutionState::Started => ToolBatchStatus::Running,
-                    _ if terminal => ToolBatchStatus::NotExecuted,
-                    ToolExecutionState::WaitingApproval { .. } => ToolBatchStatus::Waiting,
-                    _ => ToolBatchStatus::Pending,
-                },
-            ),
+    // The whole-batch offloaded_output contract lives on the batch's first item
+    // execution so it survives checkpointing and re-derivation after resume.
+    let file_ref = executions
+        .iter()
+        .find_map(|execution| execution.batch_file_ref.clone());
+    let retrieval_hint = executions
+        .iter()
+        .find_map(|execution| execution.batch_retrieval_hint.clone());
+    tool_batch_output_with_offload(
+        executions.iter().map(|execution| {
+            let identity = execution.batch_item.as_ref().expect("batch child").clone();
+            match &execution.state {
+                ToolExecutionState::Finished(output) => {
+                    ToolBatchItemResult::finished(identity, output)
+                }
+                state => ToolBatchItemResult::pending(
+                    identity,
+                    match state {
+                        ToolExecutionState::Started if terminal => ToolBatchStatus::Unknown,
+                        ToolExecutionState::Started => ToolBatchStatus::Running,
+                        _ if terminal => ToolBatchStatus::NotExecuted,
+                        ToolExecutionState::WaitingApproval { .. } => ToolBatchStatus::Waiting,
+                        _ => ToolBatchStatus::Pending,
+                    },
+                ),
+            }
+        }),
+        file_ref,
+        retrieval_hint,
+    )
+}
+
+/// One top-level provider result for budget purposes: either an atomic call or
+/// the aggregate of a batch's item executions. Batch parents appear once, at
+/// their first child's position, preserving provider call order.
+#[derive(Clone)]
+pub(crate) struct TopLevelOutput {
+    pub invocation_id: RunId,
+    pub batch: bool,
+    pub output: ToolOutput,
+}
+
+/// The model-visible top-level outputs of the current tool step. Non-finished
+/// atomic calls are omitted (their interrupted error text is tiny); a batch
+/// aggregate includes non-finished items as pending/interrupted statuses.
+pub(crate) fn top_level_outputs(
+    executions: &[ToolExecution],
+    terminal: bool,
+) -> Vec<TopLevelOutput> {
+    let mut groups = Vec::new();
+    let mut seen = HashSet::new();
+    for execution in executions {
+        if let Some(item) = &execution.batch_item {
+            if !seen.insert(item.parent_invocation_id) {
+                continue;
+            }
+            let indices: Vec<_> = executions
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    e.batch_item
+                        .as_ref()
+                        .is_some_and(|i| i.parent_invocation_id == item.parent_invocation_id)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            let children: Vec<_> = indices.iter().map(|&index| &executions[index]).collect();
+            groups.push(TopLevelOutput {
+                invocation_id: item.parent_invocation_id,
+                batch: true,
+                output: execution_batch_output(&children, terminal),
+            });
+        } else if let ToolExecutionState::Finished(output) = &execution.state {
+            groups.push(TopLevelOutput {
+                invocation_id: execution.invocation_id,
+                batch: false,
+                output: output.clone(),
+            });
         }
-    }))
+    }
+    groups
+}
+
+/// Project a budgeted batch output's per-item views back onto the item
+/// executions that produced it, so the durable parent record, model messages
+/// and live events all derive the same budgeted output. Effects are preserved
+/// per execution (the batch aggregate does not carry them). Returns true when
+/// any finished item changed.
+pub(crate) fn apply_budgeted_batch(
+    executions: &mut [ToolExecution],
+    parent: RunId,
+    output: &ToolOutput,
+) -> bool {
+    let Some(batch) = output
+        .structured
+        .as_ref()
+        .and_then(|value| serde_json::from_value::<ToolBatchResult>(value.clone()).ok())
+    else {
+        return false;
+    };
+    let whole_file_ref = batch.file_ref.clone();
+    let whole_retrieval_hint = batch.retrieval_hint.clone();
+    let mut changed = false;
+    for item in batch.results {
+        let Some(index) = executions.iter().position(|execution| {
+            execution
+                .batch_item
+                .as_ref()
+                .is_some_and(|i| i.parent_invocation_id == parent && i.index == item.identity.index)
+        }) else {
+            continue;
+        };
+        let ToolExecutionState::Finished(previous) = &executions[index].state else {
+            continue;
+        };
+        let effect = previous.effect.clone();
+        let next = ToolOutput {
+            content: item.content,
+            structured: item.structured,
+            is_error: item.is_error.unwrap_or(false),
+            result_reference: item.result_reference.map(Box::new),
+            effect,
+        };
+        let differs = &next != previous;
+        if differs {
+            executions[index].state = ToolExecutionState::Finished(next);
+            changed = true;
+        }
+    }
+    // Keep the whole-batch contract on the parent's first item execution and
+    // clear it elsewhere so the aggregate re-derives exactly.
+    let first = executions.iter().position(|execution| {
+        execution
+            .batch_item
+            .as_ref()
+            .is_some_and(|item| item.parent_invocation_id == parent)
+    });
+    for (index, execution) in executions.iter_mut().enumerate() {
+        let (file_ref, retrieval_hint) = if Some(index) == first {
+            (whole_file_ref.clone(), whole_retrieval_hint.clone())
+        } else {
+            (None, None)
+        };
+        if execution.batch_file_ref != file_ref || execution.batch_retrieval_hint != retrieval_hint
+        {
+            execution.batch_file_ref = file_ref;
+            execution.batch_retrieval_hint = retrieval_hint;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Project a stopped batch once for model recovery and live results. Original
@@ -372,6 +527,7 @@ pub(crate) fn batch_snapshot_events(
     assistant: &Message,
     executions: &[ToolExecution],
     history: &HistoryRecords,
+    budget: &BatchOutputBudget,
 ) -> Vec<OutputEvent> {
     assistant
         .tool_calls
@@ -404,7 +560,13 @@ pub(crate) fn batch_snapshot_events(
                 tool_call_id: call.invocation_id,
                 tool_name: call.call_name,
                 arguments: call.arguments,
-                output: execution_batch_output(&children, false).for_presentation(),
+                // Progress snapshots are replaceable, but they still must not
+                // stream an unbounded partial batch to live consumers. The
+                // final result (after the budget pass) carries artifact refs.
+                output: compact_batch_output(
+                    execution_batch_output(&children, false).for_presentation(),
+                    budget,
+                ),
             };
             Some(OutputEvent::ActivitySnapshot {
                 id: format!("tool-batch/{}", snapshot.tool_call_id),

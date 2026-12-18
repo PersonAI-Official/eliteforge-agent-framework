@@ -37,6 +37,7 @@ flowchart LR
 - `TEXT_MESSAGE_END` 只关闭一条消息，不等同于整轮成功。失败、取消、等待输入时保留已收正文，不伪造成功结果。
 - 将宿主错误映射为 `ChatAdapterError`，保留 code/status/details。`rejectedBeforeAdmission` 只有后端保证输入尚未保存或执行时才能设为 true，避免队列重复发送。
 - 失败运行需要可观测入口时，在终止 `RUN_ERROR` 事件上附带 `diagnostic: { traceId, href }`。`traceId` 只接受 `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`；`href` 只接受以单个 `/` 开头的同源路径，绝对 URL、`//host` 与 `javascript:` 会被丢弃。可选 `parseChatRunDiagnostic` 在适配层归一化；`HistoryRun.error` 是字符串，不包含 trace 信息。
+- 已停止的运行不算失败：历史仅 `HistoryRun.status === "Failed"` 时渲染 `HistoryRun.error` 和失败通知；`Interrupted`（用户停止）即使带 error 也只显示停止状态。`RUN_ERROR` 的 `AGENT_CANCELLED`、`AGENT_RUN_STOPPED` 与 `CANCELLED` 同属取消事件；`historyRunFailure(run)` 返回失败文案，非 `Failed` 返回空字符串，`isChatCancellationError(raw, code)` 同时识别取消代码与旧宿主取消文案。该修复当前仅在源码中，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
 - 问答与恢复请求的 question/option ID 要双向映射，包含 `resume[].payload.answers` 的嵌套字段；metadata 不替代后端权限检查。
 
 源码导航：`packages/chat-core/src/{types,history,a2ui,artifacts}.ts`、两端 ChatRuntimeWindow、`docs/integration-guide.md`、`docs/chat-a2ui.md`。

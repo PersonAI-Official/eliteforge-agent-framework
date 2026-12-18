@@ -856,6 +856,7 @@ impl ToolProvider for RemoteImplementation {
                 }),
                 descriptor: tool.descriptor,
                 exposed: tool.exposed,
+                legacy_alias: false,
                 parallel_safe: tool.parallel_safe,
                 domain_code: tool.domain_code,
                 category: tool.category,

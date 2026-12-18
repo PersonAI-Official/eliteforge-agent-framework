@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use eliteforge_agent_core::{Plugin, PluginContext, PluginError, extension_point};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -85,6 +86,46 @@ pub struct ArtifactMetadata {
     pub size_bytes: u64,
 }
 
+/// Per-session quota for automatically offloaded artifacts (tool output
+/// overflow, budget spillover, command capture overflow). Explicit artifacts
+/// saved through [`ArtifactStore::put_file`] are not counted against it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionAutoArtifactQuota {
+    pub max_total_bytes: u64,
+    pub max_files: usize,
+}
+
+impl SessionAutoArtifactQuota {
+    pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+    pub const DEFAULT_MAX_FILES: usize = 64;
+
+    pub fn new(max_total_bytes: u64, max_files: usize) -> Self {
+        Self {
+            max_total_bytes,
+            max_files,
+        }
+    }
+
+    pub fn with_max_total_bytes(mut self, max_total_bytes: u64) -> Self {
+        self.max_total_bytes = max_total_bytes;
+        self
+    }
+
+    pub fn with_max_files(mut self, max_files: usize) -> Self {
+        self.max_files = max_files;
+        self
+    }
+}
+
+impl Default for SessionAutoArtifactQuota {
+    fn default() -> Self {
+        Self {
+            max_total_bytes: Self::DEFAULT_MAX_TOTAL_BYTES,
+            max_files: Self::DEFAULT_MAX_FILES,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ArtifactChunk {
     pub metadata: ArtifactMetadata,
@@ -126,6 +167,67 @@ pub trait ArtifactStore: Send + Sync {
         id: &ArtifactId,
         cancellation: CancellationToken,
     ) -> Result<(), ArtifactError>;
+    /// Publish an explicitly requested file artifact. The default is
+    /// [`Self::put`]; stores overriding it keep the same atomicity contract.
+    async fn put_file(
+        &self,
+        bytes: Vec<u8>,
+        cancellation: CancellationToken,
+    ) -> Result<ArtifactMetadata, ArtifactError> {
+        self.put(bytes, cancellation).await
+    }
+    /// Publish an automatic overflow artifact owned by `session` under a
+    /// per-session FIFO quota (default 64 MiB / 64 files).
+    ///
+    /// Default behavior for stores without session-aware retention: this
+    /// delegates to [`Self::put`] and does not attach the artifact to the
+    /// session, check that the session exists, or enforce the quota. Callers
+    /// must explicitly attach the returned artifact through
+    /// `SessionLifecycleStore::attach_artifact(session, id, true)` and remain
+    /// responsible for their own retention policy. Session-aware stores (the
+    /// local SQLite store) validate that `session` exists and is not deleted,
+    /// record ownership and enforce the FIFO quota in one transaction.
+    async fn put_auto_overflow(
+        &self,
+        bytes: Vec<u8>,
+        _session: &str,
+        _quota: SessionAutoArtifactQuota,
+        cancellation: CancellationToken,
+    ) -> Result<ArtifactMetadata, ArtifactError> {
+        self.put(bytes, cancellation).await
+    }
+    /// Publish an explicitly requested file artifact from a filesystem path.
+    ///
+    /// Default behavior reads the path into memory and delegates to
+    /// [`Self::put_file`]. Stores that can stream should override this so the
+    /// source bytes never have to fit in memory.
+    async fn put_file_path(
+        &self,
+        path: &Path,
+        cancellation: CancellationToken,
+    ) -> Result<ArtifactMetadata, ArtifactError> {
+        let bytes = std::fs::read(path)?;
+        self.put_file(bytes, cancellation).await
+    }
+    /// Publish a session-scoped automatic overflow artifact from a filesystem
+    /// path under the per-session FIFO quota.
+    ///
+    /// Default behavior reads the path into memory and delegates to
+    /// [`Self::put_auto_overflow`]: it only stores the bytes and does **not**
+    /// attach the artifact, validate the session or enforce the quota. Callers
+    /// must attach the returned artifact through
+    /// `SessionLifecycleStore::attach_artifact(session, id, true)`.
+    async fn put_auto_overflow_file(
+        &self,
+        path: &Path,
+        session: &str,
+        quota: SessionAutoArtifactQuota,
+        cancellation: CancellationToken,
+    ) -> Result<ArtifactMetadata, ArtifactError> {
+        let bytes = std::fs::read(path)?;
+        self.put_auto_overflow(bytes, session, quota, cancellation)
+            .await
+    }
 }
 
 /// The unique artifact-store service belongs with the storage contract, not a

@@ -302,10 +302,13 @@ impl ModelExecutionEngine {
                 .fetch_max(state.child_runs, std::sync::atomic::Ordering::AcqRel);
             context.revoke_tools(&state.revoked_tools.iter().cloned().collect::<Vec<_>>())?;
             for binding in tools.by_name.values_mut() {
-                binding.exposed = (tools.gateway
-                    && (is_gateway_descriptor(&binding.descriptor)
-                        || tools.native_ids.contains(&binding.descriptor.id)))
-                    || state.visible_tools.contains(&binding.descriptor.id);
+                // Hidden legacy aliases stay undiscoverable even if an old
+                // checkpoint recorded their historical ID as visible.
+                binding.exposed = !binding.legacy_alias
+                    && ((tools.gateway
+                        && (is_gateway_descriptor(&binding.descriptor)
+                            || tools.native_ids.contains(&binding.descriptor.id)))
+                        || state.visible_tools.contains(&binding.descriptor.id));
             }
             tools.refresh_gateway_search();
             let mut incoming = request.clone();
@@ -335,10 +338,11 @@ impl ModelExecutionEngine {
             }
             let resumed = apply_resume(&incoming, &mut state, &checkpoint, &mut records, &tools);
             for binding in tools.by_name.values_mut() {
-                binding.exposed = (tools.gateway
-                    && (is_gateway_descriptor(&binding.descriptor)
-                        || tools.native_ids.contains(&binding.descriptor.id)))
-                    || state.visible_tools.contains(&binding.descriptor.id);
+                binding.exposed = !binding.legacy_alias
+                    && ((tools.gateway
+                        && (is_gateway_descriptor(&binding.descriptor)
+                            || tools.native_ids.contains(&binding.descriptor.id)))
+                        || state.visible_tools.contains(&binding.descriptor.id));
             }
             tools.refresh_gateway_search();
             context.revoke_tools(&state.revoked_tools.iter().cloned().collect::<Vec<_>>())?;
@@ -667,6 +671,254 @@ fn delta_since(head: &RunRecords, next: &RunRecords) -> RunCommitDelta {
     }
 }
 
+/// Enforce the batch and per-turn model-visible output budgets over the
+/// current tool step, updating execution states to the budgeted outputs.
+///
+/// Runs only when the step is fully finished or the run is terminal: at that
+/// point every top-level result is known and the greedy "largest first"
+/// downgrade is computed once, so repeated saves are idempotent and never
+/// write duplicate artifacts. `model_results`, `result_events`,
+/// `interrupted_results`, batch snapshots and the durable records all read the
+/// same execution states afterwards. Returns whether any output changed.
+async fn enforce_tool_step_budget(
+    executions: &mut [ToolExecution],
+    records: &mut RunRecords,
+    guard: Option<Arc<dyn ToolOutputBudgetGuard>>,
+    session_id: &str,
+    terminal: bool,
+) -> Result<bool, AgentError> {
+    if executions.is_empty() {
+        return Ok(false);
+    }
+    let all_finished = executions
+        .iter()
+        .all(|execution| matches!(execution.state, ToolExecutionState::Finished(_)));
+    if !all_finished && !terminal {
+        return Ok(false);
+    }
+    // Hosts may configure custom budgets on the installed guard; without a
+    // guard the defaults apply.
+    let batch_budget = guard
+        .as_ref()
+        .map_or_else(BatchOutputBudget::default, |guard| {
+            guard.batch_output_budget()
+        });
+    let turn_budget = guard
+        .as_ref()
+        .map_or_else(TurnOutputBudget::default, |guard| {
+            guard.turn_output_budget()
+        });
+    // A fresh token: budget enforcement also has to finish while the run is
+    // being cancelled so its durable terminal output is already bounded.
+    let cancellation = CancellationToken::new();
+    let mut changed = false;
+
+    if let Some(guard) = &guard {
+        // Same offloader the tool middleware uses, applied at the loop level so
+        // a step that bypassed middleware still gets bounded atomic outputs.
+        let atomic: Vec<usize> = executions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, execution)| {
+                (execution.batch_item.is_none()
+                    && matches!(execution.state, ToolExecutionState::Finished(_)))
+                .then_some(index)
+            })
+            .collect();
+        for index in atomic {
+            // Bounded `session_file_read` pages are requested explicitly and
+            // must be delivered whole; skip only the per-tool re-offload for
+            // the trusted reader identity (they still count in the turn
+            // budget and structural safety net below).
+            if is_session_file_read_tool(&executions[index].tool_id) {
+                continue;
+            }
+            let ToolExecutionState::Finished(output) = &executions[index].state else {
+                continue;
+            };
+            let budgeted = guard
+                .offload_model_output(output.clone(), session_id, cancellation.clone())
+                .await?;
+            if &budgeted != output {
+                executions[index].state = ToolExecutionState::Finished(budgeted);
+                changed = true;
+            }
+        }
+    } else {
+        // Graceful fallback without an installed guard: bound an oversized
+        // atomic output structurally (same 64 KiB per-output budget as the
+        // offloader threshold) so no path silently skips the budget. A real
+        // guard replaces this with lossless `offloaded_output` artifacts.
+        for execution in executions.iter_mut() {
+            if execution.batch_item.is_some() {
+                continue;
+            }
+            if is_session_file_read_tool(&execution.tool_id) {
+                continue;
+            }
+            let ToolExecutionState::Finished(output) = &execution.state else {
+                continue;
+            };
+            if model_output_bytes(output, false) <= batch_budget.max_bytes {
+                continue;
+            }
+            if let Some(compacted) = compact_turn_outputs(
+                vec![output.clone()],
+                &[false],
+                &TurnOutputBudget::new(batch_budget.max_bytes),
+            )
+            .pop()
+                && &compacted != output
+            {
+                execution.state = ToolExecutionState::Finished(compacted);
+                changed = true;
+            }
+        }
+    }
+
+    // 1. Batch budget, one batch parent at a time.
+    let groups = tool_batches::top_level_outputs(executions, terminal);
+    for group in &groups {
+        if !group.batch || model_output_bytes(&group.output, true) <= batch_budget.max_bytes {
+            continue;
+        }
+        let budgeted = match &guard {
+            Some(guard) => match guard
+                .enforce_batch_budget(
+                    group.output.clone(),
+                    &batch_budget,
+                    session_id,
+                    cancellation.clone(),
+                )
+                .await
+            {
+                Ok(output) => output,
+                // A guard that cannot shrink its minimum envelope further
+                // is repaired structurally instead of aborting the step.
+                Err(error) if is_budget_shrink_error(&error) => {
+                    compact_batch_output(group.output.clone(), &batch_budget)
+                }
+                Err(error) => return Err(error),
+            },
+            None => compact_batch_output(group.output.clone(), &batch_budget),
+        };
+        // Even a best-effort guard result must not leave a batch over budget
+        // while pure structural compaction can still bound it.
+        let budgeted = if model_output_bytes(&budgeted, true) > batch_budget.max_bytes {
+            compact_batch_output(budgeted, &batch_budget)
+        } else {
+            budgeted
+        };
+        if tool_batches::apply_budgeted_batch(executions, group.invocation_id, &budgeted) {
+            changed = true;
+        }
+    }
+
+    // 2. Per-turn budget over the independent top-level outputs of this step.
+    // Reader pages are included: multiple pages in one step are bounded by
+    // largest-first downgrades, never exempted wholesale.
+    let groups = tool_batches::top_level_outputs(executions, terminal);
+    let outputs: Vec<ToolOutput> = groups.iter().map(|group| group.output.clone()).collect();
+    let flags: Vec<bool> = groups.iter().map(|group| group.batch).collect();
+    let total = |outputs: &[ToolOutput], flags: &[bool]| {
+        outputs
+            .iter()
+            .zip(flags)
+            .fold(0usize, |sum, (output, batch)| {
+                sum.saturating_add(model_output_bytes(output, *batch))
+            })
+    };
+    if total(&outputs, &flags) > turn_budget.max_bytes {
+        let rewritten = match &guard {
+            Some(guard) => match guard
+                .enforce_turn_budget(
+                    outputs.clone(),
+                    &flags,
+                    &turn_budget,
+                    session_id,
+                    cancellation.clone(),
+                )
+                .await
+            {
+                Ok(outputs) => Some(outputs),
+                // Shrink impossibility is repaired by the structural safety
+                // net below; genuine storage/serialization errors surface.
+                Err(error) if is_budget_shrink_error(&error) => None,
+                Err(error) => return Err(error),
+            },
+            None => Some(compact_turn_outputs(outputs, &flags, &turn_budget)),
+        };
+        if let Some(rewritten) = rewritten {
+            changed |= apply_top_level_outputs(executions, &groups, rewritten);
+        }
+    }
+
+    // 3. Safety net: whatever the guard returned, the derived step total must
+    // fit the turn budget. Any residual overshoot (or a guard missing/buggy) is
+    // repaired with pure structural compaction, never silently ignored.
+    for _ in 0..8 {
+        let groups = tool_batches::top_level_outputs(executions, terminal);
+        let outputs: Vec<ToolOutput> = groups.iter().map(|group| group.output.clone()).collect();
+        let flags: Vec<bool> = groups.iter().map(|group| group.batch).collect();
+        if total(&outputs, &flags) <= turn_budget.max_bytes {
+            break;
+        }
+        let rewritten = compact_turn_outputs(outputs, &flags, &turn_budget);
+        if !apply_top_level_outputs(executions, &groups, rewritten) {
+            break;
+        }
+        changed = true;
+    }
+
+    if changed {
+        // Cached model results and finalized parent records were derived from
+        // the pre-budget outputs; let `update_history` rebuild them from the
+        // budgeted execution states.
+        let groups = tool_batches::top_level_outputs(executions, terminal);
+        for group in &groups {
+            if let Some(record) = records.tool_call_mut(group.invocation_id) {
+                record.model_result = None;
+                if group.batch {
+                    // `update_batch_history` skips finalized parents; reopen it
+                    // so the parent record is recomputed from budgeted children.
+                    record.record.is_error = None;
+                }
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Write budgeted top-level outputs back onto their executions. Batch parents
+/// must be `tool_batch_output`-shaped so their items map onto the item
+/// executions; a non-decomposable batch preview is left for the structural
+/// safety net to compact instead.
+fn apply_top_level_outputs(
+    executions: &mut [ToolExecution],
+    groups: &[tool_batches::TopLevelOutput],
+    rewritten: Vec<ToolOutput>,
+) -> bool {
+    let mut changed = false;
+    for (group, output) in groups.iter().zip(rewritten) {
+        if output == group.output {
+            continue;
+        }
+        if group.batch {
+            if tool_batches::apply_budgeted_batch(executions, group.invocation_id, &output) {
+                changed = true;
+            }
+        } else if let Some(execution) = executions
+            .iter_mut()
+            .find(|execution| execution.invocation_id == group.invocation_id)
+            && matches!(execution.state, ToolExecutionState::Finished(_))
+        {
+            execution.state = ToolExecutionState::Finished(output);
+            changed = true;
+        }
+    }
+    changed
+}
+
 struct ModelExecutionRuntime<'a> {
     // One authority for this lease, shared by every model/tool stage and any
     // retained child-accounting context. Phase-local snapshots can go stale.
@@ -723,11 +975,22 @@ impl ModelExecutionRuntime<'_> {
             ..
         } = &self.state.cursor
         {
+            // A tool step is final only once every top-level call has settled
+            // (or the run has stopped). Until then results stay provisional:
+            // a committed row with `is_error: Some` is immutable, so the
+            // budget pass on the final save could not rewrite it. `is_error`
+            // (and therefore model_result) is therefore written only for a
+            // complete step; content may be provisionally projected meanwhile.
+            let terminal = self.checkpoint.status.is_terminal();
+            let step_complete = terminal
+                || executions
+                    .iter()
+                    .all(|e| matches!(e.state, ToolExecutionState::Finished(_)));
             tool_batches::update_batch_history(
                 executions,
                 &mut self.records.tool_calls,
                 now,
-                self.checkpoint.status.is_terminal(),
+                step_complete,
             );
             for execution in executions {
                 let Some(record) = self
@@ -755,7 +1018,9 @@ impl ModelExecutionRuntime<'_> {
                         let presented = output.for_presentation();
                         record.content = history_content(&presented.content);
                         record.structured = presented.structured;
-                        record.is_error = Some(presented.is_error);
+                        if step_complete {
+                            record.is_error = Some(presented.is_error);
+                        }
                         record.result_reference = output.result_reference.as_ref().map(|r| {
                             HistoryContentBlock::Resource {
                                 uri: r.uri.clone(),
@@ -944,6 +1209,24 @@ impl ModelExecutionRuntime<'_> {
         {
             *is_error = output.is_error;
         }
+        // Apply batch/per-turn output budgets before any projection: execution
+        // states are updated in place so the model message, live events and
+        // durable parent record all derive the same budgeted outputs.
+        {
+            let terminal = self.checkpoint.status.is_terminal();
+            let session_id = self.checkpoint.session_id.clone();
+            let guard = self.services.tool_output_budget.clone();
+            if let ReactCursor::Tools { executions, .. } = &mut self.state.cursor {
+                enforce_tool_step_budget(
+                    executions,
+                    &mut self.records,
+                    guard,
+                    &session_id,
+                    terminal,
+                )
+                .await?;
+            }
+        }
         self.update_history();
         if self.checkpoint.status.is_terminal() {
             self.state.interactions.clear();
@@ -1018,9 +1301,19 @@ impl ModelExecutionRuntime<'_> {
                 ..
             } = &self.state.cursor
         {
-            for event in
-                tool_batches::batch_snapshot_events(assistant, executions, &self.records.history())
-            {
+            let snapshot_budget = self
+                .services
+                .tool_output_budget
+                .as_ref()
+                .map_or_else(BatchOutputBudget::default, |guard| {
+                    guard.batch_output_budget()
+                });
+            for event in tool_batches::batch_snapshot_events(
+                assistant,
+                executions,
+                &self.records.history(),
+                &snapshot_budget,
+            ) {
                 if let OutputEvent::ActivitySnapshot { id, content, .. } = &event {
                     if self.published_batch_snapshots.get(id) == Some(content) {
                         continue;
@@ -1341,6 +1634,8 @@ impl ModelExecutionRuntime<'_> {
                         {
                             let binding = self.tools.by_name.get(&call.call_name).filter(|b| {
                                 descriptors.iter().any(|d| d.id == b.descriptor.id)
+                                    || (b.legacy_alias
+                                        && !self.context.is_tool_revoked(&b.descriptor.id))
                                     || (self.state.request.limits.allow_unexposed_tools
                                         && !self.context.is_tool_revoked(&b.descriptor.id))
                             });
@@ -1359,6 +1654,7 @@ impl ModelExecutionRuntime<'_> {
                                     Ok(envelope) => {
                                         match self.tools.by_name.get(&envelope.tool).filter(|b| {
                                             (b.exposed
+                                                || b.legacy_alias
                                                 || self.state.request.limits.allow_unexposed_tools)
                                                 && !self.context.is_tool_revoked(&b.descriptor.id)
                                         }) {
@@ -1436,6 +1732,8 @@ impl ModelExecutionRuntime<'_> {
                                 via_gateway,
                                 batch_item: batch_item.clone(),
                                 preparation: None,
+                                batch_file_ref: None,
+                                batch_retrieval_hint: None,
                             });
                         }
                         self.state.tool_calls += admitted;
@@ -1544,7 +1842,7 @@ impl ModelExecutionRuntime<'_> {
                 .by_name
                 .get(&execution.call.call_name)
                 .filter(|b| {
-                    (b.exposed || self.state.request.limits.allow_unexposed_tools)
+                    (b.exposed || b.legacy_alias || self.state.request.limits.allow_unexposed_tools)
                         && !self.context.is_tool_revoked(&b.descriptor.id)
                         && b.descriptor == execution.descriptor
                 });

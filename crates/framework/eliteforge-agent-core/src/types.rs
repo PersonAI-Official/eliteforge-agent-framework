@@ -1394,6 +1394,12 @@ pub struct ToolBinding {
     pub descriptor: ToolDescriptor,
     pub executor: Arc<dyn Tool>,
     pub exposed: bool,
+    /// Hidden legacy alias: never advertised in descriptors, gateway search,
+    /// schema lookup or native whitelists, yet explicitly callable by its
+    /// historical call name. Only bindings marked here (via
+    /// [`ToolBinding::hidden_legacy`]) bypass the exposure check; every other
+    /// hidden tool keeps requiring `allow_unexposed_tools`.
+    pub legacy_alias: bool,
     /// Tools run serially unless the host explicitly opts in to parallel calls.
     pub parallel_safe: bool,
     /// Optional opaque host capability-group id. The
@@ -1413,6 +1419,7 @@ impl ToolBinding {
             descriptor,
             executor: Arc::new(executor),
             exposed: true,
+            legacy_alias: false,
             parallel_safe: false,
             domain_code: None,
             category: None,
@@ -1442,6 +1449,14 @@ impl ToolBinding {
     }
     pub fn hidden(mut self) -> Self {
         self.exposed = false;
+        self
+    }
+    /// Hide this binding from discovery while keeping it callable as a legacy
+    /// alias under its historical call name. It never enters descriptors,
+    /// gateway search/schema, or the native whitelist.
+    pub fn hidden_legacy(mut self) -> Self {
+        self.exposed = false;
+        self.legacy_alias = true;
         self
     }
     pub fn parallel_safe(mut self) -> Self {
@@ -1531,6 +1546,9 @@ pub struct AgentServices {
     pub long_term_memory: Option<Arc<dyn crate::LongTermMemory>>,
     pub state: Option<Arc<dyn crate::StateStore>>,
     pub tool_policy: Vec<Arc<dyn crate::ToolPolicy>>,
+    /// Batch/per-turn model-visible output budget guard installed by the
+    /// context/artifact layer. `None` falls back to structural compaction.
+    pub tool_output_budget: Option<Arc<dyn crate::ToolOutputBudgetGuard>>,
     pub tools: Vec<Arc<dyn ToolProvider>>,
     pub context_sources: Vec<Arc<dyn crate::ContextContributor>>,
 }

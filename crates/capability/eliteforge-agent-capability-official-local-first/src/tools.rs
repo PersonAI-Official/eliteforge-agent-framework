@@ -13,9 +13,14 @@ pub use eliteforge_agent_official_plugin_tools_mcp::{
 };
 
 pub use eliteforge_agent_context::{
-    DEFAULT_ARTIFACT_READ_CALL_NAME, DEFAULT_ARTIFACT_READ_TOOL_ID, TOOL_OUTPUT_OFFLOAD_PLUGIN_ID,
-    ToolOutputOffloadConfig, ToolOutputOffloadPlugin,
+    ArtifactChunk, ArtifactError, ArtifactId, ArtifactMetadata, ArtifactStore, ArtifactStorePlugin,
+    ArtifactStoreService, AuthorizedArtifactSessions, DEFAULT_ARTIFACT_READ_CALL_NAME,
+    DEFAULT_ARTIFACT_READ_TOOL_ID, DEFAULT_OFFLOAD_MAX_TOKENS, DEFAULT_SESSION_FILE_READ_CALL_NAME,
+    DEFAULT_SESSION_FILE_READ_MAX_BYTES, DEFAULT_SESSION_FILE_READ_TOOL_ID,
+    MAX_SESSION_FILE_READ_MAX_BYTES, SessionAutoArtifactQuota, TOOL_OUTPUT_OFFLOAD_PLUGIN_ID,
+    ToolOutputOffloadConfig, ToolOutputOffloadPlugin, approximate_token_count,
 };
+pub use eliteforge_agent_core::{SessionLifecycleStore, SessionLifecycleStoreService};
 #[cfg(feature = "discovery")]
 pub use eliteforge_agent_official_plugin_tools_discovery::ToolDiscoveryPlugin;
 #[cfg(feature = "media")]
@@ -128,7 +133,9 @@ pub fn media_tools_pack(config: MediaToolsConfig) -> CapabilityPackBuilder<()> {
 }
 
 /// Automatic tool output offloading (`64 KiB` text threshold, `0` base64 media threshold),
-/// `artifact_read`, `ArtifactMediaResolver`, and lazy `MediaHydrator`.
+/// the unified `session_file_read` tool (with hidden legacy `artifact_read` alias),
+/// `ArtifactMediaResolver`, lazy `MediaHydrator`, and the deferred
+/// `ToolOutputBudgetService` used by batch/per-turn budgets.
 pub fn tool_output_offload_pack(config: ToolOutputOffloadConfig) -> CapabilityPackBuilder<()> {
     let plugin = ToolOutputOffloadPlugin::new(config);
     CapabilityPackBuilder::new(TOOL_OUTPUT_OFFLOAD_PACK, ())

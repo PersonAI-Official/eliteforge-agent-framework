@@ -40,8 +40,8 @@ pub use summary::{SqliteSummaryStore, SummaryStoreOptions};
 use async_trait::async_trait;
 pub use eliteforge_agent_context_contracts::{
     ArtifactChunk, ArtifactError, ArtifactId, ArtifactMetadata, ArtifactStore, ArtifactStorePlugin,
-    ArtifactStoreService, ConversationSummary, SummaryKey, SummaryStore, SummaryStorePlugin,
-    SummaryStoreService, VersionedSummary,
+    ArtifactStoreService, ConversationSummary, SessionAutoArtifactQuota, SummaryKey, SummaryStore,
+    SummaryStorePlugin, SummaryStoreService, VersionedSummary,
 };
 use eliteforge_agent_core::*;
 pub use eliteforge_agent_core::{

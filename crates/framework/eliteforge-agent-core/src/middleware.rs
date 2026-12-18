@@ -734,7 +734,44 @@ impl ToolInvoker {
                 };
                 outputs.push(crate::ToolBatchItemResult::finished(identity, &output));
             }
-            return Ok(crate::tool_batch_output(outputs));
+            // The direct-batch branch returns before middleware, so it must
+            // apply the same batch output budget itself; otherwise a direct
+            // batch execution would be the one path that bypasses the budget.
+            let guard = context
+                .extensions
+                .get::<crate::ScopedAgentServices>()
+                .and_then(|services| services.0.tool_output_budget.clone());
+            let budget = guard
+                .as_ref()
+                .map_or_else(crate::BatchOutputBudget::default, |guard| {
+                    guard.batch_output_budget()
+                });
+            let mut batch_output = crate::tool_batch_output(outputs);
+            if let Some(guard) = guard {
+                match guard
+                    .enforce_batch_budget(
+                        batch_output.clone(),
+                        &budget,
+                        context.session_id.as_str(),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                {
+                    Ok(budgeted) => batch_output = budgeted,
+                    // Shrink impossibility is repaired structurally below;
+                    // genuine offload/storage errors still surface.
+                    Err(error) if crate::is_budget_shrink_error(&error) => {
+                        batch_output = crate::compact_batch_output(batch_output, &budget);
+                    }
+                    Err(error) => return Err(ToolError::Failed(error.to_string())),
+                }
+            } else {
+                batch_output = crate::compact_batch_output(batch_output, &budget);
+            }
+            if crate::model_output_bytes(&batch_output, true) > budget.max_bytes {
+                batch_output = crate::compact_batch_output(batch_output, &budget);
+            }
+            return Ok(batch_output);
         }
         let run_scoped = binding.descriptor.timeout_scope == crate::ToolTimeoutScope::Run;
         if context.is_tool_revoked(&binding.descriptor.id) {

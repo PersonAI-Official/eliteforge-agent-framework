@@ -69,6 +69,7 @@ mod telemetry;
 pub use budget::UsagePermit;
 pub use telemetry::*;
 pub use tokens::*;
+pub use tokio_util::sync::CancellationToken;
 pub use tool_gateway::*;
 pub use transaction::*;
 pub use types::*;

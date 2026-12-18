@@ -24,14 +24,19 @@ const MAX_RETAINED_TASKS: usize = 256;
 pub(crate) const MAX_READ_WAIT: Duration = Duration::from_secs(10);
 pub(crate) const MAX_READ_BYTES: usize = 64 * 1024;
 pub(crate) const INITIAL_READ_BYTES: usize = 16 * 1024;
+pub(crate) const HEAD_PREVIEW_BYTES: usize = 4 * 1024;
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 const MAX_INPUT_BYTES: usize = 64 * 1024;
+const MAX_ECHO_FIELD_BYTES: usize = 512;
+const MAX_ECHO_TOTAL_ARGS_BYTES: usize = 1024;
 type InputControl = Arc<Mutex<Option<mpsc::Sender<InputMessage>>>>;
 
 pub(crate) struct CommandRequest {
+    pub task_id: String,
     pub capture: Option<(crate::CommandOutputFile, crate::CommandOutputFile)>,
     pub capture_only_if_overflow: bool,
+    pub auto_capture_threshold_bytes: usize,
     pub session_id: String,
     pub command: String,
     pub display_command: Option<String>,
@@ -45,6 +50,87 @@ pub(crate) struct CommandRequest {
     pub tty: bool,
     pub rows: u16,
     pub cols: u16,
+}
+
+/// Generate a command task id. Callers generate this before opening output
+/// captures so hosts can derive a stable explicit-capture file name from it.
+pub(crate) fn new_task_id() -> String {
+    format!("cmd-{}", Uuid::new_v4())
+}
+
+/// Echo-truncate one `command` / `args` field. The prefix is kept on whole
+/// UTF-8 scalars and an explicit omission marker is appended; the result is
+/// always within `max_bytes` (very small caps fall back to a plain boundary
+/// cut because even the marker would not fit).
+fn bounded_echo_string(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_owned();
+    }
+    if max_bytes == 0 {
+        return String::new();
+    }
+    // Reserve room for the widest omission count this value could produce;
+    // the actual count never exceeds `value.len()`.
+    let suffix_reserve = format!("…[{} bytes omitted]", value.len()).len();
+    if max_bytes <= suffix_reserve {
+        let mut end = max_bytes;
+        while end > 0 && !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        return value[..end].to_owned();
+    }
+    let mut end = max_bytes - suffix_reserve;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let omitted = value.len() - end;
+    format!("{}…[{omitted} bytes omitted]", &value[..end])
+}
+
+/// Echo-truncate the whole `args` list: each field is capped at
+/// [`MAX_ECHO_FIELD_BYTES`] and the concatenated echoes at
+/// [`MAX_ECHO_TOTAL_ARGS_BYTES`]. Arguments past the remaining budget collapse
+/// into one `…[N more args, M bytes omitted]` entry.
+fn bounded_echo_args(args: &[String]) -> Vec<String> {
+    let bounded: Vec<String> = args
+        .iter()
+        .map(|arg| bounded_echo_string(arg, MAX_ECHO_FIELD_BYTES))
+        .collect();
+    let total: usize = bounded.iter().map(String::len).sum();
+    if total <= MAX_ECHO_TOTAL_ARGS_BYTES {
+        return bounded;
+    }
+    let mut omitted_bytes = vec![0usize; args.len() + 1];
+    for index in (0..args.len()).rev() {
+        omitted_bytes[index] = omitted_bytes[index + 1].saturating_add(args[index].len());
+    }
+    let mut kept_bytes = vec![0usize; bounded.len() + 1];
+    for index in 0..bounded.len() {
+        kept_bytes[index + 1] = kept_bytes[index].saturating_add(bounded[index].len());
+    }
+    for kept in (0..args.len()).rev() {
+        let marker = format!(
+            "…[{} more args, {} bytes omitted]",
+            args.len() - kept,
+            omitted_bytes[kept]
+        );
+        if kept_bytes[kept].saturating_add(marker.len()) <= MAX_ECHO_TOTAL_ARGS_BYTES {
+            let mut echoed = bounded[..kept].to_vec();
+            echoed.push(marker);
+            return echoed;
+        }
+    }
+    // Absurdly long counts can make the marker itself exceed the cap.
+    let marker = format!(
+        "…[{} more args, {} bytes omitted]",
+        args.len(),
+        omitted_bytes[0]
+    );
+    let mut end = MAX_ECHO_TOTAL_ARGS_BYTES.min(marker.len());
+    while end > 0 && !marker.is_char_boundary(end) {
+        end -= 1;
+    }
+    vec![marker[..end].to_owned()]
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -421,10 +507,12 @@ impl CommandTaskManager {
         let stdout_buffer = Arc::new(Mutex::new(BoundedOutput::new(
             stdout_capture,
             request.capture_only_if_overflow,
+            request.auto_capture_threshold_bytes as u64,
         )));
         let stderr_buffer = Arc::new(Mutex::new(BoundedOutput::new(
             stderr_capture,
             request.capture_only_if_overflow,
+            request.auto_capture_threshold_bytes as u64,
         )));
         if request.tty {
             lock(&stderr_buffer).finish(CaptureStatus::Eof, None);
@@ -436,7 +524,11 @@ impl CommandTaskManager {
             output_limit,
             changes_tx.clone(),
         )?;
-        let task_id = format!("cmd-{}", Uuid::new_v4());
+        let task_id = if request.task_id.is_empty() {
+            new_task_id()
+        } else {
+            request.task_id.clone()
+        };
         let display_command = request
             .display_command
             .unwrap_or_else(|| request.command.clone());
@@ -661,8 +753,8 @@ impl CommandTask {
         let state = self.state_tx.borrow().clone();
         CommandSummary {
             task_id: self.task_id.clone(),
-            command: self.command.clone(),
-            args: self.args.clone(),
+            command: bounded_echo_string(&self.command, MAX_ECHO_FIELD_BYTES),
+            args: bounded_echo_args(&self.args),
             cwd: self.cwd.as_ref().map(|p| p.display().to_string()),
             tty: self.tty,
             pid: self.pid,
@@ -777,6 +869,39 @@ impl CommandTask {
         true
     }
 
+    /// Initial `command_exec` preview.
+    ///
+    /// A command that already ended and produced more than
+    /// [`INITIAL_READ_BYTES`] returns a Head + Tail preview: `headPreview`
+    /// (the first up to [`HEAD_PREVIEW_BYTES`]) plus `content` as the retained
+    /// tail (the last up to 12 KiB of the 64 KiB ring window), never
+    /// overlapping and together within [`INITIAL_READ_BYTES`]. Cursor reads
+    /// stay authoritative: a follow-up read with a non-zero cursor starts at
+    /// that cursor (clamped to the earliest retained byte), and cursor `0`
+    /// restarts from the earliest retained byte of the ring.
+    pub(crate) fn initial_view(&self) -> CommandTaskOutput {
+        let state = self.state_tx.borrow().clone();
+        let terminal = state.status.is_terminal();
+        let stdout = lock(&self.stdout).first_page(terminal, INITIAL_READ_BYTES);
+        let stderr = lock(&self.stderr).first_page(terminal, INITIAL_READ_BYTES);
+        CommandTaskOutput {
+            task_id: self.task_id.clone(),
+            status: state.status,
+            command: bounded_echo_string(&self.command, MAX_ECHO_FIELD_BYTES),
+            args: bounded_echo_args(&self.args),
+            cwd: self.cwd.as_ref().map(|path| path.display().to_string()),
+            success: state.success,
+            exit_code: state.exit_code,
+            error: state.error.clone(),
+            stdout,
+            stderr,
+            stop_requested: None,
+            tty: self.tty,
+            pid: self.pid,
+            stdin_open: self.stdin_open(),
+        }
+    }
+
     pub fn view(
         &self,
         stdout_cursor: u64,
@@ -789,8 +914,8 @@ impl CommandTask {
         CommandTaskOutput {
             task_id: self.task_id.clone(),
             status: state.status,
-            command: self.command.clone(),
-            args: self.args.clone(),
+            command: bounded_echo_string(&self.command, MAX_ECHO_FIELD_BYTES),
+            args: bounded_echo_args(&self.args),
             cwd: self.cwd.as_ref().map(|path| path.display().to_string()),
             success: state.success,
             exit_code: state.exit_code,
@@ -805,28 +930,34 @@ impl CommandTask {
     }
 
     pub(crate) fn completion_summary(&self) -> Option<serde_json::Value> {
-        let tail_bytes = INITIAL_READ_BYTES as u64;
-        let stdout_end = lock(&self.stdout).end_cursor;
-        let stderr_end = lock(&self.stderr).end_cursor;
-        let stdout_start = stdout_end.saturating_sub(tail_bytes);
-        let stderr_start = stderr_end.saturating_sub(tail_bytes);
-        let output = self.view(stdout_start, stderr_start, INITIAL_READ_BYTES);
-        Some(serde_json::json!({
-            "taskId": output.task_id,
-            "status": output.status,
-            "exitCode": output.exit_code,
-            "error": output.error,
-            "stdoutBytes": output.stdout.end_cursor,
-            "stderrBytes": output.stderr.end_cursor,
-            "stdoutTruncated": stdout_start > 0,
-            "stderrTruncated": stderr_start > 0,
-            "stdoutCaptureStatus": output.stdout.capture_status,
-            "stderrCaptureStatus": output.stderr.capture_status,
-            "stdoutTail": output.stdout.content,
-            "stderrTail": output.stderr.content,
-            "stdoutFileCapture": output.stdout.file_capture,
-            "stderrFileCapture": output.stderr.file_capture,
-        }))
+        let state = self.state_tx.borrow().clone();
+        let stdout = lock(&self.stdout).first_page(true, INITIAL_READ_BYTES);
+        let stderr = lock(&self.stderr).first_page(true, INITIAL_READ_BYTES);
+        let stdout_truncated = stdout.page_start_cursor > 0;
+        let stderr_truncated = stderr.page_start_cursor > 0;
+        let mut summary = serde_json::json!({
+            "taskId": self.task_id,
+            "status": state.status,
+            "exitCode": state.exit_code,
+            "error": state.error,
+            "stdoutBytes": stdout.end_cursor,
+            "stderrBytes": stderr.end_cursor,
+            "stdoutTruncated": stdout_truncated,
+            "stderrTruncated": stderr_truncated,
+            "stdoutCaptureStatus": stdout.capture_status,
+            "stderrCaptureStatus": stderr.capture_status,
+            "stdoutTail": stdout.content,
+            "stderrTail": stderr.content,
+            "stdoutFileCapture": stdout.file_capture,
+            "stderrFileCapture": stderr.file_capture,
+        });
+        if let Some(head) = stdout.head_preview {
+            summary["stdoutHead"] = serde_json::Value::String(head);
+        }
+        if let Some(head) = stderr.head_preview {
+            summary["stderrHead"] = serde_json::Value::String(head);
+        }
+        Some(summary)
     }
 }
 
@@ -950,11 +1081,29 @@ struct FileCaptureMetadata {
     status: &'static str,
     captured_bytes: u64,
     max_bytes: u64,
+    /// True when capture stopped at maxBytes before the stream ended
+    /// (`status == "limit_exceeded"`).
+    truncated: bool,
+    /// Bytes durably handed to the host writer; always equals capturedBytes.
+    saved_bytes: u64,
     file_ref: Option<serde_json::Value>,
+    /// Present only when `fileRef` exists: how to fetch the captured bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retrieval_hint: Option<serde_json::Value>,
     error: Option<String>,
 }
 
+impl FileCaptureMetadata {
+    fn sync(&mut self) {
+        self.truncated = self.status == "limit_exceeded";
+        self.saved_bytes = self.captured_bytes;
+    }
+}
+
 struct BoundedOutput {
+    /// First [`HEAD_PREVIEW_BYTES`] of the stream, never evicted by the tail
+    /// ring. Used only for the terminal Head + Tail initial preview.
+    head: Vec<u8>,
     bytes: VecDeque<u8>,
     end_cursor: u64,
     capture_status: CaptureStatus,
@@ -962,17 +1111,41 @@ struct BoundedOutput {
     file: Option<crate::CommandOutputFile>,
     file_capture: Option<FileCaptureMetadata>,
     publish_only_if_overflow: bool,
+    overflow_threshold_bytes: u64,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutputPage {
     pub content: String,
+    /// Head preview from byte 0 on a truncated terminal initial page.
+    /// Omitted when the full stream fits in the initial page or on cursor reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_preview: Option<String>,
+    /// Raw byte span from byte 0 covered by `headPreview`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_preview_bytes: Option<usize>,
     pub page_start_cursor: u64,
     pub next_cursor: u64,
     pub end_cursor: u64,
     pub has_more: bool,
+    /// Bytes irreversibly lost to ring-buffer eviction since the requested
+    /// cursor: `retainedStart - requestedCursor` (0 when the cursor is still
+    /// retained). Buffered bytes skipped by `omittedPrefixBytes` are NOT
+    /// counted here because they can still be read with a smaller cursor.
     pub dropped_bytes: u64,
+    /// Buffered bytes before `pageStartCursor`, always
+    /// `pageStartCursor - retainedStart`. On a terminal Head + Tail preview
+    /// this includes the prefix already shown by `headPreview`; it can also
+    /// cover up to three bytes skipped when a cursor lands inside a UTF-8
+    /// scalar. 0 for ordinary page-boundary reads.
+    pub omitted_prefix_bytes: u64,
+    /// Byte span consumed by this page: `nextCursor - pageStartCursor`.
+    /// Deliberately not `content.len()`: lossy UTF-8 replacement can expand
+    /// invalid bytes, so the content length may exceed the consumed bytes.
+    pub returned_bytes: usize,
+    /// Bytes still buffered after `next_cursor`: endCursor - nextCursor.
+    pub remaining_buffered_bytes: u64,
     pub capture_status: CaptureStatus,
     pub capture_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -980,15 +1153,27 @@ pub struct OutputPage {
 }
 
 impl BoundedOutput {
-    fn new(file: Option<crate::CommandOutputFile>, publish_only_if_overflow: bool) -> Self {
-        let file_capture = file.as_ref().map(|file| FileCaptureMetadata {
-            status: "writing",
-            captured_bytes: 0,
-            max_bytes: file.max_bytes,
-            file_ref: None,
-            error: None,
+    fn new(
+        file: Option<crate::CommandOutputFile>,
+        publish_only_if_overflow: bool,
+        overflow_threshold_bytes: u64,
+    ) -> Self {
+        let file_capture = file.as_ref().map(|file| {
+            let mut meta = FileCaptureMetadata {
+                status: "writing",
+                captured_bytes: 0,
+                max_bytes: file.max_bytes,
+                truncated: false,
+                saved_bytes: 0,
+                file_ref: None,
+                retrieval_hint: None,
+                error: None,
+            };
+            meta.sync();
+            meta
         });
         Self {
+            head: Vec::new(),
             bytes: VecDeque::new(),
             end_cursor: 0,
             capture_status: CaptureStatus::Running,
@@ -996,6 +1181,7 @@ impl BoundedOutput {
             file,
             file_capture,
             publish_only_if_overflow,
+            overflow_threshold_bytes,
         }
     }
 
@@ -1041,11 +1227,75 @@ impl BoundedOutput {
             if meta.status == "writing" && count < incoming.len() {
                 meta.status = "limit_exceeded";
             }
+            meta.sync();
+        }
+        // Keep the stream start for the terminal Head + Tail preview; the
+        // ring below may evict it, this fixed buffer never does.
+        if self.head.len() < HEAD_PREVIEW_BYTES {
+            let take = incoming.len().min(HEAD_PREVIEW_BYTES - self.head.len());
+            self.head.extend_from_slice(&incoming[..take]);
         }
         self.end_cursor += incoming.len() as u64;
         self.bytes.extend(incoming);
         let excess = self.bytes.len().saturating_sub(capacity);
         self.bytes.drain(..excess);
+    }
+
+    /// Initial `command_exec` page. A terminal stream larger than `max_bytes`
+    /// previews its head plus retained tail; every other read is
+    /// cursor-authoritative.
+    fn first_page(&self, terminal: bool, max_bytes: usize) -> OutputPage {
+        if terminal && self.end_cursor > max_bytes as u64 {
+            self.read_head_tail(max_bytes)
+        } else {
+            self.read(0, max_bytes)
+        }
+    }
+
+    /// Head + Tail preview: up to `max_bytes / 4` (capped at
+    /// [`HEAD_PREVIEW_BYTES`]) from byte 0 plus the last contiguous retained
+    /// bytes within the remaining budget, aligned forward to a UTF-8 scalar
+    /// boundary. The tail never overlaps the head. `pageStartCursor` is the
+    /// first byte actually included in `content`. Bytes evicted before the
+    /// retained window are `droppedBytes`; all still-buffered bytes before the
+    /// tail start are `omittedPrefixBytes = pageStartCursor - retainedStart`
+    /// (this includes the span shown by `headPreview`; they remain readable
+    /// with a smaller cursor, e.g. cursor 0).
+    fn read_head_tail(&self, max_bytes: usize) -> OutputPage {
+        let retained_start = self.end_cursor.saturating_sub(self.bytes.len() as u64);
+        let head_budget = (max_bytes / 4).min(HEAD_PREVIEW_BYTES);
+        let head_len = utf8_safe_prefix_len(&self.head[..head_budget.min(self.head.len())]);
+        let tail_budget = max_bytes.saturating_sub(head_len).max(1);
+        let mut offset = self.bytes.len().saturating_sub(tail_budget);
+        // Never let the tail run back into the head preview.
+        let min_offset = (head_len as u64).saturating_sub(retained_start) as usize;
+        offset = offset.max(min_offset);
+        while offset < self.bytes.len() && self.bytes[offset] & 0xc0 == 0x80 {
+            offset += 1;
+        }
+        let bytes: Vec<u8> = self.bytes.iter().skip(offset).copied().collect();
+        let content = String::from_utf8_lossy(&bytes).into_owned();
+        let returned_bytes = bytes.len();
+        let page_start_cursor = retained_start + offset as u64;
+        let next_cursor = self.end_cursor;
+        let head_preview =
+            (head_len > 0).then(|| String::from_utf8_lossy(&self.head[..head_len]).into_owned());
+        OutputPage {
+            content,
+            head_preview,
+            head_preview_bytes: (head_len > 0).then_some(head_len),
+            page_start_cursor,
+            next_cursor,
+            end_cursor: self.end_cursor,
+            has_more: next_cursor < self.end_cursor,
+            dropped_bytes: retained_start,
+            omitted_prefix_bytes: page_start_cursor.saturating_sub(retained_start),
+            returned_bytes,
+            remaining_buffered_bytes: self.end_cursor.saturating_sub(next_cursor),
+            capture_status: self.capture_status,
+            capture_error: self.capture_error.clone(),
+            file_capture: self.file_capture.clone(),
+        }
     }
 
     fn read(&self, cursor: u64, max_bytes: usize) -> OutputPage {
@@ -1096,13 +1346,22 @@ impl BoundedOutput {
         }
         let page_start_cursor = retained_start + offset as u64;
         let next_cursor = page_start_cursor + bytes.len() as u64;
+        let content = String::from_utf8_lossy(&bytes).into_owned();
+        // The byte span is the authoritative "returned bytes" value; lossy
+        // replacement of invalid bytes can make `content.len()` larger.
+        let returned_bytes = bytes.len();
         OutputPage {
-            content: String::from_utf8_lossy(&bytes).into_owned(),
+            content,
+            head_preview: None,
+            head_preview_bytes: None,
             page_start_cursor,
             next_cursor,
             end_cursor: self.end_cursor,
             has_more: next_cursor < self.end_cursor,
-            dropped_bytes: page_start_cursor.saturating_sub(cursor),
+            dropped_bytes: retained_start.saturating_sub(cursor),
+            omitted_prefix_bytes: page_start_cursor.saturating_sub(effective_cursor),
+            returned_bytes,
+            remaining_buffered_bytes: self.end_cursor.saturating_sub(next_cursor),
             capture_status: self.capture_status,
             capture_error: self.capture_error.clone(),
             file_capture: self.file_capture.clone(),
@@ -1110,10 +1369,41 @@ impl BoundedOutput {
     }
 }
 
+/// Length of the longest prefix of `bytes` that does not end in the middle of
+/// a UTF-8 scalar. Internal invalid sequences are left for `from_utf8_lossy`;
+/// only a trailing incomplete scalar is trimmed.
+fn utf8_safe_prefix_len(bytes: &[u8]) -> usize {
+    let mut end = bytes.len();
+    let mut start = end;
+    let floor = end.saturating_sub(3);
+    while start > floor && bytes[start - 1] & 0xc0 == 0x80 {
+        start -= 1;
+    }
+    if start == 0 {
+        return end;
+    }
+    let lead = bytes[start - 1];
+    let width = match lead {
+        0x00..=0x7f => 1,
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => 1,
+    };
+    if start - 1 + width > end {
+        end = start - 1;
+    }
+    end
+}
+
 async fn publish_capture(output: Arc<Mutex<BoundedOutput>>) {
-    let (file, publish_only_if_overflow) = {
+    let (file, publish_only_if_overflow, overflow_threshold_bytes) = {
         let mut guard = lock(&output);
-        (guard.file.take(), guard.publish_only_if_overflow)
+        (
+            guard.file.take(),
+            guard.publish_only_if_overflow,
+            guard.overflow_threshold_bytes,
+        )
     };
     let Some(mut file) = file else {
         return;
@@ -1123,31 +1413,49 @@ async fn publish_capture(output: Arc<Mutex<BoundedOutput>>) {
         .clone()
         .expect("capture metadata");
     if publish_only_if_overflow
-        && meta.captured_bytes <= INITIAL_READ_BYTES as u64
+        && meta.captured_bytes <= overflow_threshold_bytes
         && meta.status == "writing"
     {
         drop(file);
         lock(&output).file_capture = None;
         return;
     }
-    let result = tokio::task::spawn_blocking(move || {
-        use std::io::Write;
-        file.writer.flush().map_err(|error| error.to_string())?;
-        // Empty streams have no attachment; the zero byte count is explicit.
-        if meta.captured_bytes == 0 && meta.status != "write_error" {
-            return Ok(None);
-        }
-        file.writer.publish().map(Some)
-    })
+    let result = tokio::task::spawn_blocking(
+        move || -> Result<Option<crate::CommandOutputPublish>, String> {
+            use std::io::Write;
+            file.writer.flush().map_err(|error| error.to_string())?;
+            // Empty streams have no attachment; the zero byte count is explicit.
+            if meta.captured_bytes == 0 && meta.status != "write_error" {
+                return Ok(None);
+            }
+            file.writer.publish().map(Some)
+        },
+    )
     .await;
     match result {
-        Ok(Ok(reference)) => {
-            meta.file_ref = reference;
+        Ok(Ok(Some(crate::CommandOutputPublish::Published(reference)))) => {
+            meta.retrieval_hint = Some(capture_retrieval_hint(&reference));
+            meta.file_ref = Some(reference);
+            if meta.status == "writing" {
+                meta.status = "saved";
+            }
+        }
+        Ok(Ok(Some(crate::CommandOutputPublish::SkippedQuota))) => {
+            meta.file_ref = None;
+            meta.retrieval_hint = None;
+            meta.status = "skipped_quota";
+            meta.error = None;
+        }
+        Ok(Ok(None)) => {
+            meta.file_ref = None;
+            meta.retrieval_hint = None;
             if meta.status == "writing" {
                 meta.status = "saved";
             }
         }
         error => {
+            meta.file_ref = None;
+            meta.retrieval_hint = None;
             meta.status = "publish_error";
             meta.error = Some(match error {
                 Ok(Err(error)) => error,
@@ -1156,7 +1464,18 @@ async fn publish_capture(output: Arc<Mutex<BoundedOutput>>) {
             });
         }
     }
+    meta.sync();
     lock(&output).file_capture = Some(meta);
+}
+
+/// Structured pointer to the unified bounded reader for a captured stream.
+fn capture_retrieval_hint(file_ref: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "tool": "session_file_read",
+        "toolId": "session.file.read",
+        "arguments": {"fileRef": file_ref, "offset": 0, "maxBytes": 65536},
+        "description": "Call session_file_read with this fileRef; continue with offset=nextOffset until eof."
+    })
 }
 
 async fn pump_output<R>(
@@ -1276,4 +1595,370 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn terminal_output(bytes: &[u8], capacity: usize) -> BoundedOutput {
+        let mut output = BoundedOutput::new(None, false, 0);
+        output.push(bytes, capacity);
+        output.finish(CaptureStatus::Eof, None);
+        output
+    }
+
+    fn command_task(
+        command: &str,
+        args: Vec<String>,
+        stdout: BoundedOutput,
+        stderr: BoundedOutput,
+    ) -> CommandTask {
+        let (state_tx, _) = watch::channel(CommandTaskState::from_status(ProcessExit {
+            success: true,
+            code: Some(0),
+        }));
+        let (changes_tx, _) = watch::channel(0_u64);
+        let (stop_tx, _) = watch::channel(false);
+        let (permanent_tx, _) = watch::channel(false);
+        CommandTask {
+            task_id: "cmd-test".into(),
+            session_id: "session-test".into(),
+            command: command.to_owned(),
+            display_command: command.to_owned(),
+            args,
+            cwd: None,
+            tty: false,
+            pid: 1,
+            input: Arc::new(Mutex::new(None)),
+            sudo: None,
+            created_at: Instant::now(),
+            state_tx,
+            changes_tx,
+            stop_tx,
+            monitor: Mutex::new(None),
+            stdout: Arc::new(Mutex::new(stdout)),
+            stderr: Arc::new(Mutex::new(stderr)),
+            permanent: permanent_tx,
+        }
+    }
+
+    #[test]
+    fn tail_preview_splits_evicted_and_omitted_prefix_bytes() {
+        let small = terminal_output(&vec![b'x'; 20 * 1024], 64 * 1024);
+        let page = small.first_page(true, INITIAL_READ_BYTES);
+        assert_eq!(page.end_cursor, 20 * 1024);
+        assert_eq!(page.head_preview_bytes, Some(4 * 1024));
+        assert_eq!(page.head_preview.as_deref().map(str::len), Some(4 * 1024));
+        assert_eq!(page.page_start_cursor, 8 * 1024);
+        assert_eq!(page.next_cursor, page.end_cursor);
+        assert_eq!(page.returned_bytes, 12 * 1024);
+        assert_eq!(
+            page.returned_bytes as u64,
+            page.next_cursor - page.page_start_cursor
+        );
+        assert_eq!(page.dropped_bytes, 0);
+        assert_eq!(page.omitted_prefix_bytes, 8 * 1024);
+        assert_eq!(
+            page.page_start_cursor,
+            page.dropped_bytes + page.omitted_prefix_bytes
+        );
+        assert_eq!(
+            page.head_preview_bytes.unwrap() + page.returned_bytes,
+            INITIAL_READ_BYTES
+        );
+        assert!(page.head_preview_bytes.unwrap() as u64 <= page.page_start_cursor);
+        assert!(!page.has_more);
+        assert_eq!(page.remaining_buffered_bytes, 0);
+
+        let large = terminal_output(&vec![b'y'; 200 * 1024], 64 * 1024);
+        let page = large.first_page(true, INITIAL_READ_BYTES);
+        let retained_start = 200 * 1024 - 64 * 1024;
+        assert_eq!(page.dropped_bytes, retained_start);
+        assert_eq!(page.page_start_cursor, 192_512);
+        assert_eq!(page.omitted_prefix_bytes, 52 * 1024);
+        assert_eq!(
+            page.page_start_cursor,
+            retained_start + page.omitted_prefix_bytes
+        );
+        assert_eq!(page.head_preview_bytes, Some(4 * 1024));
+        assert_eq!(page.returned_bytes, 12 * 1024);
+        assert_eq!(
+            page.returned_bytes as u64,
+            page.next_cursor - page.page_start_cursor
+        );
+        assert_eq!(
+            page.head_preview_bytes.unwrap() + page.returned_bytes,
+            INITIAL_READ_BYTES
+        );
+        assert!(!page.has_more);
+        assert_eq!(page.remaining_buffered_bytes, 0);
+
+        // A stream that fits in the initial page has no Head preview.
+        let short = terminal_output(&vec![b'z'; INITIAL_READ_BYTES], 64 * 1024);
+        let page = short.first_page(true, INITIAL_READ_BYTES);
+        assert_eq!(page.page_start_cursor, 0);
+        assert_eq!(page.head_preview, None);
+        assert_eq!(page.head_preview_bytes, None);
+        assert_eq!(page.returned_bytes, INITIAL_READ_BYTES);
+    }
+
+    #[test]
+    fn cursor_reads_only_count_evicted_bytes_as_dropped() {
+        let data = vec![b'z'; 200 * 1024];
+        let output = terminal_output(&data, 64 * 1024);
+        let retained_start = 200 * 1024 - 64 * 1024;
+
+        let page = output.read(0, INITIAL_READ_BYTES);
+        assert_eq!(page.page_start_cursor, retained_start);
+        assert_eq!(page.dropped_bytes, retained_start);
+        assert_eq!(page.omitted_prefix_bytes, 0);
+        assert_eq!(
+            page.returned_bytes as u64,
+            page.next_cursor - page.page_start_cursor
+        );
+        assert!(page.has_more);
+        assert_eq!(
+            page.remaining_buffered_bytes,
+            page.end_cursor - page.next_cursor
+        );
+        assert_eq!(
+            page.page_start_cursor,
+            page.dropped_bytes + page.omitted_prefix_bytes
+        );
+        assert!(page.head_preview.is_none());
+        assert!(page.head_preview_bytes.is_none());
+
+        // A cursor inside the retained window never reports dropped bytes.
+        let page = output.read(retained_start + 10, INITIAL_READ_BYTES);
+        assert_eq!(page.dropped_bytes, 0);
+        assert_eq!(page.omitted_prefix_bytes, 0);
+        assert_eq!(page.page_start_cursor, retained_start + 10);
+        assert!(page.head_preview.is_none());
+        assert!(page.head_preview_bytes.is_none());
+    }
+
+    #[test]
+    fn returned_bytes_is_byte_span_for_lossy_content() {
+        let mut output = BoundedOutput::new(None, false, 0);
+        let invalid = vec![b'a', 0xff, b'b', 0xfe, 0xff, b'c'];
+        output.push(&invalid, 64 * 1024);
+        output.finish(CaptureStatus::Eof, None);
+        let page = output.first_page(true, INITIAL_READ_BYTES);
+        assert!(page.content.contains('\u{fffd}'));
+        assert!(
+            page.content.len() > page.returned_bytes,
+            "lossy replacement expands content beyond the raw byte span"
+        );
+        assert_eq!(
+            page.returned_bytes as u64,
+            page.next_cursor - page.page_start_cursor
+        );
+        assert_eq!(page.page_start_cursor, 0);
+        assert_eq!(page.next_cursor, invalid.len() as u64);
+    }
+
+    #[test]
+    fn utf8_alignment_skip_is_omitted_not_dropped() {
+        // Ring capacity 3 keeps the last three bytes of "éé" (4 bytes), which
+        // begins inside the first scalar.
+        let data = "éé".as_bytes();
+        let page = terminal_output(data, 3).read(0, 64);
+        assert_eq!(page.end_cursor, 4);
+        assert_eq!(page.page_start_cursor, 2);
+        assert_eq!(page.dropped_bytes, 1); // byte 0 evicted
+        assert_eq!(page.omitted_prefix_bytes, 1); // continuation byte skipped
+        assert_eq!(page.returned_bytes, 2);
+        assert_eq!(page.content, "é");
+    }
+
+    #[test]
+    fn head_tail_preview_preserves_stream_start_after_ring_eviction() {
+        let total = 200 * 1024;
+        let mut data = vec![b'.'; total];
+        data[..13].copy_from_slice(b"START_MARKER\n");
+        data[total - 11..].copy_from_slice(b"END_MARKER\n");
+        let output = terminal_output(&data, 64 * 1024);
+
+        let page = output.first_page(true, INITIAL_READ_BYTES);
+        let head = page.head_preview.as_deref().expect("head preview");
+        assert!(head.starts_with("START_MARKER"));
+        assert_eq!(page.head_preview_bytes, Some(head.len()));
+        assert!(head.len() <= HEAD_PREVIEW_BYTES);
+        assert_eq!(head.as_bytes(), &data[..head.len()]);
+        assert!(page.content.ends_with("END_MARKER\n"));
+        assert_eq!(
+            page.head_preview_bytes.unwrap() + page.returned_bytes,
+            INITIAL_READ_BYTES
+        );
+        assert!(page.content.len() <= 12 * 1024);
+        assert!(page.page_start_cursor >= page.head_preview_bytes.unwrap() as u64);
+        assert_eq!(
+            page.returned_bytes as u64,
+            page.end_cursor - page.page_start_cursor
+        );
+        assert_eq!(page.next_cursor, page.end_cursor);
+        assert_eq!(page.dropped_bytes, total as u64 - 64 * 1024);
+        assert_eq!(
+            page.omitted_prefix_bytes,
+            page.page_start_cursor - page.dropped_bytes
+        );
+        assert!(!page.has_more);
+        assert_eq!(page.remaining_buffered_bytes, 0);
+
+        // Cursor reads never carry a head preview: cursor 0 starts at the
+        // earliest retained byte of the 64 KiB tail ring.
+        let cursor_page = output.read(0, INITIAL_READ_BYTES);
+        assert!(cursor_page.head_preview.is_none());
+        assert!(cursor_page.head_preview_bytes.is_none());
+        assert_eq!(cursor_page.page_start_cursor, page.dropped_bytes);
+    }
+
+    #[test]
+    fn head_tail_preview_respects_utf8_boundaries() {
+        // 3-byte scalars: both the 4 KiB head cut and the tail cutoff land
+        // inside a scalar, so each must be moved to a scalar boundary.
+        let chinese = "中".repeat(7_000); // 21,000 bytes
+        let output = terminal_output(chinese.as_bytes(), 64 * 1024);
+        let page = output.first_page(true, INITIAL_READ_BYTES);
+        let head = page.head_preview.as_deref().expect("head preview");
+        let head_len = page.head_preview_bytes.expect("head bytes");
+        assert_eq!(head_len, 4_095);
+        assert_eq!(head, "中".repeat(1_365));
+        assert_eq!(
+            page.returned_bytes as u64,
+            page.end_cursor - page.page_start_cursor
+        );
+        assert_eq!(page.page_start_cursor % 3, 0);
+        assert_eq!(page.returned_bytes % 3, 0);
+        assert_eq!(page.returned_bytes, 12_288);
+        assert_eq!(page.content, "中".repeat(page.returned_bytes / 3));
+        assert!(head_len + page.returned_bytes <= INITIAL_READ_BYTES);
+        assert!(!page.content.contains('\u{fffd}'));
+        assert!(!head.contains('\u{fffd}'));
+
+        // 4-byte emoji after an ASCII prefix put both cut points mid-scalar.
+        let mut emoji = String::from("a");
+        emoji.push_str(&"😀".repeat(5_000));
+        let output = terminal_output(emoji.as_bytes(), 64 * 1024);
+        let page = output.first_page(true, INITIAL_READ_BYTES);
+        let head = page.head_preview.as_deref().expect("head preview");
+        let head_len = page.head_preview_bytes.expect("head bytes");
+        assert_eq!(head, format!("a{}", "😀".repeat(1_023)));
+        assert_eq!(head_len, 1 + 4 * 1_023);
+        assert!(head_len + page.returned_bytes <= INITIAL_READ_BYTES);
+        assert!(page.content.chars().all(|ch| ch == '😀'));
+        assert_eq!(page.returned_bytes % 4, 0);
+        assert_eq!(page.returned_bytes, 12_288);
+        assert_eq!(page.content, "😀".repeat(3_072));
+        assert!(!page.content.contains('\u{fffd}'));
+        assert!(page.page_start_cursor >= head_len as u64);
+    }
+
+    #[test]
+    fn bounded_echo_truncates_large_command_and_args() {
+        let command = format!("echo {}", "长".repeat(10_000));
+        let args: Vec<String> = (0..8)
+            .map(|index| format!("arg-{index}-{}", "x".repeat(1_000)))
+            .collect();
+
+        let echoed_command = bounded_echo_string(&command, MAX_ECHO_FIELD_BYTES);
+        assert!(echoed_command.len() <= MAX_ECHO_FIELD_BYTES);
+        assert!(echoed_command.starts_with("echo 长"));
+        assert!(echoed_command.ends_with("bytes omitted]"));
+        assert!(command.len() > MAX_ECHO_FIELD_BYTES);
+
+        let echoed_args = bounded_echo_args(&args);
+        let args_total: usize = echoed_args.iter().map(String::len).sum();
+        assert!(args_total <= MAX_ECHO_TOTAL_ARGS_BYTES);
+        assert!(
+            echoed_args
+                .iter()
+                .all(|arg| arg.len() <= MAX_ECHO_FIELD_BYTES)
+        );
+        assert_eq!(echoed_args.len(), 2);
+        assert!(echoed_args.last().unwrap().contains("more args"));
+        assert!(echoed_args.last().unwrap().contains("bytes omitted"));
+
+        // Tiny caps still respect the byte limit and never split a scalar.
+        for cap in 1..=64 {
+            let echoed = bounded_echo_string("😀ab", cap);
+            assert!(echoed.len() <= cap);
+            assert!(echoed.is_char_boundary(echoed.len()));
+        }
+        let capped = bounded_echo_string(&"x".repeat(1_000), 128);
+        assert!(capped.len() <= 128);
+        assert!(capped.ends_with("bytes omitted]"));
+        assert!(bounded_echo_args(&[]).is_empty());
+        let short = vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(bounded_echo_args(&short), short);
+
+        // The echo cap is applied to every task view without touching the
+        // stored command or argv used for execution.
+        let task = command_task(
+            &command,
+            args.clone(),
+            terminal_output(&[], 64 * 1024),
+            terminal_output(&[], 64 * 1024),
+        );
+        let summary = task.summary();
+        assert_eq!(summary.command, echoed_command);
+        assert_eq!(summary.args, echoed_args);
+        let initial = task.initial_view();
+        assert_eq!(initial.command, echoed_command);
+        assert_eq!(initial.args, echoed_args);
+        let view = task.view(0, 0, INITIAL_READ_BYTES);
+        assert_eq!(view.command, echoed_command);
+        assert_eq!(view.args, echoed_args);
+        assert!(view.command.len() <= MAX_ECHO_FIELD_BYTES);
+        assert!(view.args.iter().map(String::len).sum::<usize>() <= MAX_ECHO_TOTAL_ARGS_BYTES);
+        assert_eq!(task.command, command);
+        assert_eq!(task.args, args);
+    }
+
+    #[test]
+    fn completion_summary_includes_head_and_tail_when_truncated() {
+        let total = 20 * 1024;
+        let mut stdout = vec![b'.'; total];
+        stdout[..13].copy_from_slice(b"START_MARKER\n");
+        stdout[total - 11..].copy_from_slice(b"END_MARKER\n");
+        let stderr = b"short stderr".to_vec();
+        let task = command_task(
+            "cat log",
+            Vec::new(),
+            terminal_output(&stdout, 64 * 1024),
+            terminal_output(&stderr, 64 * 1024),
+        );
+
+        let summary = task.completion_summary().expect("completion summary");
+        assert_eq!(summary["taskId"].as_str(), Some("cmd-test"));
+        assert_eq!(summary["status"].as_str(), Some("completed"));
+        assert_eq!(summary["stdoutBytes"].as_u64(), Some(total as u64));
+        assert_eq!(summary["stderrBytes"].as_u64(), Some(stderr.len() as u64));
+        assert_eq!(summary["stdoutTruncated"].as_bool(), Some(true));
+        assert_eq!(summary["stderrTruncated"].as_bool(), Some(false));
+        let stdout_head = summary["stdoutHead"].as_str().expect("stdoutHead");
+        let stdout_tail = summary["stdoutTail"].as_str().expect("stdoutTail");
+        assert!(stdout_head.starts_with("START_MARKER"));
+        assert!(stdout_tail.ends_with("END_MARKER\n"));
+        assert!(stdout_head.len() <= HEAD_PREVIEW_BYTES);
+        assert!(stdout_head.len() + stdout_tail.len() <= INITIAL_READ_BYTES);
+        assert_eq!(stdout_tail.len(), stdout.len() - 8 * 1024);
+        assert_eq!(summary["stderrTail"].as_str(), Some("short stderr"));
+        assert!(summary.get("stderrHead").is_none());
+
+        // A stream that fits in 16 KiB is not truncated and has no head key.
+        let short_task = command_task(
+            "echo hi",
+            Vec::new(),
+            terminal_output(&[b's'; 100], 64 * 1024),
+            terminal_output(&[], 64 * 1024),
+        );
+        let short = short_task.completion_summary().expect("completion summary");
+        assert_eq!(short["stdoutTruncated"].as_bool(), Some(false));
+        assert_eq!(short["stdoutTail"].as_str().map(str::len), Some(100));
+        assert!(short.get("stdoutHead").is_none());
+        assert!(short.get("stderrHead").is_none());
+        assert_eq!(short["stderrTruncated"].as_bool(), Some(false));
+    }
 }

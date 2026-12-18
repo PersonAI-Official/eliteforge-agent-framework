@@ -244,6 +244,9 @@ impl AgentBuilder {
                     .iter()
                     .map(|s| s.0.clone())
                     .collect(),
+                tool_output_budget: registry
+                    .get::<ToolOutputBudgetService>()
+                    .map(|service| service.0.clone()),
                 conversations: registry
                     .get::<ConversationStoreService>()
                     .map(|service| service.0.clone())

@@ -109,6 +109,7 @@ impl ToolSet {
                     .filter(|binding| {
                         !is_gateway_descriptor(&binding.descriptor)
                             && binding.exposed
+                            && !binding.legacy_alias
                             && requested.contains(&binding.descriptor.id)
                             && !context.is_tool_revoked(&binding.descriptor.id)
                     })
@@ -175,6 +176,7 @@ impl ToolSet {
             .values()
             .filter(|binding| {
                 !is_gateway_descriptor(&binding.descriptor)
+                    && !binding.legacy_alias
                     && (binding.exposed || self.native_ids.contains(&binding.descriptor.id))
             })
             .map(|binding| GatewayInventoryEntry {
@@ -242,7 +244,7 @@ impl ToolSet {
         let mut tools: Vec<_> = self
             .by_name
             .values()
-            .filter(|binding| binding.exposed)
+            .filter(|binding| binding.exposed && !binding.legacy_alias)
             .map(|binding| {
                 if binding.executor.direct_batch_input() {
                     batch_tool_descriptor(&binding.descriptor)
@@ -273,6 +275,12 @@ impl ToolSet {
             if gateway && Self::is_structural_exposure(&native_ids, binding) {
                 continue;
             }
+            // A hidden legacy alias is callable by name for compatibility but
+            // never becomes discoverable through an exposure effect.
+            if binding.legacy_alias {
+                binding.exposed = false;
+                continue;
+            }
             binding.exposed = ids.contains(&binding.descriptor.id);
         }
         self.refresh_gateway_search();
@@ -292,7 +300,9 @@ impl ToolSet {
                 .expect("authorized tool binding");
             // Activation enables discovery and execution of this inner tool.
             // Native exposure stays a separate, run-level choice.
-            binding.exposed = true;
+            if !binding.legacy_alias {
+                binding.exposed = true;
+            }
         }
         self.refresh_gateway_search();
         Ok(())

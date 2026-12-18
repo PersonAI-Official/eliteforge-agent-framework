@@ -23,10 +23,10 @@ let selection = AgentSelection {
 
 | 模型工具 | 使用方法 | 返回值需要检查什么 |
 | --- | --- | --- |
-| `fs_read_text` | `items: [{path, startLine?, endLine?, maxBytes?}]`，单项也用数组 | 实际返回范围、截断与内容；附件不授予工作区编辑凭证 |
+| `fs_read_text` | `items: [{path|fileRef, startLine?, endLine?, maxBytes?}]`，单项也用数组 | 实际返回范围、截断与内容；`fileRef` 分块流式走 `FileReferenceReader::read_range`，到 `endLine`/`maxBytes` 早停；附件不授予工作区编辑凭证 |
 | `fs_write_text` | `items: [{path, content, mode}]`；mode 必填 create/overwrite/append | 按输入顺序的逐项结果；独立批量允许部分成功 |
 | `fs_apply_patch` | `items: [{mode, ...}]`；每项用 `mode: text` 配合 path/oldText/newText，或 `mode: patch` 配合 Begin Patch 内容 | status、受影响路径、diff 和冲突原因 |
-| `search_grep` / `search_glob` / `search_path` | 传查询及根内范围；有 nextCursor 可续页 | complete、limitReason、truncated |
+| `search_grep` / `search_glob` / `search_path` | 传查询及根内范围；`search_grep` 可改用 `fileRef`（与 `root` 互斥）直接检索 offloaded_output / session_attachment；有 nextCursor 可续页 | complete、limitReason、truncated |
 
 这是破坏性协议更新。不要调用 `fs_apply_unified_patch`，不要传 `expectedVersion`/`expectedVersions` 或旧 action/target 参数。text 模式要求非空 oldText，默认唯一精确匹配；多处替换必须同时给出 replaceAll=true 与准确 expectedCount。patch 模式可选 cwd/dryRun，不接受 text 模式参数；移动文件使用 `*** Update File: 旧路径` 加下一行 `*** Move to: 新路径`。授权或路径变化导致未执行时先核对当前状态，再发起新调用。
 
@@ -190,7 +190,7 @@ let official = official
 
 Agent 分别选择 `framework.web.tools`、`framework.media.tools`。搜索还需 `.search(backend)`；只有 fetch 配置不会凭空产生搜索服务。Media 提供根目录内图片/PDF 读取，不等于浏览器自动化。
 
-`MediaToolsConfig` 默认对本地文件/附件返回零复制延迟引用（`local-media:`），仅在视觉模型调用前由 `MediaHydrator` 按需解码；需要回退为直接返回 Base64 时调用 `.with_inline_base64(true)`。按会话动态切换工作区根目录的宿主，应向 `FrameworkBuilder` 安装 `scoped_local_media_resolver(base_config, scope_provider)`，并装配 `tools::tool_output_offload_pack(ToolOutputOffloadConfig::default())`（`LocalFirstCapabilityPack` 默认包含）。该插件会在 `64 KiB` 文本阈值与 `0` 字节内存 Base64 媒体阈值下自动转存至 `ArtifactStore`、提供 `framework.context.artifact-offload`（`artifact_read`），并在视觉模型请求前统一水合延迟媒体，而 AG-UI 与历史记录仅保留公开 URL 与元数据。
+`MediaToolsConfig` 默认对本地文件/附件返回零复制延迟引用（`local-media:`），仅在视觉模型调用前由 `MediaHydrator` 按需解码；需要回退为直接返回 Base64 时调用 `.with_inline_base64(true)`。按会话动态切换工作区根目录的宿主，应向 `FrameworkBuilder` 安装 `scoped_local_media_resolver(base_config, scope_provider)`，并装配 `tools::tool_output_offload_pack(ToolOutputOffloadConfig::default())`（`LocalFirstCapabilityPack` 默认包含）。该插件会在 `64 KiB` 文本阈值（或 `ToolOutputOffloadConfig::max_tokens` 近似 token 阈值）与 `0` 字节内存 Base64 媒体阈值下自动转存至 `ArtifactStore`（`offloaded_output` 引用）、提供 `framework.context.artifact-offload`（统一读取入口 `session_file_read`，隐藏 legacy alias `artifact_read`），并在视觉模型请求前统一水合延迟媒体，而 AG-UI 与历史记录仅保留公开 URL 与元数据。自动转存的会话级 FIFO 配额由 `ToolOutputOffloadConfig::auto_artifact_quota` 配置（默认 64 MiB / 64 个文件）。
 
 工具太多时，把 Provider 交给 Discovery，而不是同时直接安装：
 
@@ -215,8 +215,87 @@ request.extensions.insert(eliteforge_agent_core::NativeToolWhitelist::new()
 
 原生工具仍走同一 binding、权限、审批、批量拆解和审计链路，调用时沿用 `{"items":[...]}` 契约（单项工具除外）。白名单默认为空，网关工具列表保持“三个基础入口 + 白名单中可用的原生工具”的确定性排序。
 
-### 命令输出完整性与文件捕获
+### 命令输出、游标与文件捕获
 
-`command_exec` 默认只返回 stdout/stderr 各 16KiB 的预览，即使进程已完成也不能直接当作全量。两路输出现在都是对象：`content`、`pageStartCursor`、`nextCursor`、`endCursor`、`hasMore`、`droppedBytes`、`captureStatus`、`captureError`，不再提供旧游标和 Truncated 字段。把 `stdout.nextCursor`／`stderr.nextCursor` 传给 `command_exec_read` 的 `stdoutCursor`／`stderrCursor`。从零连续读取、所有页无丢失、两路正常 EOF 且无后续，才是完整输出。`captureStatus` 为 `running`、`eof`、`read_error` 或 `drain_timeout`；不要用进程退出状态替代采集状态。游标按原始字节计数，页边界保留完整 UTF-8 字符；小预算可能超出最多 3 字节。
+`command_exec` 默认只返回 stdout/stderr 各 16 KiB 的初始预览（首屏截断时为首尾 Head + Tail，见下），即使进程已完成也不能直接当作全量。`stdout` / `stderr` 是结构化页对象：
 
-大输出设置 `captureToFile: true`，宿主须在运行扩展注入 `CommandOutputCaptureService(Arc<dyn CommandOutputCaptureProvider>)`。Provider 的 `create(stream, run)` 返回 `CommandOutputFile { writer, max_bytes }`，writer 实现 `Write + CommandOutputWriter`，`publish()` 返回当前会话可读取的 `fileRef`；临时文件在 drop 时清理，已发布文件沿用会话资源生命周期。Tron 使用会话附件实现此服务。stdout/stderr 的 `fileCapture` 包含 `status`（`writing`、`saved`、`limit_exceeded`、`write_error`、`publish_error`）、`capturedBytes`、`maxBytes`、`fileRef`、`error`。文件独立于内存缓冲保存，正常 EOF、`saved` 且 `capturedBytes == endCursor` 才可认定文件完整；空流不生成附件，fileRef 为 null。文件超限、失败、取消及读取异常仍可保留部分文件，但不得把它当作完整证据。宿主不提供服务时，显式请求文件捕获会在进程启动前报错。
+| 字段 | 含义 |
+| --- | --- |
+| `content` | 本页 UTF-8 文本 |
+| `headPreview?` | 仅当命令已结束且该路输出超过 16 KiB 的截断首屏：流开头最多 4 KiB 的 UTF-8 文本（与 `content` 的尾部不重叠） |
+| `headPreviewBytes?` | `headPreview` 覆盖的从字节 0 开始的原始字节跨度（≤ 4096）；普通游标读或整条流可一次返回时省略 |
+| `pageStartCursor` | 本页首个字节的流内游标；`pageStartCursor = 请求 cursor + droppedBytes + omittedPrefixBytes` |
+| `nextCursor` | 下一页游标，即本页返回内容的结束位置 |
+| `endCursor` | 整条流的绝对结束游标，**不是本页末尾** |
+| `hasMore` | `nextCursor < endCursor` |
+| `droppedBytes` | 自请求游标起已被环形缓冲**永久淘汰**的字节数（`retainedStart - 请求 cursor`，未淘汰时为 0）；仍缓冲但被省略的字节不计入这里 |
+| `omittedPrefixBytes` | `pageStartCursor` 之前仍留在缓冲里的字节，等于 `pageStartCursor - retainedStart`（Head + Tail 首屏下包含已由 `headPreview` 展示的开头部分）；或游标落在 UTF-8 标量中间时跳过的 1–3 字节对齐。普通页边界读取为 0，仍可用更小游标读到 |
+| `returnedBytes` | 本页实际消费/返回的字节跨度：`nextCursor - pageStartCursor`；**不是** `content.length`（无效 UTF-8 经有损替换后 content 可能更长） |
+| `remainingBufferedBytes` | `endCursor - nextCursor`，`nextCursor` 之后仍缓冲的字节数 |
+| `captureStatus` / `captureError` | `running`、`eof`、`read_error`、`drain_timeout`；不要用进程退出状态替代采集状态 |
+| `fileCapture?` | 存在捕获时的元数据，见下 |
+
+**首屏 Head + Tail 预览**：命令已经结束且某一路输出超过 16 KiB 时，`command_exec` 的初始页返回 `headPreview`（流开头最多 4 KiB）与 `content`（保留缓冲中最后最多 12 KiB 的**纯连续尾部**，按 UTF-8 标量边界对齐），两者合计 ≤ 16 KiB（`headPreviewBytes + returnedBytes ≤ 16384`）。`content` 仍是纯连续尾部切片：`pageStartCursor` 指向尾部起点，`nextCursor=endCursor`、`hasMore=false`、`remainingBufferedBytes=0`；`droppedBytes` 只统计被环形缓冲淘汰的字节（`retainedStart`，≤64 KiB 输出为 0），`pageStartCursor` 之前仍缓冲的字节（含 `headPreview` 覆盖的开头段）记在 `omittedPrefixBytes = pageStartCursor - retainedStart`（20 KiB 输出：`headPreviewBytes=4096, pageStartCursor=8192, droppedBytes=0, omittedPrefixBytes=8192`；200 KiB 输出：`droppedBytes=retainedStart, pageStartCursor=192512, omittedPrefixBytes=53248`）。恒有 `pageStartCursor = 请求 cursor + droppedBytes + omittedPrefixBytes`，且 `headPreview` 与 `content` 不重叠。`headPreview` / `headPreviewBytes` 只在截断首屏出现，普通游标读（`command_exec_write`）与未超过 16 KiB 的流省略。游标读取仍是权威口径：用 `command_exec_write` 传 `stdoutCursor`/`stderrCursor`；传 `0` 从当前最早保留字节重新开始，传小于 `pageStartCursor` 的游标则从该位置（按保留窗口裁剪）读取，`omittedPrefixBytes` 指向的字节仍可这样读到。被环形缓冲淘汰的字节无法从内存恢复，`droppedBytes>0` 的游标读即不可恢复缺口。
+
+**回读全量日志的两条路径**：`fileCapture.fileRef` 存在时，**全量回读或检索大日志必须使用 `session_file_read(fileRef)`（按 `nextOffset` 翻页）或 `search_grep(fileRef)`**；`command_exec_write` 只能访问最后 64 KiB 的尾部环形缓冲（`droppedBytes>0` 时开头已不在缓冲内），不要用 `command_exec_write(cursor=0)` 试图读全量。`command_exec_write` 只用于：向交互式进程写 stdin、轮询运行中任务，或读取该 64 KiB 尾部环形缓冲。
+
+**回显收敛**：`command` / `args` 在 `command_exec`、`command_exec_write` 与任务摘要的返回结果中仅做回显：单字段最多 512 B，整个 `args` 最多 1 KiB；超出时按 UTF-8 边界截断并附 `…[N bytes omitted]`，`args` 多余参数折叠为单条 `…[N more args, M bytes omitted]`。截断只作用于模型回显 DTO，不影响进程实际执行与审计。
+
+**翻页**：`command_exec_write` 的 `data` 省略或为空且 `closeStdin=false` 时是**纯读取**：不写 stdin，对运行中、后台（非交互）以及已结束的任务都可用。传 `taskId`、上一页的 `stdoutCursor`/`stderrCursor`（默认 0）、可选 `maxBytes`（1–65536，默认 16384）与 `waitMs`（0 或省略表示立即快照；正数等待到新输出或退出，最长 10 秒）。**不要用 `command_exec_stop` 翻页**：它总是请求终止进程，只用于停止任务；停止后也会返回一页输出。只有从游标 0 连续读取、所有页 `droppedBytes=0`、两路 `captureStatus=eof` 且 `hasMore=false`，才能确认拿到了完整环形输出；否则以 `fileCapture.fileRef` 指向的转存文件为准。
+
+**文件捕获与自动溢出**：宿主须在运行扩展注入 `CommandOutputCaptureService(Arc<dyn CommandOutputCaptureProvider>)`；不提供时，显式 `captureToFile: true` 会在进程启动前报错。`SystemCommandConfig::with_auto_capture_overflow(true)` 开启自动溢出捕获，阈值由 `SystemCommandConfig::with_auto_capture_threshold_bytes(usize)` 配置，默认 16 KiB；`capturedBytes` 超过阈值才调用 `publish` 持久化。任务 id（`cmd-<uuid>`）在打开捕获前生成，也作为 `taskId` 返回。
+
+```rust
+#[async_trait]
+pub trait CommandOutputCaptureProvider: Send + Sync {
+    async fn create(
+        &self,
+        stream: &str,                   // "stdout" | "stderr"
+        mode: CommandOutputCaptureMode,  // AutoOverflow | ExplicitCapture
+        task_id: &str,                   // 已生成的 cmd-<uuid>
+        run: &RunContext,
+    ) -> Result<CommandOutputFile, ToolError>;
+}
+
+pub trait CommandOutputWriter: Write + Send {
+    fn publish(&mut self) -> Result<CommandOutputPublish, String>;
+}
+
+pub enum CommandOutputPublish {
+    Published(serde_json::Value),
+    SkippedQuota,
+}
+```
+
+- `ExplicitCapture`（`captureToFile: true`）：宿主写入用户可见的**会话附件**，`publish` 返回 `Published({"kind":"session_attachment","attachmentCode":"..."})`；建议用 `explicit_capture_file_name(task_id, stream)` 命名（`cmd-<任务 UUID 前 8 位>-<stream>.txt`）。
+- `AutoOverflow`（自动溢出）：宿主**不得**创建会话附件，应写入会话级 `ArtifactStore` 自动转存，`publish` 返回 `Published({"kind":"offloaded_output","id":"<uuid>"})`。推荐调用 `ArtifactStore::put_auto_overflow(bytes, session, SessionAutoArtifactQuota::default(), cancellation)`（默认每会话 64 MiB / 64 个文件，超限 FIFO 淘汰）再以 `ArtifactMetadata.id` 构造 `fileRef`；配额不足（`ArtifactError::TooLarge` / `InvalidLimits`）时返回 `Ok(CommandOutputPublish::SkippedQuota)`，不要当成 `Err`。
+- `create` 可以只创建临时 sink，`publish` 时才真正持久化；自动溢出流未超过阈值时工具会直接丢弃 writer 而不调用 `publish`。临时文件须在 drop 时清理，已发布文件沿用会话资源/自动转存的生命周期。
+
+`fileCapture` 字段：`status`（`writing`、`saved`、`limit_exceeded`、`skipped_quota`、`write_error`、`publish_error`）、`capturedBytes`、`maxBytes`、`truncated`（`status == "limit_exceeded"`，即达到 `maxBytes` 被截断）、`savedBytes`（等于 `capturedBytes`）、`fileRef`、可选 `retrievalHint`（仅当 `fileRef` 存在）与 `error`。空流不生成 `fileRef`；自动溢出未超过阈值时整个 `fileCapture` 省略。`skipped_quota` 时 `fileRef` 为空、没有 `retrievalHint`，命令结果本身不受影响。`saved` 只代表发布成功；要求 `captureStatus=eof` 且 `capturedBytes == endCursor` 才能认定文件完整。
+
+### 统一 fileRef 与 session_file_read
+
+会话文件统一用 `fileRef` 表达为两种类型：
+
+- `{"kind":"offloaded_output","id":"<uuid-v4>"}`：自动转存到 `ArtifactStore` 的工具输出（`command_exec` 自动溢出、单工具超 64 KiB 文本阈值、batch/轮次预算降级等）；不再叫 `artifact`。
+- `{"kind":"session_attachment","attachmentCode":"..."}`：用户上传的聊天附件，或显式 `captureToFile` 生成的附件。
+
+`session_file_read` 是统一读取入口：入参 `{fileRef, offset?(默认 0), maxBytes?(默认 65536，上限 131072)}`，返回 `{fileRef, sizeBytes, offset, returnedBytes, nextOffset, eof, encoding:"utf8"|"base64", content}`，按 `nextOffset` 翻页直到 `eof`。UTF-8 页以 `utf8` 返回（页尾拆分的标量留到下一页），非 UTF-8 页以 `base64` 无损返回。它**不接受** `workspace_path`，也不读工作区文件；工作区仍由 `fs_read_text` 负责。宿主应把 `session.file.read` / `session_file_read` 放入原生基础设施白名单（`session.file.read` 是工具 ID，`session_file_read` 是调用名）。
+
+`offloaded_output` 读取必须做跨会话鉴权：用 `SessionLifecycleStore::has_artifact(session, artifact_id)` 校验当前 `RunContext.session_id` 加上受信任扩展 `AuthorizedArtifactSessions`（例如委派来源会话）中的会话，至少一个命中；缺失生命周期服务或查询失败按 fail-closed 处理，未命中统一返回“不存在/未授权”，不泄漏其它会话是否存在该 artifact。可用核心导出的 `artifact_access_granted(run, &dyn SessionLifecycleStore, artifact_id)` 做同口径判断。`session_attachment` 的鉴权交由宿主 `FileReferenceReader`（`run.extensions` 中的 `FileReferenceReaderService`）。宿主还需向运行扩展提供 `ArtifactStoreService`（类型来自 `eliteforge_agent_context_contracts`，能力包 `tools` 已重导出；`Arc<dyn SessionLifecycleStore>` 由框架在运行开始时注入，也接受 `SessionLifecycleStoreService`）。
+
+旧模型入口 `artifact_read`（`{id, length, offset}`，仅 UUID）和 `chat_attachment_read_text` 降级为**隐藏 legacy alias**，内部转发到同一套鉴权与范围读；新会话默认目录不再列出它们，但已持久化历史会话与旧脚本仍可调用。不要在新文档或提示里引导使用它们。
+
+转存后直接返回的 `retrievalHint` 形状固定为：
+
+```json
+{"tool":"session_file_read","toolId":"session.file.read",
+ "arguments":{"fileRef":{"kind":"offloaded_output","id":"<uuid>"},"offset":0,"maxBytes":65536},
+ "description":"Call session_file_read with this fileRef; continue with offset=nextOffset until eof."}
+```
+
+### fileRef 检索与 fs_read_text
+
+`search_grep` 新增可选 `fileRef`（与 `root` 互斥）：对 `offloaded_output` 走 `ArtifactStore` + 同样的会话鉴权，对 `session_attachment` 走 `FileReferenceReader::read_range`；以 256 KiB 分块流式扫描（默认上限 32 MiB、15 秒、10000 条结果 / 2 MiB 行数据），无需把 20 MiB 日志整块读入上下文。`contextLines`（0–100）用流式上下文窗口附带前后行；`mode=content|files|count`，其中 `files` 在首个匹配后即停止扫描。content 行含 `path`、`line`、`byteOffset`、`text`、`textTruncated`、`isMatch`：`byteOffset` 是返回的 `text` 首字节的绝对偏移，可作为 `session_file_read` 的 `offset`；不超过 8 KiB 的行整行匹配且 `byteOffset` 等于行首。超过 8 KiB 的长行按至多约 80 KiB（64 KiB 步进 + 两侧各 8 KiB 重叠）的重叠窗口流式匹配：单次匹配文本不超过 8 KiB 时跨窗口/分块必能找到，超过该重叠的单个超长匹配可能漏检，`^`/`$` 只在真实行边界解释；命中后返回匹配位置附近至多 8 KiB 的 UTF-8 安全窗口（`byteOffset` 为该窗口起点、可能大于行首；`textTruncated` 表示窗口被裁剪），不会把整行缓冲进内存。结果同样使用 120 秒快照分页（`nextCursor`）；`complete` / `limitReason` 表示是否完整扫描，`scannedBytes` / `scannedLines` / `sizeBytes` 描述实际扫描量。`fileRef` 与 `root` 同时给出、非法 kind/id、无权或不存在都会明确报错。原有按 `root` 的忽略规则、glob 与分页行为不变。
+
+`fs_read_text` 的 `fileRef` 分支（非 `workspace_path`）按 256 KiB 分块调用 `FileReferenceReader::read_range` **流式**渲染，不再先收集整文件：内存中只保留当前分块、受限的当前行前缀与返回内容；达到 `endLine` 或 `maxBytes` 输出预算耗尽（`truncated=true`）即停止读取，因此 `startLine=1,endLine=50` 不会读完大文件。首个 range 的 `size_bytes` 超过 `max_edit_bytes` 时在继续读取前报错。UTF-8 校验（跨分块保留不完整标量，非法 UTF-8 报错；只校验实际扫描到的字节，早停后未读部分不校验）、NUL 二进制拒绝、`\r\n` 行切分、`maxBytes` 的字符边界截断与 `startLine`/`endLine` 语义均与工作区读取一致。`workspace_path` 仍转换为普通工作区路径，行为（含 `version`/`totalLines`）不变；`fileRef` 读取**没有工作区编辑凭证**：`version` 为空字符串，`totalLines` 只是已扫描到的行数（早停或截断时是真实总行数的下界，只有扫描到 EOF 才等于全文件行数）。返回字段仍为 `content`、`startLine`、`endLine`（最后一条完整返回的行，截断行不计）、`version`、`totalLines`、`truncated`、`path`（fileRef 为 null）、`fileName`、`fileRef`。宿主 `FileReferenceReader::read_range` 应实现真正的范围读并返回 `ReferencedFileRange {name, reference, size_bytes, offset, bytes}`；缺省回退到 `read(offset + max_bytes)`，其 `size_bytes` 可能只是下界。

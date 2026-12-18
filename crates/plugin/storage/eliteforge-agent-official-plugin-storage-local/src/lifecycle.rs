@@ -941,6 +941,19 @@ impl SessionLifecycleStore for SqliteLifecycleStore {
         })
         .await
     }
+
+    async fn has_artifact(&self, session: &str, artifact: &str) -> Result<bool, StateError> {
+        let (session, artifact) = (session.to_owned(), artifact.to_owned());
+        self.execute_read(move |c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM ef_session_artifacts WHERE session_id=?1 AND artifact_id=?2)",
+                rusqlite::params![session, artifact],
+                |row| row.get(0),
+            )
+            .map_err(schema::sql)
+        })
+        .await
+    }
 }
 
 fn text(value: &Value) -> Result<String, StateError> {

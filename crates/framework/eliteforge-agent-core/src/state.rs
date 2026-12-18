@@ -49,6 +49,15 @@ pub struct ToolExecution {
     pub batch_item: Option<ToolBatchItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preparation: Option<ToolPreparation>,
+    /// Whole-batch `offloaded_output` contract (`fileRef`) attached when the
+    /// batch result exceeded its model-visible budget. Carried on the first
+    /// item execution so the budgeted parent projection is re-derivable from
+    /// executions after resume; absent on old checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_file_ref: Option<Value>,
+    /// Retrieval hint for `batch_file_ref`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_retrieval_hint: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

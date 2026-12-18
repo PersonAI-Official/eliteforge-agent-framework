@@ -107,6 +107,75 @@ impl FileArtifactStore {
         })
     }
 
+    /// Stream a filesystem source into a new artifact without loading it into
+    /// memory. Bytes are copied in at most `IO_CHUNK` (64 KiB) pieces into a
+    /// private temporary file, fsynced, then published atomically by hard link.
+    ///
+    /// The source must be a regular file no larger than `max_artifact_bytes`;
+    /// the limit is checked from metadata up front and again while copying in
+    /// case the file grows. Cancellation, limit and I/O errors leave no
+    /// published artifact behind.
+    pub async fn put_path(
+        &self,
+        path: &Path,
+        cancellation: CancellationToken,
+    ) -> Result<ArtifactMetadata, ArtifactError> {
+        let source = path.to_path_buf();
+        let max_artifact_bytes = self.limits.max_artifact_bytes;
+        self.work(cancellation, move |directory, token| {
+            check_cancelled(&token)?;
+            let mut input = std::fs::File::open(&source)?;
+            let metadata = input.metadata()?;
+            if !metadata.is_file() {
+                return Err(ArtifactError::NotRegularFile);
+            }
+            if metadata.len() > max_artifact_bytes as u64 {
+                return Err(ArtifactError::TooLarge);
+            }
+            let name = format!(".{}.tmp", Uuid::new_v4());
+            let mut options = OpenOptions::new();
+            options
+                .write(true)
+                .create_new(true)
+                .follow(FollowSymlinks::No);
+            #[cfg(unix)]
+            {
+                use cap_std::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = directory.open_with(&name, &options)?;
+            let temporary = TemporaryArtifact {
+                directory: directory.clone(),
+                name,
+            };
+            let mut buffer = vec![0u8; IO_CHUNK];
+            let mut size_bytes = 0u64;
+            loop {
+                check_cancelled(&token)?;
+                let read = input.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                size_bytes = size_bytes.saturating_add(read as u64);
+                if size_bytes > max_artifact_bytes as u64 {
+                    return Err(ArtifactError::TooLarge);
+                }
+                file.write_all(&buffer[..read])?;
+            }
+            check_cancelled(&token)?;
+            file.sync_all()?;
+            drop(file);
+            check_cancelled(&token)?;
+            let id = ArtifactId::new();
+            directory.hard_link(&temporary.name, &directory, id.as_str())?;
+            // After publication, finish durability even if cancellation arrives.
+            directory.remove_file(&temporary.name)?;
+            sync_directory(&directory)?;
+            Ok(ArtifactMetadata { id, size_bytes })
+        })
+        .await
+    }
+
     /// Delete unreferenced, aged files. Grace avoids racing a concurrent
     /// process between filesystem publication and its SQLite metadata commit.
     pub(crate) async fn collect_orphans(

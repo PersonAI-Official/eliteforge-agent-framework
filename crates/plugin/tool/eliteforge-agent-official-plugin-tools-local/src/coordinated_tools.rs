@@ -304,7 +304,44 @@ impl Tool for FileTool {
                     identity, &output,
                 ));
             }
-            return Ok(eliteforge_agent_core::tool_batch_output(outputs));
+            // Direct batch calls do not pass through the tool middleware chain:
+            // enforce the same batch output budget before returning.
+            let guard = run
+                .extensions
+                .get::<eliteforge_agent_core::ScopedAgentServices>()
+                .and_then(|services| services.0.tool_output_budget.clone());
+            let budget = guard
+                .as_ref()
+                .map_or_else(eliteforge_agent_core::BatchOutputBudget::default, |guard| {
+                    guard.batch_output_budget()
+                });
+            let mut batch_output = eliteforge_agent_core::tool_batch_output(outputs);
+            if let Some(guard) = guard {
+                match guard
+                    .enforce_batch_budget(
+                        batch_output.clone(),
+                        &budget,
+                        run.session_id.as_str(),
+                        run.cancellation.clone(),
+                    )
+                    .await
+                {
+                    Ok(budgeted) => batch_output = budgeted,
+                    // Shrink impossibility is repaired structurally below;
+                    // genuine offload/storage errors still surface.
+                    Err(error) if eliteforge_agent_core::is_budget_shrink_error(&error) => {
+                        batch_output =
+                            eliteforge_agent_core::compact_batch_output(batch_output, &budget);
+                    }
+                    Err(error) => return Err(fail(error.to_string())),
+                }
+            } else {
+                batch_output = eliteforge_agent_core::compact_batch_output(batch_output, &budget);
+            }
+            if eliteforge_agent_core::model_output_bytes(&batch_output, true) > budget.max_bytes {
+                batch_output = eliteforge_agent_core::compact_batch_output(batch_output, &budget);
+            }
+            return Ok(batch_output);
         }
         let preparation = if let Some(prepared) = run.extensions.get::<PreparedToolInvocation>() {
             prepared.0.clone()

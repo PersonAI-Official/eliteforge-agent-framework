@@ -9,6 +9,7 @@ use eliteforge_agent_core::ToolError;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const DEFAULT_ASYNC_AFTER: Duration = Duration::from_secs(10);
+const DEFAULT_AUTO_CAPTURE_THRESHOLD_BYTES: usize = 16 * 1024;
 
 pub use eliteforge_agent_file_access::FileSystemToolsConfig;
 
@@ -21,6 +22,7 @@ pub struct SystemCommandConfig {
     async_after: Duration,
     max_output_bytes: usize,
     auto_capture_overflow: bool,
+    auto_capture_threshold_bytes: usize,
 }
 
 impl SystemCommandConfig {
@@ -33,13 +35,25 @@ impl SystemCommandConfig {
             async_after: DEFAULT_ASYNC_AFTER,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             auto_capture_overflow: false,
+            auto_capture_threshold_bytes: DEFAULT_AUTO_CAPTURE_THRESHOLD_BYTES,
         }
     }
 
-    /// Automatically persist streams larger than the initial preview to host
-    /// session attachments when `CommandOutputCaptureService` is available.
+    /// Automatically persist streams larger than
+    /// [`Self::with_auto_capture_threshold_bytes`] when
+    /// `CommandOutputCaptureService` is available. Auto-overflow capture is
+    /// host-managed offloaded output, not a user-visible chat attachment;
+    /// explicit `captureToFile: true` keeps its session-attachment semantics.
     pub fn with_auto_capture_overflow(mut self, enabled: bool) -> Self {
         self.auto_capture_overflow = enabled;
+        self
+    }
+
+    /// Byte count above which `with_auto_capture_overflow(true)` publishes an
+    /// automatically captured stream. Defaults to 16 KiB. Values below 1 are
+    /// clamped to 1.
+    pub fn with_auto_capture_threshold_bytes(mut self, bytes: usize) -> Self {
+        self.auto_capture_threshold_bytes = bytes.max(1);
         self
     }
 
@@ -184,6 +198,10 @@ impl SystemCommandConfig {
 
     pub(crate) fn auto_capture_overflow(&self) -> bool {
         self.auto_capture_overflow
+    }
+
+    pub(crate) fn auto_capture_threshold_bytes(&self) -> usize {
+        self.auto_capture_threshold_bytes
     }
 }
 

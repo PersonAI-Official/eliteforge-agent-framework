@@ -34,8 +34,10 @@ pub async fn capture_command(spec: CapturedCommand) -> Result<serde_json::Value,
     let _guard = Stop(manager.clone());
     let task = manager.start(
         CommandRequest {
+            task_id: crate::tasks::new_task_id(),
             capture: None,
             capture_only_if_overflow: false,
+            auto_capture_threshold_bytes: crate::tasks::INITIAL_READ_BYTES,
             session_id: "host-capture".into(),
             command: spec.program,
             display_command: None,

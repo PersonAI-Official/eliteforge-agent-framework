@@ -1479,6 +1479,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "diffy",
+ "eliteforge-agent-context-contracts",
  "eliteforge-agent-core",
  "eliteforge-agent-file-access",
  "eliteforge-agent-process",

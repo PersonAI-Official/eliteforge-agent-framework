@@ -233,9 +233,11 @@ fn system_command_task_write_descriptor() -> ToolDescriptor {
         "system.command.task.write",
         "command_exec_write","plugin.tools.local.description.system_command_task_write",
         json!({"type":"object", "additionalProperties":false, "required":["taskId"], "properties":{
-            "taskId":{"type":"string", "minLength":1}, "data":{"type":"string", "maxLength":65536},
+            "taskId":{"type":"string", "minLength":1},
+            "data":{"type":"string", "maxLength":65536, "description":"Input text to write. Omit or leave empty with closeStdin=false to read output without writing input."},
             "closeStdin":{"type":"boolean"}, "stdoutCursor":{"type":"integer", "minimum":0},
-            "stderrCursor":{"type":"integer", "minimum":0}, "waitMs":{"type":"integer", "minimum":0, "maximum":10000}
+            "stderrCursor":{"type":"integer", "minimum":0}, "waitMs":{"type":"integer", "minimum":0, "maximum":10000},
+            "maxBytes":{"type":"integer", "minimum":1, "maximum":65536}
         }}),
     ).with_display_resource(include_str!("tool-display.json"))
         .with_model_display_resource(include_str!("model-tool-display.json")).with_single_input().with_operation_kind(eliteforge_agent_core::ToolOperationKind::Command)
@@ -313,29 +315,8 @@ impl Tool for ReadTextTool {
                             "this host does not provide a file reference reader".into(),
                         )
                     })?;
-                let source = reader
-                    .0
-                    .read(reference, self.filesystem.max_edit_bytes(), context)
-                    .await?;
-                if source.bytes.len() > self.filesystem.max_edit_bytes() {
-                    return Err(ToolError::Failed(
-                        "referenced file exceeds input limit".into(),
-                    ));
-                }
-                let filesystem = self.filesystem.clone();
-                let context = context.clone();
-                return blocking(move || {
-                    render_text(
-                        &filesystem,
-                        input,
-                        source.bytes,
-                        None,
-                        Some(source.name),
-                        Some(source.reference),
-                        &context,
-                    )
-                })
-                .await;
+                return read_reference_text(&self.filesystem, &reader, reference, input, context)
+                    .await;
             }
         }
         let filesystem = self.filesystem.clone();
@@ -345,6 +326,246 @@ impl Tool for ReadTextTool {
             read_text(filesystem, input, &context)
         })
         .await
+    }
+}
+
+/// Stream a `fileRef` through chunked `FileReferenceReader::read_range` calls
+/// and render only the requested line window. The whole file is never held in
+/// memory: state is one chunk plus a bounded pending-line prefix and the
+/// returned content. Reading stops as soon as `endLine` is reached or the
+/// `maxBytes` output budget is exhausted.
+async fn read_reference_text(
+    filesystem: &FileSystemRoot,
+    reader: &crate::FileReferenceReaderService,
+    reference: Value,
+    input: ReadTextInput,
+    context: &RunContext,
+) -> Result<ToolOutput, ToolError> {
+    const CHUNK_BYTES: usize = 256 * 1024;
+    let start_line = input.start_line.unwrap_or(1);
+    if start_line == 0 {
+        return Err(ToolError::Failed(
+            "startLine must be greater than zero".into(),
+        ));
+    }
+    if input.end_line.is_some_and(|end_line| end_line < start_line) {
+        return Err(ToolError::Failed(
+            "endLine must be greater than or equal to startLine".into(),
+        ));
+    }
+    let max_bytes = filesystem.max_read_bytes(input.max_bytes);
+    let max_edit_bytes = filesystem.max_edit_bytes();
+    let mut stream = ReferenceTextStream::new(start_line, input.end_line, max_bytes);
+    let mut offset = 0_u64;
+    let mut name: Option<String> = None;
+    let mut resolved_reference: Option<Value> = None;
+    let fallback_reference = reference.clone();
+    loop {
+        edits::ensure_active(context)?;
+        let range = reader
+            .0
+            .read_range(reference.clone(), offset, CHUNK_BYTES, context)
+            .await?;
+        if name.is_none() {
+            name = Some(range.name.clone());
+        }
+        if resolved_reference.is_none() {
+            resolved_reference = Some(range.reference.clone());
+        }
+        // Check the total size from the first range before reading further.
+        if range.size_bytes > max_edit_bytes as u64 {
+            return Err(ToolError::Failed(
+                "referenced file exceeds input limit".into(),
+            ));
+        }
+        if range.bytes.is_empty() {
+            break;
+        }
+        let next = range.next_offset();
+        if next <= offset {
+            break;
+        }
+        stream.feed_chunk(&range.bytes)?;
+        offset = next;
+        if stream.stopped || range.eof() {
+            break;
+        }
+    }
+    stream.finish()?;
+    json_output(ReadTextOutput {
+        path: None,
+        file_name: name,
+        file_ref: resolved_reference.or(Some(fallback_reference)),
+        content: stream.content,
+        start_line,
+        end_line: stream.last_line,
+        // `fileRef` reads are not workspace edits and carry no edit version
+        // credential. Workspace path reads still return a sha256 version.
+        version: String::new(),
+        total_lines: stream.line_no,
+        truncated: stream.truncated,
+    })
+}
+
+/// Incremental line renderer for `fs_read_text` fileRef reads.
+///
+/// Mirrors the workspace `render_text` line window (`startLine`/`endLine`,
+/// `maxBytes`, UTF-8 boundary truncation, `\r\n` stripping) while consuming
+/// validated UTF-8 chunks. `line_no` counts lines seen (including a line cut
+/// off by `maxBytes`); `total_lines` in the response is therefore the number
+/// of lines scanned, which equals the real file total only when the scan
+/// reached EOF (no early stop at `endLine` or by truncation).
+struct ReferenceTextStream {
+    start_line: usize,
+    end_limit: Option<usize>,
+    max_bytes: usize,
+    content: String,
+    truncated: bool,
+    last_line: usize,
+    line_no: usize,
+    pending: Vec<u8>,
+    utf8_carry: Vec<u8>,
+    line_in_progress: bool,
+    stopped: bool,
+}
+
+impl ReferenceTextStream {
+    fn new(start_line: usize, end_limit: Option<usize>, max_bytes: usize) -> Self {
+        Self {
+            start_line,
+            end_limit,
+            max_bytes,
+            content: String::new(),
+            truncated: false,
+            last_line: start_line.saturating_sub(1),
+            line_no: 0,
+            pending: Vec::new(),
+            utf8_carry: Vec::new(),
+            line_in_progress: false,
+            stopped: false,
+        }
+    }
+
+    /// Validate UTF-8 incrementally and feed the valid prefix into the line
+    /// splitter. A trailing incomplete scalar is carried into the next chunk.
+    fn feed_chunk(&mut self, chunk: &[u8]) -> Result<(), ToolError> {
+        if self.stopped || chunk.is_empty() {
+            return Ok(());
+        }
+        let mut data = std::mem::take(&mut self.utf8_carry);
+        data.extend_from_slice(chunk);
+        let valid_len = match std::str::from_utf8(&data) {
+            Ok(_) => data.len(),
+            Err(error) => match error.error_len() {
+                Some(_) => return Err(ToolError::Failed("file is not UTF-8 text".into())),
+                None => error.valid_up_to(),
+            },
+        };
+        let valid = std::str::from_utf8(&data[..valid_len])
+            .map_err(|_| ToolError::Failed("file is not UTF-8 text".into()))?;
+        self.utf8_carry = data[valid_len..].to_vec();
+        if valid.as_bytes().contains(&0) {
+            return Err(ToolError::Failed("binary files are not supported".into()));
+        }
+        let bytes = valid.as_bytes();
+        let mut pos = 0;
+        while pos < bytes.len() && !self.stopped {
+            if let Some(rel) = bytes[pos..].iter().position(|byte| *byte == b'\n') {
+                self.push_line_part(&bytes[pos..pos + rel]);
+                if self.stopped {
+                    break;
+                }
+                self.finish_line(true);
+                pos += rel + 1;
+            } else {
+                self.push_line_part(&bytes[pos..]);
+                pos = bytes.len();
+            }
+        }
+        Ok(())
+    }
+
+    /// Append bytes of the current line. Skipped lines (`line < startLine`)
+    /// are not buffered. An in-progress emitted line that can no longer fit
+    /// the output budget is truncated immediately, so a huge single line
+    /// never accumulates in memory.
+    fn push_line_part(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.line_in_progress = true;
+        if self.line_no + 1 < self.start_line {
+            // The whole line is skipped: only its newline matters for counting.
+            self.pending.clear();
+            return;
+        }
+        self.pending.extend_from_slice(bytes);
+        // A trailing `\r` may be stripped if a newline follows; do not let it
+        // cause a premature truncation decision.
+        let pending_len = if self.pending.last() == Some(&b'\r') {
+            self.pending.len() - 1
+        } else {
+            self.pending.len()
+        };
+        let prefix = usize::from(!self.content.is_empty());
+        let remaining = self.max_bytes.saturating_sub(self.content.len());
+        if pending_len.saturating_add(prefix) > remaining {
+            self.truncate_pending_line();
+        }
+    }
+
+    fn truncate_pending_line(&mut self) {
+        if !self.content.is_empty() {
+            append_limited(&mut self.content, "\n", self.max_bytes);
+        }
+        let text = std::str::from_utf8(&self.pending)
+            .unwrap_or_default()
+            .to_owned();
+        append_limited(&mut self.content, &text, self.max_bytes);
+        self.truncated = true;
+        // The partially scanned line counts as a scanned line.
+        self.line_no += 1;
+        self.pending.clear();
+        self.line_in_progress = false;
+        self.stopped = true;
+    }
+
+    fn finish_line(&mut self, newline_terminated: bool) {
+        self.line_no += 1;
+        let line_no = self.line_no;
+        let mut line = String::from_utf8(std::mem::take(&mut self.pending)).unwrap_or_default();
+        if newline_terminated && line.ends_with('\r') {
+            line.pop();
+        }
+        self.line_in_progress = false;
+        if line_no >= self.start_line {
+            let prefix = (!self.content.is_empty()).then_some("\n");
+            if prefix
+                .is_some_and(|prefix| append_limited(&mut self.content, prefix, self.max_bytes))
+                || append_limited(&mut self.content, &line, self.max_bytes)
+            {
+                self.truncated = true;
+                self.stopped = true;
+                return;
+            }
+            self.last_line = line_no;
+        }
+        if self.end_limit.is_some_and(|end| line_no >= end) {
+            self.stopped = true;
+        }
+    }
+
+    /// Flush the final unterminated line (if any) and reject a dangling,
+    /// incomplete UTF-8 scalar. A trailing incomplete scalar after an early
+    /// stop is simply unread input, not an error.
+    fn finish(&mut self) -> Result<(), ToolError> {
+        if !self.stopped && !self.utf8_carry.is_empty() {
+            return Err(ToolError::Failed("file is not UTF-8 text".into()));
+        }
+        if !self.stopped && (self.line_in_progress || !self.pending.is_empty()) {
+            self.finish_line(false);
+        }
+        Ok(())
     }
 }
 
@@ -686,6 +907,9 @@ impl Tool for SystemCommandTool {
                 "PTY rows and cols must be between 1 and 1000".into(),
             ));
         }
+        // Assign the task id before opening captures so hosts can name an
+        // explicit capture file after it (cmd-<short id>-<stream>.txt).
+        let task_id = crate::tasks::new_task_id();
         let (capture, capture_only_if_overflow) = if input.capture_to_file {
             let provider = context
                 .extensions
@@ -697,8 +921,24 @@ impl Tool for SystemCommandTool {
                 })?;
             (
                 Some((
-                    provider.0.create("stdout", context).await?,
-                    provider.0.create("stderr", context).await?,
+                    provider
+                        .0
+                        .create(
+                            "stdout",
+                            crate::CommandOutputCaptureMode::ExplicitCapture,
+                            &task_id,
+                            context,
+                        )
+                        .await?,
+                    provider
+                        .0
+                        .create(
+                            "stderr",
+                            crate::CommandOutputCaptureMode::ExplicitCapture,
+                            &task_id,
+                            context,
+                        )
+                        .await?,
                 )),
                 false,
             )
@@ -708,8 +948,24 @@ impl Tool for SystemCommandTool {
                 .get::<crate::CommandOutputCaptureService>()
         {
             match (
-                provider.0.create("stdout", context).await,
-                provider.0.create("stderr", context).await,
+                provider
+                    .0
+                    .create(
+                        "stdout",
+                        crate::CommandOutputCaptureMode::AutoOverflow,
+                        &task_id,
+                        context,
+                    )
+                    .await,
+                provider
+                    .0
+                    .create(
+                        "stderr",
+                        crate::CommandOutputCaptureMode::AutoOverflow,
+                        &task_id,
+                        context,
+                    )
+                    .await,
             ) {
                 (Ok(stdout), Ok(stderr)) => (Some((stdout, stderr)), true),
                 _ => (None, false),
@@ -720,8 +976,10 @@ impl Tool for SystemCommandTool {
         let service = matches!(input.lifecycle, CommandLifecycle::Service);
         let task = self.tasks.start(
             CommandRequest {
+                task_id,
                 capture,
                 capture_only_if_overflow,
+                auto_capture_threshold_bytes: self.config.auto_capture_threshold_bytes(),
                 env_remove: Vec::new(),
                 session_id: context.session_id.clone(),
                 command,
@@ -804,7 +1062,7 @@ impl Tool for SystemCommandTool {
                 }
             }
         };
-        let output = task.view(0, 0, INITIAL_READ_BYTES);
+        let output = task.initial_view();
         let running = !output.progress().4;
         let completions = (!service)
             .then(|| {
@@ -930,6 +1188,7 @@ struct SystemCommandTaskWriteInput {
     stdout_cursor: Option<u64>,
     stderr_cursor: Option<u64>,
     wait_ms: Option<u64>,
+    max_bytes: Option<usize>,
 }
 
 #[async_trait]
@@ -944,11 +1203,18 @@ impl Tool for SystemCommandTaskWriteTool {
         }
         self.config
             .authorize_existing_cwd(task.cwd().and_then(|cwd| cwd.to_str()))?;
-        tokio::select! {
-            result = task.write(input.data, input.close_stdin) => result?,
-            _ = context.cancellation.cancelled() => {
-                task.request_stop();
-                return Err(ToolError::Indeterminate("stdin write cancelled; some input may already have been delivered".into()));
+        // Empty data without an EOF request is a pure read/poll. It never
+        // touches stdin, so cursors can page a running task whose stdin is
+        // closed and also a finished task. `command_exec_stop` always requests
+        // termination and must not be used for routine paging.
+        let read_only = input.data.is_empty() && !input.close_stdin;
+        if !read_only {
+            tokio::select! {
+                result = task.write(input.data, input.close_stdin) => result?,
+                _ = context.cancellation.cancelled() => {
+                    task.request_stop();
+                    return Err(ToolError::Indeterminate("stdin write cancelled; some input may already have been delivered".into()));
+                }
             }
         }
         let stdout = input.stdout_cursor.unwrap_or(0);
@@ -959,7 +1225,14 @@ impl Tool for SystemCommandTaskWriteTool {
             std::time::Duration::from_millis(input.wait_ms.unwrap_or(0).min(10000)),
         )
         .await;
-        let output = task.view(stdout, stderr, INITIAL_READ_BYTES);
+        let output = task.view(
+            stdout,
+            stderr,
+            input
+                .max_bytes
+                .unwrap_or(INITIAL_READ_BYTES)
+                .clamp(1, MAX_READ_BYTES),
+        );
         // A successful stdin write is a successful tool operation even when
         // the command later exits nonzero or has reached a terminal status.
         json_output(output)
@@ -1069,4 +1342,315 @@ fn walk_entries(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fed(
+        chunks: &[&[u8]],
+        start_line: usize,
+        end_line: Option<usize>,
+        max_bytes: usize,
+    ) -> ReferenceTextStream {
+        let mut stream = ReferenceTextStream::new(start_line, end_line, max_bytes);
+        for chunk in chunks {
+            if stream.stopped {
+                break;
+            }
+            stream.feed_chunk(chunk).expect("valid utf-8 chunk");
+        }
+        stream.finish().expect("valid utf-8 stream");
+        stream
+    }
+
+    #[test]
+    fn line_window_matches_render_text_rules() {
+        let text = b"a\nb\nc\nd\n";
+        let stream = fed(&[text], 2, Some(3), 64);
+        assert_eq!(stream.content, "b\nc");
+        assert_eq!(stream.last_line, 3);
+        assert_eq!(stream.line_no, 3);
+        assert!(!stream.truncated);
+
+        let stream = fed(&[text], 2, None, 64);
+        assert_eq!(stream.content, "b\nc\nd");
+        assert_eq!(stream.last_line, 4);
+        assert_eq!(stream.line_no, 4);
+
+        // startLine beyond EOF: no content, endLine = startLine - 1,
+        // totalLines = lines actually scanned.
+        let stream = fed(&[text], 10, None, 64);
+        assert_eq!(stream.content, "");
+        assert_eq!(stream.last_line, 9);
+        assert_eq!(stream.line_no, 4);
+    }
+
+    #[test]
+    fn stops_after_end_line_without_consuming_later_chunks() {
+        let mut stream = ReferenceTextStream::new(1, Some(50), 64 * 1024);
+        let mut chunks = 0;
+        while !stream.stopped {
+            let mut chunk = Vec::new();
+            let first = chunks * 20_000;
+            for i in first + 1..=first + 20_000 {
+                chunk.extend_from_slice(format!("line {i:06}\n").as_bytes());
+            }
+            stream.feed_chunk(&chunk).unwrap();
+            chunks += 1;
+        }
+        stream.finish().unwrap();
+        assert_eq!(chunks, 1, "endLine must stop before reading later chunks");
+        assert_eq!(stream.line_no, 50);
+        assert_eq!(stream.last_line, 50);
+        assert_eq!(stream.content.lines().count(), 50);
+        assert!(stream.content.starts_with("line 000001\n"));
+        assert!(stream.content.ends_with("line 000050"));
+        assert!(!stream.truncated);
+    }
+
+    #[test]
+    fn skipped_long_line_is_not_buffered() {
+        let mut stream = ReferenceTextStream::new(2, Some(2), 64 * 1024);
+        for _ in 0..8 {
+            stream.feed_chunk(&vec![b'a'; 64 * 1024]).unwrap();
+            assert!(stream.pending.is_empty());
+            assert!(!stream.stopped);
+        }
+        stream.feed_chunk(b"\nsecond\n").unwrap();
+        stream.finish().unwrap();
+        assert_eq!(stream.content, "second");
+        assert_eq!(stream.last_line, 2);
+        assert_eq!(stream.line_no, 2);
+    }
+
+    #[test]
+    fn oversized_single_line_truncates_without_buffering_it() {
+        let mut stream = ReferenceTextStream::new(1, None, 1024);
+        let mut chunks = 0;
+        while !stream.stopped && chunks < 10 {
+            stream.feed_chunk(&vec![b'a'; 256]).unwrap();
+            chunks += 1;
+        }
+        stream.finish().unwrap();
+        assert!(stream.stopped);
+        assert!(stream.truncated);
+        assert_eq!(stream.content.len(), 1024);
+        assert_eq!(chunks, 5);
+        assert_eq!(stream.line_no, 1);
+    }
+
+    #[test]
+    fn max_bytes_truncates_on_utf8_boundary_like_render_text() {
+        let stream = fed(&["éééééé\nnext\n".as_bytes()], 1, None, 5);
+        assert_eq!(stream.content, "éé");
+        assert!(stream.truncated);
+        assert_eq!(stream.last_line, 0);
+        assert_eq!(stream.line_no, 1);
+
+        // The newline separator shares the same byte budget as the content.
+        let stream = fed(&[b"abc\ndef\n"], 1, None, 5);
+        assert_eq!(stream.content, "abc\nd");
+        assert!(stream.truncated);
+        assert_eq!(stream.last_line, 1);
+    }
+
+    #[test]
+    fn utf8_split_across_chunks_is_validated_incrementally() {
+        let stream = fed(&[b"h\xc3", b"\xa9llo\nw\xc3", b"\xb6rld\n"], 1, None, 64);
+        assert_eq!(stream.content, "héllo\nwörld");
+        assert_eq!(stream.line_no, 2);
+
+        let mut stream = ReferenceTextStream::new(1, None, 64);
+        assert!(stream.feed_chunk(b"a\xffb").is_err());
+
+        let mut stream = ReferenceTextStream::new(1, None, 64);
+        stream.feed_chunk(b"a\xc3").unwrap();
+        assert!(stream.finish().is_err(), "dangling scalar must be rejected");
+    }
+
+    #[test]
+    fn crlf_lines_and_final_line_rules() {
+        let stream = fed(&[b"a\r\nb\r\n"], 1, None, 64);
+        assert_eq!(stream.content, "a\nb");
+
+        // A lone trailing CR without a following newline is preserved, like
+        // `str::lines()`.
+        let stream = fed(&[b"a\r"], 1, None, 64);
+        assert_eq!(stream.content, "a\r");
+
+        let stream = fed(&[b"\n"], 1, None, 64);
+        assert_eq!(stream.content, "");
+        assert_eq!(stream.last_line, 1);
+        assert_eq!(stream.line_no, 1);
+
+        let stream = fed(&[], 1, None, 64);
+        assert_eq!(stream.line_no, 0);
+        assert_eq!(stream.last_line, 0);
+    }
+
+    struct ChunkReader {
+        data: Vec<u8>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl eliteforge_agent_core::FileReferenceReader for ChunkReader {
+        async fn read(
+            &self,
+            _reference: Value,
+            _max_bytes: usize,
+            _context: &RunContext,
+        ) -> Result<eliteforge_agent_core::ReferencedFile, ToolError> {
+            Err(ToolError::Failed(
+                "fs_read_text must stream through read_range".into(),
+            ))
+        }
+
+        async fn read_range(
+            &self,
+            reference: Value,
+            offset: u64,
+            max_bytes: usize,
+            _context: &RunContext,
+        ) -> Result<eliteforge_agent_core::ReferencedFileRange, ToolError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let start = (offset as usize).min(self.data.len());
+            let end = start.saturating_add(max_bytes).min(self.data.len());
+            Ok(eliteforge_agent_core::ReferencedFileRange {
+                name: "large.log".into(),
+                reference,
+                size_bytes: self.data.len() as u64,
+                offset: start as u64,
+                bytes: self.data[start..end].to_vec(),
+            })
+        }
+    }
+
+    fn test_run_context(extensions: eliteforge_agent_core::Extensions) -> RunContext {
+        let limits = eliteforge_agent_core::RunLimits::default();
+        let cancellation = eliteforge_agent_core::CancellationToken::new();
+        let (events, _) = tokio::sync::broadcast::channel(1);
+        let identity = eliteforge_agent_core::RunId::new_v4();
+        RunContext {
+            model: None,
+            limits: limits.clone(),
+            execution_counters: None,
+            tool_dispatch_gate: std::sync::Arc::default(),
+            tool_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+            run_id: identity,
+            session_id: "test-session".into(),
+            locale: None,
+            extensions,
+            budget_journal: None,
+            usage: std::sync::Arc::default(),
+            token_ceiling: limits.max_total_tokens,
+            resources: std::sync::Arc::default(),
+            revoked_tools: std::sync::Arc::default(),
+            execution_id: identity,
+            lineage: eliteforge_agent_core::RunLineage {
+                root_run_id: identity,
+                parent_run_id: None,
+                depth: 0,
+            },
+            child_runs: std::sync::Arc::default(),
+            max_child_runs: 0,
+            max_child_depth: 0,
+            children: cancellation.child_token(),
+            deadline: tokio::time::Instant::now() + limits.run_timeout,
+            publication: std::sync::Arc::default(),
+            sequence: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            observers: None,
+            cancellation: cancellation.clone(),
+            steering: std::sync::Arc::new(std::sync::Mutex::new(
+                eliteforge_agent_core::SteeringState {
+                    pending: Default::default(),
+                    closed: true,
+                },
+            )),
+            events,
+            sinks: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn read_text_file_ref_stops_after_end_line() {
+        let mut data = Vec::new();
+        for i in 1..=5000 {
+            data.extend_from_slice(format!("line {i:06}\n").as_bytes());
+        }
+        let reader = std::sync::Arc::new(ChunkReader {
+            data,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let mut context = test_run_context(Default::default());
+        context
+            .extensions
+            .insert(crate::FileReferenceReaderService(reader.clone()));
+        let tool = ReadTextTool {
+            filesystem: FileSystemRoot::new(crate::FileSystemToolsConfig::new(".")),
+        };
+        let output = tool
+            .call(
+                json!({
+                    "fileRef": {"kind": "session_attachment", "attachmentCode": "A1"},
+                    "startLine": 1,
+                    "endLine": 50
+                }),
+                &context,
+            )
+            .await
+            .unwrap();
+        let value = output.structured.expect("structured output");
+        assert_eq!(value["startLine"], 1);
+        assert_eq!(value["endLine"], 50);
+        assert_eq!(value["totalLines"], 50);
+        assert_eq!(value["truncated"], false);
+        assert_eq!(value["version"], "");
+        assert_eq!(value["fileName"], "large.log");
+        assert_eq!(
+            value["content"].as_str().unwrap().lines().count(),
+            50,
+            "only the requested window is rendered"
+        );
+        assert_eq!(
+            reader.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "endLine must stop the read_range loop after the first chunk"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_text_file_ref_rejects_oversized_file_from_first_range() {
+        let reader = std::sync::Arc::new(ChunkReader {
+            data: vec![b'a'; 8 * 1024 * 1024 + 1],
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let mut context = test_run_context(Default::default());
+        context
+            .extensions
+            .insert(crate::FileReferenceReaderService(reader.clone()));
+        let tool = ReadTextTool {
+            filesystem: FileSystemRoot::new(crate::FileSystemToolsConfig::new(".")),
+        };
+        let error = tool
+            .call(
+                json!({"fileRef": {"kind": "session_attachment", "attachmentCode": "A1"}}),
+                &context,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("referenced file exceeds input limit"),
+            "{error}"
+        );
+        assert_eq!(
+            reader.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the size check happens from the first range without draining the file"
+        );
+    }
 }

@@ -245,6 +245,18 @@ CREATE TABLE IF NOT EXISTS ef_session_artifacts(
     artifact_id TEXT NOT NULL,
     PRIMARY KEY(session_id,artifact_id));
 CREATE INDEX IF NOT EXISTS ef_session_artifacts_artifact ON ef_session_artifacts(artifact_id);
+-- Session-scoped automatic offloads (tool output overflow). Ordinals are
+-- allocated inside the writing transaction; FIFO eviction reads this index.
+CREATE TABLE IF NOT EXISTS ef_session_auto_artifacts(
+    session_id TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(session_id,artifact_id),
+    UNIQUE(session_id,ordinal));
+CREATE INDEX IF NOT EXISTS ef_session_auto_artifacts_order
+    ON ef_session_auto_artifacts(session_id,ordinal);
 CREATE TABLE IF NOT EXISTS ef_goals(
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -280,6 +292,7 @@ pub(crate) const SESSION_TABLES: &[(&str, &str)] = &[
     ("ef_session_kv", "session_id"),
     ("ef_branches", "session_id"),
     ("ef_goals", "session_id"),
+    ("ef_session_auto_artifacts", "session_id"),
 ];
 
 /// Idempotent DDL plus the version fence. Runs inside the caller's transaction

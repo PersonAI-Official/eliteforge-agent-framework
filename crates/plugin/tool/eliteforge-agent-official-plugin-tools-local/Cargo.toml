@@ -8,6 +8,7 @@ description = "In-process filesystem and asynchronous system-command plugins"
 
 [dependencies]
 eliteforge-agent-core = { path = "../../../framework/eliteforge-agent-core" }
+eliteforge-agent-context-contracts = { path = "../../../framework/eliteforge-agent-context-contracts" }
 eliteforge-agent-process = { path = "../../../support/eliteforge-agent-process" }
 eliteforge-agent-file-access = { path = "../../../support/eliteforge-agent-file-access" }
 async-trait.workspace = true

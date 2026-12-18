@@ -9,8 +9,8 @@ pub const TOOL_IMPLEMENTATION_DESCRIPTION: &str =
 pub mod capture;
 mod output_capture;
 pub use output_capture::{
-    CommandOutputCaptureProvider, CommandOutputCaptureService, CommandOutputFile,
-    CommandOutputWriter,
+    CommandOutputCaptureMode, CommandOutputCaptureProvider, CommandOutputCaptureService,
+    CommandOutputFile, CommandOutputPublish, CommandOutputWriter, explicit_capture_file_name,
 };
 mod coordinated_tools;
 pub mod coordination;

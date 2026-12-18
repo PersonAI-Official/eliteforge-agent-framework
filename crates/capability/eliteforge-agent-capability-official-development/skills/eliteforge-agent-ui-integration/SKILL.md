@@ -2,7 +2,7 @@
 name: eliteforge-agent-ui-integration
 description: "指导其他 agent 将 @personai/agent-ui-* npm 包接入 React/Vue 或浏览器应用，包括包选择、统一版本、样式、ChatAdapter、A2UI action、消息交付文件、Composer 回调和终端 transport；也用于从本地链接迁移到 npm。"
 metadata:
-  version: 1.0.34
+  version: 1.0.35
 ---
 
 # EliteForge Agent UI 对接
@@ -31,6 +31,7 @@ metadata:
 - `ChatRuntimeWindow` 管理会话与运行状态；宿主完全控制状态时使用 `ChatPanel`，浮窗使用 `ChatWindow`。只需输入区时选择独立 `Composer`，无需引入聊天运行时。
 - 不把宿主实体直接强转成公共类型；保留稳定 ID、错误代码、AbortSignal 和运行身份。断开流观察不等于停止 Agent，停止必须走后端 `stopRun`。
 - 运行失败通知可显示宿主诊断：在终止 `RUN_ERROR` 事件上附带 `diagnostic: { traceId, href }`，chat-core 校验后带到 `runError` notice；`href` 必须是同源绝对路径。React/Vue 用 `workRailLabels.notices.traceId(traceId)` / `viewTrace` 翻译，React 可用 `renderRunNoticeExtra(notice)` 追加内容。诊断来自事件，`HistoryRun` 不携带 trace，刷新后的入口需宿主自行提供。
+- 失败通知只来自真正失败的运行：历史里仅 `HistoryRun.status === "Failed"` 的 `error` 会生成失败通知与错误详情；手动停止的运行（`Interrupted`，或 `AGENT_CANCELLED` / `AGENT_RUN_STOPPED` / `CANCELLED` 的 `RUN_ERROR`）显示停止状态，不算运行失败。`historyRunFailure(run)` 与 `isChatCancellationError(raw, code)` 可供宿主复用同一判断。该修复当前仅在源码中，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
 - 消息操作行（复制按钮所在行）可通过 `renderMessageActions(message)` 追加宿主按钮；React 在每条消息的复制按钮之后渲染，节点复用 `ef-chat__icon-button` 保持悬停与图标尺寸一致（自 `1.0.0-preview.41` 起包含）。
 - A2UI 的协议 `version` / Catalog ID 与 npm 包版本不同；协议字段必须符合包内 schema，不得替换成 npm 版本号。A2UI 不自动发送网络请求或恢复审批。
 - 交付文件走 `ChatMessage.artifacts`（`version: "v1"` 的扁平 `items`），UI 不接收文件路径或 `source`。React/Vue adapter 实现 `artifactAction` / `artifactContentUrl` 并可按需声明 `supportsArtifacts`；`actions` 是权威列表，前两个动作以内联纯图标按钮展示（首个为主按钮，悬停或键盘聚焦时显示文案，其余动作进入保留文字的溢出菜单）；未知版本、畸形载荷或空 `items` 不渲染。RN 使用 `ArtifactList`，预览只能由宿主提供；状态用 `artifactStates` 表达，失败重试重复上次动作。
