@@ -179,3 +179,5 @@ fn memory_pack(
 若使用官方存储服务，依赖存储的自定义插件可在 `install` 中解析 `LongTermMemoryService` 后注册上述两个服务；需要声明依赖 `storage.local`，不要在已完成构建的 Framework 上追加插件。
 
 默认 MemoryTools 只提供 `memory_search` / `memory_get`。需要保存/删除才调用 `.allow_writes()` 并配置相应审批。保存记录提供稳定 ID 和来源；更新/删除带读取到的版本，冲突后重新读取，不覆盖他人的更新。
+
+同一插件还提供多来源上下文 API：`MemoryContextContributor::new(id, scope, source)` 以 `MemoryScope` + `MemoryRevision` 绑定数据块；`MemoryContextSource::read` 只读准备好的内存快照，异步检索和取消放在 contributor 内，`MemoryContextRevisionGuard` 可在压缩前后校验 revision。`BorrowUnusedMemoryBudget` 按实际 token 消耗分配固定块并把剩余额度借给历史块；`BoundMemoryData` 用宿主 DTO 映射做有界裁剪；`MemorySemanticDataReducer` 沿用 `ModelCompressor` 与 `SummaryStore` 做语义压缩。入口仍是 `ContextLayout`；`ContextBlockConfig::compress_at(trigger_bps, target_bps)` 分离触发与目标阈值，`with_min_compression_gain(tokens)` 拒绝收益不足的改写。

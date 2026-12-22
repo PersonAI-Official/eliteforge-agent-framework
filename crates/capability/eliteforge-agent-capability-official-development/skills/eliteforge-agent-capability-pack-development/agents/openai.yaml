@@ -1,0 +1,4 @@
+interface:
+  display_name: "EliteForge Capability Pack Development"
+  short_description: "Create and verify EliteForge Agent Framework capability packs"
+  default_prompt: "Use $eliteforge-agent-capability-pack-development to create a new capability pack crate for my use case and verify it builds."

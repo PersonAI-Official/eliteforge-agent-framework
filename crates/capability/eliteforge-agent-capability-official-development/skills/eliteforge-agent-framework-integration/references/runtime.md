@@ -47,6 +47,8 @@ HTTP 层返回 `Content-Type: text/event-stream`，及时刷新。消费流和�
 
 页面断开是否取消任务由产品决定。需后台继续时，由后台任务持有 handle 并 `wait`，页面只持有 `handle.observe()` 返回的观察对象或宿主广播订阅；丢弃观察者不取消运行，丢弃拥有运行的 handle/wait future 会取消。
 
+`AgUiOptions`（`AgUiPlugin::new(options)`）控制呈现流的 `capacity`（默认 256）、`max_event_bytes`（默认 1 MiB，范围 1 KiB–16 MiB）、`max_open_items`（默认 1024）、`include_reasoning`（默认 true）和 `include_error_details`（默认 false，失败仅给通用文案）。单个事件超过 `max_event_bytes` 时会先剥离媒体、截断展示文本（标记 `[truncated for presentation]`），仍放不下才以 `AGUI_EVENT_TOO_LARGE` 终止本次呈现流；队列满为 `AGUI_STREAM_OVERFLOW`。这些失败只关闭呈现流，不取消运行，事实结果仍以 `agent.wait` 与持久历史为准；截断后的展示内容也不能当作完整业务数据。
+
 ## 3. 原始事件流
 
 不需要 AG-UI 时，使用框架事件：

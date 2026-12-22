@@ -19,6 +19,8 @@ let agent = framework.agent(AgentSelection {
 }).build().await?;
 ```
 
+官方包启用 `goal` feature 时也可直接用 `LocalFirstCapabilityPack::goal_loop(true)` 安装 `GoalPlugin`；多 loop 并存，仍要为 Agent 显式选择执行 loop（如 `official.loop.react`）。
+
 构建后创建真实 Session/Goal，再启动目标执行：
 
 ```rust
@@ -136,7 +138,7 @@ let builder = builder
 
 此处 builder 尚未安装 official；不要重复安装。选择已同步的真实模型 `ModelRef::new("personai", model_id)`；若用包内工具，选择 `framework.tools.discovery`，模型先调用 `tool_search` 查找 PersonAI 工具，再用 `tool_schema` 取得精确 schema。
 
-包支持 Chat、向量、重排、多媒体、语音、检测等绑定，具体目录取决于服务器和授权。默认工具含搜索、图片提交/查询和文本/图片检测。登录、签到、账户等客户端从 `connection.services()` 给宿主使用，不自动成为 Agent 工具。
+包支持 Chat、向量、重排、多媒体、语音、检测等绑定，具体目录取决于服务器和授权。默认工具为 `personai_generate_image`（生成图片）与 `personai_query_image`（查询图片任务），由包内的 Discovery 提供；旧的搜索与文本/图片检测工具已移除。登录、签到、账户等客户端从 `connection.services()` 给宿主使用，不自动成为 Agent 工具。
 
 首次 connect 必须联网同步成功。多个 Framework 可共享同账号的 Arc 连接，不能跨账号共享；先关闭 Framework，最后 `connection.close().await`。关闭单个 Agent 不关闭共享连接。已有统一 Discovery 时使用 `pack.tools()` 加入它，并安装 `pack.without_tools()`，避免重复发现。
 
@@ -258,6 +260,8 @@ let official = official.telemetry(telemetry);
 ```
 
 exporter、采样和 SDK provider 生命周期由宿主负责；先关 Framework，再 flush/shutdown provider。不要记录密钥或未经授权的完整模型输入。需要采集/查询服务时另配 `official-plugin-otel-collector`，不是仅安装 TelemetryPlugin 就自动部署 collector。
+
+需要查询已持久化的遥测时，可安装 `eliteforge_agent_official_plugin_storage_local::TelemetryStoragePlugin`（或直接用 `SqliteTelemetryStore`）；它从 `framework.services()?.get::<TelemetryStoreService>()` 暴露 `TelemetryStore`。`query_trace_records` / `query_root_spans` 按 `TelemetryRecordQuery`（属性、排除项、谓词、关键词、`contains_span`、排序与分页）返回带 `TelemetryRollup` 的记录，另有 `distinct_span_attributes` 与 `ancestor_spans`。tenant、workspace 等归属属性由宿主写入并在查询前做授权过滤。
 
 A2UI 需增加 `eliteforge-agent-official-plugin-a2ui`。客户端确认支持对应版本和 catalog 后，装配和请求如下：
 

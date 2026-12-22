@@ -2,7 +2,7 @@
 name: eliteforge-agent-framework-integration
 description: 使用 EliteForge Agent Framework 构建 Rust Agent 应用、插件、工具与能力包。新建 Tron 能力包时先调用随技能提供的生成器创建完整骨架，再填写业务内容；提供模型、上下文、Skills、MCP、审批、持久化、流式输出教程，以及 Tron 菜单编码与导航校验。
 metadata:
-  version: 1.6.5
+  version: 1.6.6
 ---
 
 # EliteForge Agent Framework 使用手册
@@ -146,6 +146,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 要让模型查询订单，使用随技能分发的[订单助手模板](assets/order-agent/Cargo.toml)。目录含完整 `Cargo.toml`、`src/main.rs`、`src/orders.rs`，可以复制为新项目，也可以合入现有应用。
 
 模板包含真实模型配置、声明式能力包、查询工具、系统指令、Agent 选择和关闭路径。演示订单为 `A100 → 已发货`；把 `orders.rs` 中的内存查询替换成宿主已授权的订单服务。逐步讲解见[扩展开发](references/extensions.md)。
+
+创建或扩展独立、可复用的 Framework 能力包 crate，或设计 pack ID、配置类型、声明式能力与内置 Skills 时，使用 `eliteforge-agent-capability-pack-development` 技能。下面的内容仍是应用内能力包的最小示例。
 
 | 要实现什么 | 教程 | 章内内容 |
 | --- | --- | --- |

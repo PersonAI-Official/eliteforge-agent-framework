@@ -42,6 +42,13 @@ flowchart LR
 
 源码导航：`packages/chat-core/src/{types,history,a2ui,artifacts}.ts`、两端 ChatRuntimeWindow、`docs/integration-guide.md`、`docs/chat-a2ui.md`。
 
+### 消息批注（annotations）
+
+- 用户消息用 `ChatMessage.annotations` 保存批注（`ChatAnnotation`：`id`、`messageId`、`selectedText`、`comment`）；宿主随消息持久化，并在提交前按当前会话和用户授权确认 `messageId`。
+- Web 的 `ChatRuntimeWindow` / `ChatPanel` 支持选中正文文字后新增、编辑待发送批注：`pendingAnnotations` 与 `onPendingAnnotationsChange` 可受控；`annotationLabels`（`ChatRuntimeWindow` 通过 `config.annotationLabels` 传入）和 `formatAnnotationCount(count)` 覆盖文案。答复正文可用 `#chat-annotation-<id>` 引用批注。
+- React Native 不提供划线选择与评论编辑，只展示已有批注：`ChatPanel` / `MessageList` 用 `chatAnnotationsByMessage` 把 `annotations` 绑定到所属用户轮次，并用 `chatAnnotationAnswerMessageIds` 只在该轮最终答复末尾列出未内联引用的批注标签；用户消息显示批注计数。`annotationLabels` / `formatAnnotationCount` 是组件 props；`MessageBubble` 单独使用时接受当前轮次的 `annotations`、`annotationLabels`、`formatAnnotationCount` 与 `showAnnotationCitations`。
+- `chat-core/headless` 导出平台无关的 `chatAnnotationsByMessage`、`chatAnnotationAnswerMessageIds`、`chatAnnotationTooltip` 与 `chatAnnotationForHref`。RN 的批注展示目前仅在源码中，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
+
 ## 独立 Composer
 
 使用 `composer-react` / `composer-vue` 导出的 `Composer`。`draft` 由宿主控制；React 使用 `onDraftChange`，Vue 使用 `draft-change`。发送回调区分 `send`、`queue`、`steer`；运行中可用模式通过 `runningSubmitModes` 配置，不能把界面显示的 steer 当成后端能力。
@@ -88,6 +95,8 @@ interface ChatArtifacts {
 - 超过 `ARTIFACT_COLLAPSED_COUNT`（4）项时折叠。`states` 按条目 id 标记 `pending` / `failed`，失败时 UI 重试上次动作（缺省为主按钮）。
 - React/Vue adapter 实现 `artifactAction(session, { runId, itemId, action }, signal)` 执行 `open` / `reveal` / `save`，以及 `artifactContentUrl(session, { runId, itemId, disposition })` 返回 `inline` / `attachment` URL；仅在后端支持时声明 `supportsArtifacts`。运行时预览用 `inline` URL 打开新标签页，`onArtifactPreview` 可替换。
 - React/Vue 组件 props 一致：`artifacts`、`onAction`、`onPreview`、`labels`、`locale`、`states`。RN 使用 `ArtifactList`，动作是内联按钮行；没有宿主 `onPreview` 时不显示预览，也不自行打开 URL。
+
+Web 端内联动作与失败重试的纯图标按钮（文案悬停/聚焦显示，带 `aria-label`）以及 `ApprovalCard` 不渲染左侧装饰图标的改动属当前源码，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
 
 源码导航：`packages/chat-core/src/{artifacts,types}.ts`、`packages/chat-react/src/ChatArtifacts.tsx`、`packages/chat-vue/src/components/ChatArtifacts.vue`、`packages/chat-react-native/src/ArtifactList.tsx`、`docs/integration-guide.md`、`docs/react-native.md`。
 

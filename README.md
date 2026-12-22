@@ -155,6 +155,8 @@ crates/
 
 技能中的 API 基线以目标宿主的 Cargo.lock 为准，接入代码和场景说明随技能分发。已有项目按需合入代码；新项目可以从 `assets/order-agent/` 开始。
 
+[Framework 能力包开发技能](crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-capability-pack-development/SKILL.md) 用英文说明如何创建或扩展可复用的 Rust 能力包 crate：pack ID 与配置、插件组合、声明式能力、内置 Skills 和验证。API 契约与可编译示例随技能分发，无需通过源码路径查找。
+
 ## 常用命令
 
 ```sh

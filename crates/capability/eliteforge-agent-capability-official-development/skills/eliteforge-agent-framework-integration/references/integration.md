@@ -55,15 +55,19 @@ chat.close().await;
 | `model` | `ModelRef::new(connection_id, model_id)` | 把插件 ID 当 connection_id |
 | `model_strategy` | 注册 `ModelStrategyPlugin` 的 ID，如 `model.strategy` | 安装策略后未选中 |
 | `agent_loop` | 提供 LoopService 的插件 ID | 自定义 Loop 安装后仍期望默认选择 |
+| `external_agent` | 外部引擎适配器插件 ID，如 `external::EXTERNAL_AGENT_ID` | 和 `agent_loop` 混淆；两者分别选择外部引擎与本地执行 loop |
 | `tool_providers` | Provider 所属插件 ID 列表 | 填入 pack ID 或 `lookup_order` |
 | `tools` | 所选 Provider 内工具的内部 ID | 填入模型调用名 |
 | `tool_policies` | 工具策略插件 ID 列表 | 用空列表意外移除策略 |
 | `context_sources` | ContextContributor 所属插件 ID 列表 | 填入 Data block_id 而非插件 ID |
 | `skills` | frontmatter 中的技能 name | 填文件路径 |
+| `skills_from_host` | 设为 `true` 后每轮从 `RunRequest.extensions` 读取 `SkillAccess` | 缺 `SkillAccess` 会报 `MissingService("host SkillAccess")`；此时静态 `skills` 列表不生效 |
 | `outputs` | 输出工厂所属插件 ID 列表 | 以为过滤输出就会停止运行 |
 | `context_assembler/budget/reducer` | 对应候选服务的插件 ID | 自定义组装器与另一套预算配置混装 |
 
 `None` 与 `Some(vec![])` 不同。`None` 通常表示继承 Framework 默认；默认 `tool_providers`、`skills`、`context_sources` 均为空。`tools = None` 不额外缩小已选 Provider 的工具；`Some(vec![])` 则不允许其中任何工具。策略与输出默认保留已安装服务；需要筛选时显式填写列表。工具策略不通过 `.defaults(...)` 自动继承选择字段，需在 Agent 上明确选择或保留默认全部策略。
+
+`skills_from_host = true` 时不要再用静态 `skills`；宿主必须按已认证的用户授权为每一轮 `RunRequest.extensions` 插入 `eliteforge_agent_core::SkillAccess { names }`，缺失会在启动运行时返回 `MissingService("host SkillAccess")`。
 
 可为多个 Agent 设置公共默认：
 

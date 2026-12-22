@@ -163,6 +163,7 @@ SKILL_VALIDATOR ?= $(if $(strip $(CODEX_HOME)),$(CODEX_HOME),$(_BUILD_CACHE_HOME
 .PHONY: development-capability-check
 development-capability-check:
 	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-framework-integration
+	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-capability-pack-development
 	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-ui-integration
 	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-ui-theme
 	cargo check $(_CARGO_FLAGS) -p eliteforge-agent-capability-official-development

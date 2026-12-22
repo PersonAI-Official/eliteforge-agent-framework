@@ -2,7 +2,7 @@
 name: eliteforge-agent-ui-integration
 description: "指导其他 agent 将 @personai/agent-ui-* npm 包接入 React/Vue 或浏览器应用，包括包选择、统一版本、样式、ChatAdapter、A2UI action、消息交付文件、Composer 回调和终端 transport；也用于从本地链接迁移到 npm。"
 metadata:
-  version: 1.0.35
+  version: 1.0.36
 ---
 
 # EliteForge Agent UI 对接
@@ -18,7 +18,7 @@ metadata:
 ## 工作流程
 
 1. 检查宿主框架、构建工具、已有 UI/设计系统、所需功能及已安装包。按[包与安装](references/packages.md)选择所需包，核对目标版本的 `exports`、`peerDependencies` 和类型声明。源码分支中的新 API 不代表已在 npm 发布。
-2. 通过公共 npm 安装同一个明确版本的全部 Agent UI 依赖，并更新锁文件。已发布的最近基线版本为 `1.0.0-preview.41`（若某功能标注为当前源码能力，消费方需等待或安装包含对应修复的发布版本）；`latest` 默认指向最近一次正式或预发布版本，但它是可移动标签，不能替代版本一致性检查。用户另定版本时先核对该版本元数据。
+2. 通过公共 npm 安装同一个明确版本的全部 Agent UI 依赖，并更新锁文件。已发布的最近基线版本为 `1.0.0-preview.41`（若某功能标注为当前源码能力，消费方需等待或安装包含对应修复的发布版本）；`latest` 是可移动标签，当前 `@personai/agent-ui-chat-react` 的 `latest` 仍是 `1.0.0-preview.39`、`next` 才是 `1.0.0-preview.41`。不要假设 `latest` 指向最新构建，以 `npm view ... dist-tags` 的实际结果和精确版本为准。用户另定版本时先核对该版本元数据。
 3. 显式导入对应样式；评估全局主题对宿主的影响。只通过公开导出、属性、插槽、CSS 变量和主题挂点扩展。
 4. 按所需模块读取[宿主运行契约](references/host-contracts.md)，实现 adapter/transport/回调。先用 mock 验证 UI 可以，但交付时必须区分 mock 与真实后端的验证结果。
 5. 运行宿主已有类型检查、构建及相关检查，检查浏览器真实交互和资源释放。仅在用户要求时新增测试代码。
@@ -32,9 +32,10 @@ metadata:
 - 不把宿主实体直接强转成公共类型；保留稳定 ID、错误代码、AbortSignal 和运行身份。断开流观察不等于停止 Agent，停止必须走后端 `stopRun`。
 - 运行失败通知可显示宿主诊断：在终止 `RUN_ERROR` 事件上附带 `diagnostic: { traceId, href }`，chat-core 校验后带到 `runError` notice；`href` 必须是同源绝对路径。React/Vue 用 `workRailLabels.notices.traceId(traceId)` / `viewTrace` 翻译，React 可用 `renderRunNoticeExtra(notice)` 追加内容。诊断来自事件，`HistoryRun` 不携带 trace，刷新后的入口需宿主自行提供。
 - 失败通知只来自真正失败的运行：历史里仅 `HistoryRun.status === "Failed"` 的 `error` 会生成失败通知与错误详情；手动停止的运行（`Interrupted`，或 `AGENT_CANCELLED` / `AGENT_RUN_STOPPED` / `CANCELLED` 的 `RUN_ERROR`）显示停止状态，不算运行失败。`historyRunFailure(run)` 与 `isChatCancellationError(raw, code)` 可供宿主复用同一判断。该修复当前仅在源码中，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
-- 消息操作行（复制按钮所在行）可通过 `renderMessageActions(message)` 追加宿主按钮；React 在每条消息的复制按钮之后渲染，节点复用 `ef-chat__icon-button` 保持悬停与图标尺寸一致（自 `1.0.0-preview.41` 起包含）。
+- 消息操作行可由宿主追加按钮：React 的 `ChatPanel` / `ChatRuntimeWindow` 使用 `renderMessageActions(message)`，Vue 使用 `#messageActions="{ message }"` 作用域插槽，React Native 的 `ChatPanel` / `MessageList` / `MessageBubble` 也使用 `renderMessageActions(message)`。React/Vue 在每条非工作过程消息的复制按钮之后渲染（React Native 在气泡下方），Web 节点复用 `ef-chat__icon-button` 保持悬停与图标尺寸一致（自 `1.0.0-preview.41` 起包含）。
+- 消息批注：`ChatMessage.annotations` 保存用户所选原文与评论。React/Vue 的 `ChatRuntimeWindow` / `ChatPanel` 提供 Web 的划线选择、编辑与待发送批注（`pendingAnnotations` / `onPendingAnnotationsChange`）；React Native 的 `ChatPanel` / `MessageList` 只展示消息上已有的批注，用户消息显示批注计数，并只在所属轮次的最终答复末尾列出未内联引用（`#chat-annotation-<id>`）的批注标签。`chat-core/headless` 导出平台无关的 `chatAnnotationsByMessage`、`chatAnnotationAnswerMessageIds`、`chatAnnotationTooltip`、`chatAnnotationForHref`；`annotationLabels` 和 `formatAnnotationCount(count)` 可覆盖文案，`MessageBubble` 单独使用时传入 `annotations` 和 `showAnnotationCitations`。RN 的批注展示目前仅在源码中，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
 - A2UI 的协议 `version` / Catalog ID 与 npm 包版本不同；协议字段必须符合包内 schema，不得替换成 npm 版本号。A2UI 不自动发送网络请求或恢复审批。
-- 交付文件走 `ChatMessage.artifacts`（`version: "v1"` 的扁平 `items`），UI 不接收文件路径或 `source`。React/Vue adapter 实现 `artifactAction` / `artifactContentUrl` 并可按需声明 `supportsArtifacts`；`actions` 是权威列表，前两个动作以内联纯图标按钮展示（首个为主按钮，悬停或键盘聚焦时显示文案，其余动作进入保留文字的溢出菜单）；未知版本、畸形载荷或空 `items` 不渲染。RN 使用 `ArtifactList`，预览只能由宿主提供；状态用 `artifactStates` 表达，失败重试重复上次动作。
+- 交付文件走 `ChatMessage.artifacts`（`version: "v1"` 的扁平 `items`），UI 不接收文件路径或 `source`。React/Vue adapter 实现 `artifactAction` / `artifactContentUrl` 并可按需声明 `supportsArtifacts`；`actions` 是权威列表，前两个动作以内联纯图标按钮展示（首个为主按钮，悬停或键盘聚焦时显示文案，其余动作进入保留文字的溢出菜单）；未知版本、畸形载荷或空 `items` 不渲染。RN 使用 `ArtifactList`，预览只能由宿主提供；状态用 `artifactStates` 表达，失败重试重复上次动作。Web 端纯图标按钮与 tooltip 样式属当前源码，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
 - A2UI 每条消息包含 `version` 和一个操作，`surfaceId`、`components` 放在操作对象内。`1.0.0-preview.4` 支持 `TextField.placeholder` 字符串/路径绑定；启用时必须核对前后端 Catalog 和渲染版本，不将提示作为字段值。
 - A2UI Surface 展示消息沿用所属运行的状态，不独立代表执行中。`1.0.0-preview.4` 修复 Surface 缺少历史记录导致已完成运行持续显示“工作中”的问题；验收时同时检查历史恢复与真实执行中的状态。
 - 浏览器终端通过宿主 PTY 服务工作，不在前端创建 shell。服务端凭据、模型密钥和权限判断留在服务端。

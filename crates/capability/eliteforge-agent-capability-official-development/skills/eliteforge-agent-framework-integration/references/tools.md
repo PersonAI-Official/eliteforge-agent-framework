@@ -299,3 +299,12 @@ pub enum CommandOutputPublish {
 `search_grep` 新增可选 `fileRef`（与 `root` 互斥）：对 `offloaded_output` 走 `ArtifactStore` + 同样的会话鉴权，对 `session_attachment` 走 `FileReferenceReader::read_range`；以 256 KiB 分块流式扫描（默认上限 32 MiB、15 秒、10000 条结果 / 2 MiB 行数据），无需把 20 MiB 日志整块读入上下文。`contextLines`（0–100）用流式上下文窗口附带前后行；`mode=content|files|count`，其中 `files` 在首个匹配后即停止扫描。content 行含 `path`、`line`、`byteOffset`、`text`、`textTruncated`、`isMatch`：`byteOffset` 是返回的 `text` 首字节的绝对偏移，可作为 `session_file_read` 的 `offset`；不超过 8 KiB 的行整行匹配且 `byteOffset` 等于行首。超过 8 KiB 的长行按至多约 80 KiB（64 KiB 步进 + 两侧各 8 KiB 重叠）的重叠窗口流式匹配：单次匹配文本不超过 8 KiB 时跨窗口/分块必能找到，超过该重叠的单个超长匹配可能漏检，`^`/`$` 只在真实行边界解释；命中后返回匹配位置附近至多 8 KiB 的 UTF-8 安全窗口（`byteOffset` 为该窗口起点、可能大于行首；`textTruncated` 表示窗口被裁剪），不会把整行缓冲进内存。结果同样使用 120 秒快照分页（`nextCursor`）；`complete` / `limitReason` 表示是否完整扫描，`scannedBytes` / `scannedLines` / `sizeBytes` 描述实际扫描量。`fileRef` 与 `root` 同时给出、非法 kind/id、无权或不存在都会明确报错。原有按 `root` 的忽略规则、glob 与分页行为不变。
 
 `fs_read_text` 的 `fileRef` 分支（非 `workspace_path`）按 256 KiB 分块调用 `FileReferenceReader::read_range` **流式**渲染，不再先收集整文件：内存中只保留当前分块、受限的当前行前缀与返回内容；达到 `endLine` 或 `maxBytes` 输出预算耗尽（`truncated=true`）即停止读取，因此 `startLine=1,endLine=50` 不会读完大文件。首个 range 的 `size_bytes` 超过 `max_edit_bytes` 时在继续读取前报错。UTF-8 校验（跨分块保留不完整标量，非法 UTF-8 报错；只校验实际扫描到的字节，早停后未读部分不校验）、NUL 二进制拒绝、`\r\n` 行切分、`maxBytes` 的字符边界截断与 `startLine`/`endLine` 语义均与工作区读取一致。`workspace_path` 仍转换为普通工作区路径，行为（含 `version`/`totalLines`）不变；`fileRef` 读取**没有工作区编辑凭证**：`version` 为空字符串，`totalLines` 只是已扫描到的行数（早停或截断时是真实总行数的下界，只有扫描到 EOF 才等于全文件行数）。返回字段仍为 `content`、`startLine`、`endLine`（最后一条完整返回的行，截断行不计）、`version`、`totalLines`、`truncated`、`path`（fileRef 为 null）、`fileName`、`fileRef`。宿主 `FileReferenceReader::read_range` 应实现真正的范围读并返回 `ReferencedFileRange {name, reference, size_bytes, offset, bytes}`；缺省回退到 `read(offset + max_bytes)`，其 `size_bytes` 可能只是下界。
+
+### 工具输出预算
+
+模型可见的工具结果还受两层字节预算约束，由 `ToolOutputOffloadConfig` 配置：
+
+- `batch_output_budget`（`BatchOutputBudget`，默认 64 KiB）：一个批量结果。
+- `turn_output_budget`（`TurnOutputBudget`，默认 128 KiB）：一步内所有独立顶层结果合计。
+
+超限时先将完整原始结果或各批量项转存到 `ArtifactStore`，模型看到等份额的有界预览，并带整批、单项或嵌套的 `fileRef` 与 `retrievalHint`；turn 预算从最大的输出开始降级，直到合计达标。`session_file_read` 的显式分页结果不按单工具阈值再次转存，但仍计入 turn 预算。宿主可提供自定义 `ToolOutputBudgetGuard`（经 `ToolOutputBudgetService` 安装）替换预算与转存策略；未安装 guard 时引擎按预算做结构化截断作为兜底。转存结果仍是 `offloaded_output`，按上面的 `session_file_read` 读取。
