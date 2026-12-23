@@ -13,7 +13,7 @@ pub type CapabilityFactory =
 
 `FrameworkBuilder::capability_pack(...)` only records a selection root. `FrameworkBuilder::build()` then:
 
-1. Resolves the selected pack closure through `included_packs()`. A pack ID selected twice is `DuplicatePack`; an inclusion cycle is `PackCycle`.
+1. Resolves the selected pack closure through `included_packs()`. A pack listed twice in `roots`, or listed as a root while some root also includes it, is `DuplicatePack`; a child that two parents both include is selected once (the first parent's instance wins). An inclusion cycle is `PackCycle`.
 2. Calls `preflight()` on every selected pack. This is the place for inert configuration validation; it must not acquire resources.
 3. Collects ordinary plugins plus each pack's `plugins()` and validates all capability descriptors for the selected pack IDs: IDs, dependencies, cycles, and shared-instance compatibility. Validation completes before any factory runs.
 4. Calls descriptor factories in dependency order with the owning pack's `configuration()`. Repeated declarations of one shared instance reuse one object. Each result is wrapped in a plugin.
@@ -42,7 +42,7 @@ pub trait CapabilityPack: Send + Sync {
 - **`configuration`** returns the value passed to `CapabilityPackBuilder::new`. Factories downcast it to their declared concrete `Config` type. One pack must use one configuration type. `()` is the convention for no configuration.
 - **`preflight`** validates configuration before any plugin installs. Return `AgentError::InvalidConfiguration("reason".into())` for a bad value. Keep it synchronous and free of side effects.
 - **`plugins`** returns already-constructed plugin declarations. The Framework calls this method during preflight and again during installation, so returning equivalent declarations without side effects is required. Each plugin's `id()` must be unique in the selected graph.
-- **`included_packs`** adds child packs to the explicit selection closure. Selecting the same child twice (directly or through two parents) is an error. `depends_on` does not select another pack.
+- **`included_packs`** adds child packs to the explicit selection closure. A child that two parents both include is selected once (the first parent's instance wins); listing that child as a root as well is `DuplicatePack`. `depends_on` does not select another pack.
 - **`skill_sources`** contributes embedded or directory-backed Agent Skills. `registry_skill_sources` defaults to the same list and is the host-registration view; a pack with its own dynamic `SkillProvider` can override it.
 - **`requires_skills_runtime`** is normally derived automatically from `#[capability]` descriptors. Override it only for a pack that contributes a `SkillProvider` outside the descriptor system.
 - **`for_framework_scope`** is an advanced hook for rebuilding a pack for a Framework instance's scope. A normal pack leaves it as `None`.
@@ -235,7 +235,7 @@ A host normally also installs a loop, model, context, and storage pack such as `
 | Variant or message | Likely cause | Fix |
 | --- | --- | --- |
 | `CapabilityError::EmptyPackId` / `EmptyCapabilityId` | An ID string is empty. | Use a non-empty stable ID. |
-| `CapabilityError::DuplicatePack` | A pack ID was selected twice, often as both a root and an included child or through two parents. | Select it once; remove the duplicate root or include. |
+| `CapabilityError::DuplicatePack` | A pack ID appears twice in `roots`, or is both a root and an included child. A child shared by two parents is fine. | Select it once; remove the duplicate root or include. |
 | `CapabilityError::PackCycle` | `included_packs()` contains a cycle. | Remove the cyclic include. |
 | `CapabilityError::DuplicateCapabilityId` | Two descriptors share an ID. | Merge them or give each a unique namespaced ID. |
 | `CapabilityError::PluginIdConflict` | A descriptor ID equals an ordinary plugin ID. | Use one registration path and a unique ID. |

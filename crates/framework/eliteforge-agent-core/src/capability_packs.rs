@@ -734,13 +734,31 @@ fn materialize_capabilities(
     Ok(plugins)
 }
 
+/// Packs reachable from the explicit `roots` through `included_packs()`.
+///
+/// A dependency that two parents both include is selected once (the first
+/// parent's instance wins), so diamond-shaped inclusion composes without
+/// error. Explicit selection must stay unique: listing the same pack twice in
+/// `roots`, or listing as a root a pack that a root also includes, is
+/// `DuplicatePack` regardless of order, so two explicit configurations of one
+/// pack never silently shadow each other.
 pub fn selected_pack_closure(
     roots: &[Arc<dyn CapabilityPack>],
 ) -> Result<BTreeMap<String, Arc<dyn CapabilityPack>>, CapabilityError> {
     let mut selected = BTreeMap::new();
     let mut visiting = Vec::new();
+    let mut root_ids = HashSet::new();
     for root in roots {
-        collect_pack(root.clone(), &mut selected, &mut visiting)?;
+        let id = root.id().to_owned();
+        if id.trim().is_empty() {
+            return Err(CapabilityError::EmptyPackId);
+        }
+        if !root_ids.insert(id.clone()) {
+            return Err(CapabilityError::DuplicatePack { pack: id });
+        }
+    }
+    for root in roots {
+        collect_pack(root.clone(), &mut selected, &mut visiting, &root_ids)?;
     }
     Ok(selected)
 }
@@ -749,6 +767,7 @@ fn collect_pack(
     pack: Arc<dyn CapabilityPack>,
     selected: &mut BTreeMap<String, Arc<dyn CapabilityPack>>,
     visiting: &mut Vec<String>,
+    root_ids: &HashSet<String>,
 ) -> Result<(), CapabilityError> {
     let id = pack.id().to_owned();
     if id.trim().is_empty() {
@@ -759,13 +778,20 @@ fn collect_pack(
         cycle.push(id);
         return Err(CapabilityError::PackCycle { packs: cycle });
     }
-    if selected.contains_key(&id) {
+    // Roots are collected with an empty `visiting`; a non-empty stack means
+    // this pack was reached as an included child.
+    if !visiting.is_empty() && root_ids.contains(&id) {
         return Err(CapabilityError::DuplicatePack { pack: id });
+    }
+    if selected.contains_key(&id) {
+        // Another parent already selected this shared dependency; it is
+        // included once and the earlier instance is kept.
+        return Ok(());
     }
 
     visiting.push(id.clone());
     for child in pack.included_packs() {
-        collect_pack(child, selected, visiting)?;
+        collect_pack(child, selected, visiting, root_ids)?;
     }
     visiting.pop();
     selected.insert(id, pack);

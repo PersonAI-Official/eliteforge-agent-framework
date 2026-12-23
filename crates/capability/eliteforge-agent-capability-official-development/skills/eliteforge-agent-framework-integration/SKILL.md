@@ -2,7 +2,7 @@
 name: eliteforge-agent-framework-integration
 description: 使用 EliteForge Agent Framework 构建 Rust Agent 应用、插件、工具与能力包。新建 Tron 能力包时先调用随技能提供的生成器创建完整骨架，再填写业务内容；提供模型、上下文、Skills、MCP、审批、持久化、流式输出教程，以及 Tron 菜单编码与导航校验。
 metadata:
-  version: 1.6.6
+  version: 1.6.8
 ---
 
 # EliteForge Agent Framework 使用手册
@@ -153,7 +153,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | --- | --- | --- |
 | 多 Agent、装配和权限选择 | [装配与配置](references/integration.md) | 默认项、选择字段、共享范围、重配置 |
 | 模型端点、多连接、Embedding、自定义模型 | [模型接入](references/models.md) | 配置、ModelRef、策略、直接调用 |
-| 自定义工具、插件、业务能力包 | [扩展开发](references/extensions.md) | 订单实现、宏、配置、服务与生命周期 |
+| 自定义工具、插件、业务能力包、外部账号 | [扩展开发](references/extensions.md) | 订单实现、宏、配置、服务与生命周期、OAuth2 引擎与 `host.external_account.*` |
 | 文件/命令、MCP、Skills、Web/Media | [官方工具与技能](references/tools.md) | 启用代码、Provider ID、调用参数 |
 | 系统指令、RAG、历史预算、记忆 | [上下文与存储](references/context.md) | Contributor、布局、SQLite、记忆接法 |
 | SSE、取消、问答审批、恢复 | [运行与交互](references/runtime.md) | 请求处理、状态流转、恢复与排错 |

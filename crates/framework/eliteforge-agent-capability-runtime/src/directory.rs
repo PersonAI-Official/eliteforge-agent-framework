@@ -72,6 +72,7 @@ impl ExtensionRouter for RemoteExtensionDirectory {
                     run,
                     Some(services),
                     &target.instance.pack().manifest.permissions,
+                    &target.instance.pack().manifest.external_accounts,
                     &target.declaration.id,
                 );
                 target

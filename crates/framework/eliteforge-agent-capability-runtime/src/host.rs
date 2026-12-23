@@ -19,6 +19,12 @@ fn decode_delta(params: &Value) -> Result<RunCommitDelta, RpcFault> {
         Some(delta) => decode(delta.clone()),
     }
 }
+fn external_account_kind(params: &Value) -> Result<&str, RpcFault> {
+    params["accountKind"]
+        .as_str()
+        .filter(|kind| !kind.is_empty())
+        .ok_or_else(|| RpcFault::new("missing accountKind"))
+}
 fn fault(error: impl std::error::Error + 'static) -> RpcFault {
     let erased: &(dyn std::error::Error + 'static) = &error;
     let indeterminate = erased
@@ -67,6 +73,11 @@ fn fault(error: impl std::error::Error + 'static) -> RpcFault {
         }
     }
 }
+/// External account failures carry their typed form so a sidecar can
+/// reconstruct the exact `ExternalAccountError`.
+pub(crate) fn external_account_fault(error: ExternalAccountError) -> RpcFault {
+    typed_fault(&error, error.to_string())
+}
 fn agent_indeterminate(error: &AgentError) -> bool {
     match error {
         AgentError::Indeterminate(_)
@@ -89,6 +100,8 @@ pub(crate) struct RunHost<'a> {
     pub models: Option<&'a dyn ChatExecutor>,
     pub estimator: Option<&'a dyn TokenEstimator>,
     pub permissions: &'a [String],
+    /// Account kinds and scopes the calling package declared in its manifest.
+    pub external_accounts: &'a [ExternalAccountRequirement],
     caller: &'a str,
     conversation: Option<Box<dyn ConversationSession>>,
     tools: Vec<ToolBinding>,
@@ -105,6 +118,7 @@ impl<'a> RunHost<'a> {
         run: &'a RunContext,
         services: Option<&'a AgentServices>,
         permissions: &'a [String],
+        external_accounts: &'a [ExternalAccountRequirement],
         caller: &'a str,
     ) -> Self {
         Self {
@@ -113,11 +127,33 @@ impl<'a> RunHost<'a> {
             models: services.and_then(|s| s.models.as_deref()),
             estimator: None,
             permissions,
+            external_accounts,
             caller,
             conversation: None,
             tools: Vec::new(),
             leases: BTreeMap::new(),
         }
+    }
+    fn external_account_broker(
+        &self,
+    ) -> Result<std::sync::Arc<dyn ExternalAccountBroker>, RpcFault> {
+        self.run
+            .extensions
+            .get::<std::sync::Arc<dyn ExternalAccountBroker>>()
+            .map(|broker| (*broker).clone())
+            .ok_or_else(|| external_account_fault(ExternalAccountError::EngineNotInstalled))
+    }
+    /// Manifest declaration for `account_kind`. `list` and `acquire` both go
+    /// through here so a package can never touch or enumerate an account kind
+    /// it did not declare; `required=false` entries count as declared.
+    fn declared_external_account(
+        &self,
+        account_kind: &str,
+    ) -> Result<&'a ExternalAccountRequirement, RpcFault> {
+        self.external_accounts
+            .iter()
+            .find(|requirement| requirement.account_kind == account_kind)
+            .ok_or_else(|| external_account_fault(ExternalAccountError::Forbidden))
     }
     async fn conversation(&mut self) -> Result<&mut Box<dyn ConversationSession>, RpcFault> {
         if self.conversation.is_none() {
@@ -417,6 +453,46 @@ impl<'a> RunHost<'a> {
                         )
                         .await
                         .map_err(fault)?,
+                )
+            }
+            "host.external_account.list" => {
+                let account_kind = external_account_kind(&params)?;
+                self.declared_external_account(account_kind)?;
+                let broker = self.external_account_broker()?;
+                encode(
+                    broker
+                        .list_accounts(self.run, account_kind)
+                        .await
+                        .map_err(external_account_fault)?,
+                )
+            }
+            "host.external_account.acquire" => {
+                let account_kind = external_account_kind(&params)?;
+                let scopes: Vec<String> = match params.get("scopes") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(scopes) => decode(scopes.clone())?,
+                };
+                let requirement = self.declared_external_account(account_kind)?;
+                if !scopes
+                    .iter()
+                    .all(|scope| requirement.scopes.contains(scope))
+                {
+                    return Err(external_account_fault(ExternalAccountError::Forbidden));
+                }
+                let broker = self.external_account_broker()?;
+                encode(
+                    broker
+                        .acquire_credential(
+                            self.run,
+                            &ExternalCredentialRequest {
+                                account_kind: account_kind.into(),
+                                scopes,
+                                account_code: params["accountCode"].as_str().map(str::to_owned),
+                                force_refresh: params["forceRefresh"].as_bool().unwrap_or(false),
+                            },
+                        )
+                        .await
+                        .map_err(external_account_fault)?,
                 )
             }
             "host.interaction.publish" => {

@@ -2,7 +2,7 @@
 name: eliteforge-agent-capability-pack-development
 description: Create or extend reusable EliteForge Agent Framework capability pack crates. Covers pack IDs and configuration, plugin composition, declarative capabilities, bundled skills, exports, and verification. Use when adding a capability pack or turning plugins into one; not for building a host application or Tron installable ZIP packages.
 metadata:
-  version: 1.0.0
+  version: 1.0.1
 ---
 
 # Develop an EliteForge Capability Pack

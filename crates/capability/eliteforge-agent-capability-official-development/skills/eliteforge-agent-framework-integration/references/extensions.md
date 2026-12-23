@@ -14,6 +14,7 @@
 | 调用前审批/禁止写入 | `ToolPolicy`，不在描述文字中模拟权限 |
 | 拦截执行或记录耗时 | 对应 Run/Model/Tool Middleware |
 | 宿主按钮直接调用业务功能 | 普通业务服务或 `AgentOperation`；不必让 LLM 生成工具调用 |
+| 让能力包使用用户的 GitHub 等外部账号 | 宿主安装 `ExternalAccountBroker`，包声明 `external_accounts` 并经 `host.external_account.*` 取短期令牌；见第 7 节 |
 
 ## 2. 定义模型可调用的工具
 
@@ -119,7 +120,7 @@ let builder = builder.capability_pack(shop_pack(ShopConfig {
 
 Agent 选择工具的同时加 `context_sources: Some(vec!["shop.instructions".into()])`。包是安装单元，不是权限单位。Cargo 引入 crate 只完成编译链接；调用 `.capability_pack(shop_pack(...))` 才选中并执行工厂。
 
-要组合子包，用 `.include(other_pack)`。`depends_on` 只排序与校验依赖，不会自动启用子包。工厂必须是同步函数；异步连接建立放到返回插件的 `install`。
+要组合子包，用 `.include(other_pack)`。`depends_on` 只排序与校验依赖，不会自动启用子包。多个父包各自 `.include` 同一个子包（菱形依赖）时只选中一次，先遍历到的父包的实例生效；但顶层 roots 之间重复 id，或某个 root 同时又被其他 root `.include` 为子包，仍报 `CapabilityError::DuplicatePack`，包含环则报 `PackCycle`。工厂必须是同步函数；异步连接建立放到返回插件的 `install`。
 
 模板的 `orders.rs` 还演示了另一种写法：在 `ContextContributor` 的 impl 上直接加 `#[capability(pack = "shop", id = "shop.instructions", config = ShopConfig, factory = ShopInstructions::from_config)]`。这适合已有 trait 实现；`#[capability_factory]` 则适合工具描述、第三方类型和配置对象。两种方案选一种，不能给同一 ID 重复注册。
 
@@ -224,3 +225,97 @@ impl RunMiddleware for Timing {
 ```
 
 在 builder 上安装 `.plugin(RunMiddlewarePlugin::new("shop.timing", Timing))`。`next` 只能调用一次。ModelMiddleware 包围 Chat 调用；ToolMiddleware 包围工具调用。取消时 future 可被丢弃，普通后置代码不会保证执行；资源释放仍按插件生命周期处理。
+
+## 7. 外部账号与 OAuth2 引擎
+
+能力包需要使用用户的外部账号（GitHub、GitLab、云盘等）时，不自行保存 token。职责分为三部分：
+
+| 角色 | 归属 | 职责 |
+| --- | --- | --- |
+| `ExternalAccountBroker` | 宿主 | 保存已连接账号与凭据，校验运行归属，签发短期访问令牌 |
+| `OAuth2Engine`（`framework.oauth2-engine`） | 插件或 sidecar 实现 | 执行授权跳转、换码、刷新、撤销等协议步骤 |
+| 包 manifest `external_accounts` + `permissions` | 能力包 | 声明需要的账号类型与 scope，经 Host API 取令牌 |
+
+类型由 `eliteforge-agent-external-account` crate 定义，`eliteforge-agent-framework` 与 `eliteforge-agent-capability-runtime` 重导出。`SecretValue` 的 `Debug`/`Display` 固定输出 `[REDACTED]`，但为跨 RPC 仍序列化为普通字符串：不要把含 `SecretValue` 的序列化结果写入日志。
+
+### 宿主：安装 Broker
+
+```rust
+use async_trait::async_trait;
+use eliteforge_agent_external_account::*;
+use eliteforge_agent_core::RunContext;
+
+struct HostBroker; // 持有已认证用户、账号存储与凭据
+#[async_trait]
+impl ExternalAccountBroker for HostBroker {
+    async fn list_accounts(&self, run: &RunContext, account_kind: &str)
+        -> Result<Vec<ExternalAccountSummary>, ExternalAccountError> { /* 按运行归属过滤 */ unimplemented!() }
+    async fn acquire_credential(&self, run: &RunContext, request: &ExternalCredentialRequest)
+        -> Result<ExternalCredentialLease, ExternalAccountError> { /* 校验账号已授予 request.scopes，必要时刷新 */ unimplemented!() }
+}
+```
+
+`ExternalAccountBroker` 不是扩展点，而是运行级宿主服务。Framework 在 `run.extensions.get::<Arc<dyn ExternalAccountBroker>>()` 查找；宿主为每个允许访问外部账号的运行放入：
+
+```rust
+let broker: std::sync::Arc<dyn ExternalAccountBroker> = std::sync::Arc::new(HostBroker);
+request.extensions.insert(broker);
+```
+
+缺少 broker 时 Host API 返回 `ExternalAccountError::EngineNotInstalled`。`acquire_credential` 返回的 `ExternalCredentialLease` 只含 `account_code`、`token_type`、`bearer_token`、`expires_at`（Unix 毫秒，`0` 表示不过期），没有 refresh token 字段；刷新由 broker 自行完成。
+
+### OAuth2 引擎：进程内插件或 sidecar
+
+进程内实现用 `OAuth2EnginePlugin` 注册，它同时贡献 `OAuth2EngineService` 与 `dyn OAuth2Engine` 扩展，broker 可用 `framework.services()?.extensions::<dyn OAuth2Engine>()` 取到引擎：
+
+```rust
+let builder = builder.plugin(OAuth2EnginePlugin::named("host.oauth2", HostOAuth2Engine));
+```
+
+sidecar 包在 manifest 中声明 `framework.oauth2-engine` 实现与 `oauth2_providers`，并用 `TypedBackend::oauth2_engine` 注册四个操作（`begin_authorize`、`exchange_code`、`refresh_token`、`revoke_token`，参数为 `{"request": …}`，camelCase）。注意 `CapabilityPackManifest` 顶层键沿用 snake_case（`oauth2_providers`、`external_accounts`），只有条目内部字段是 camelCase；写成 `oauth2Providers` 会被 `deny_unknown_fields` 拒绝。可选的 `description` 是 locale → 文案的映射（如 `{"zh-CN": "…", "en": "…"}`），宿主在能力包卡片上按请求语言选用，缺省时回退到 README：
+
+```rust
+backend.oauth2_engine("pack.oauth2", std::sync::Arc::new(Engine))?;
+```
+
+```json
+"implementations": [
+  {"id": "pack.oauth2", "extension": "framework.oauth2-engine", "contract": "^1.0.0"}
+],
+"oauth2_providers": [
+  {
+    "id": "github", "accountKind": "github", "displayName": "GitHub",
+    "authorizationUrl": "https://github.com/login/oauth/authorize",
+    "tokenUrl": "https://github.com/login/oauth/access_token",
+    "clientId": "<client id>", "usePkce": true, "defaultScopes": ["read:user"],
+    "scopes": [{"id": "read:user", "name": "读取用户信息"}],
+    "extraAuthParams": {"prompt": "consent"}
+  }
+]
+```
+
+安装校验：`authorizationUrl`、`tokenUrl` 及可选的 `revocationUrl`、`userinfoUrl` 必须是 `https`，且不得携带 userinfo（拒绝 `https://user:pass@host` 这类把凭据写进 URL 的写法）；`clientId` 不能为空；`id` 与 `accountKind` 遵循能力包 ID 规则（非空、≤128、仅字母数字与 `.-_`）；`id` 不得重复。`clientSecret`、`revocationUrl`、`userinfoUrl` 可省略。引擎错误以 `ExternalAccountError` 序列化到 `RpcFault.data`，宿主侧按原变体还原。
+
+### 包侧：Host API
+
+```rust
+use eliteforge_agent_capability_runtime::BackendCallContext;
+use eliteforge_agent_external_account::*;
+
+async fn read_profile(context: &BackendCallContext) -> Result<ExternalCredentialLease, ExternalAccountError> {
+    let _accounts = context.list_external_accounts("github").await?;
+    context.acquire_external_account("github", &["read:user".into()], None, false).await
+}
+```
+
+对应的原始 Host RPC 为 `host.external_account.list {accountKind}` → `ExternalAccountSummary[]` 与 `host.external_account.acquire {accountKind, scopes, accountCode?, forceRefresh?}` → `ExternalCredentialLease`，字段 camelCase。manifest 必须声明（顶层键 snake_case）：
+
+```json
+"permissions": ["external_account.list", "external_account.acquire"],
+"external_accounts": [{"accountKind": "github", "required": true, "scopes": ["read:user"]}]
+```
+
+- 权限沿用前缀规则：`external_account.list`、`external_account.acquire` 或 `external_account.*`，未声明返回 `host capability not declared`。
+- `list` 与 `acquire` 的 `accountKind` 都必须与 `external_accounts` 中某项精确相等（`required=false` 的条目同样算已声明），`list` 不能用来枚举未声明的账号类型；`acquire` 的 `scopes` 必须是该条目 `scopes` 的子集。越界时 Host 不调用 broker，返回 typed `RpcFault`（`code` `-32001`，`data` 为 `{"kind":"forbidden"}`），sidecar 经 `BackendCallContext` 还原为 `ExternalAccountError::Forbidden`。
+- `external_accounts[].accountKind` 非空且不重复；`required=true`（默认）时至少声明一个 scope，`required=false` 可为空。
+- broker 失败时 `ExternalAccountError` 从 `RpcFault.data` 还原为具体变体，例如 `Forbidden`、`NotConnected`、`InsufficientScopes{missing_scopes}`、`ReauthorizationRequired`；仅拿到 `bearer_token.expose()` 向 provider 发请求，不写日志、不持久化。

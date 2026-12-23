@@ -359,7 +359,7 @@ pub fn capability_pack(
 }
 ```
 
-A child gets its own configuration and ID. Do not also add the child as a root: selecting the same ID twice is `DuplicatePack`. Use `depends_on` only when you need ordering between selected IDs; it never selects the child.
+A child gets its own configuration and ID. Do not also add the child as a root: a pack that is both a root and an included child is `DuplicatePack`. Two parents may `.include` the same child pack; it is selected once and the first parent's instance wins. Use `depends_on` only when you need ordering between selected IDs; it never selects the child.
 
 `CapabilityPackBuilder` has no configuration-validation hook. If the pack needs one, implement `CapabilityPack` directly and keep the same descriptor configuration type:
 

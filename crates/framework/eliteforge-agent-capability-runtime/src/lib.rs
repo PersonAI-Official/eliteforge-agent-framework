@@ -19,6 +19,7 @@ mod sdk;
 mod selection;
 mod typed_sdk;
 mod usage;
+pub use eliteforge_agent_external_account::*;
 pub use manager::*;
 pub use manifest::*;
 pub use outputs::*;

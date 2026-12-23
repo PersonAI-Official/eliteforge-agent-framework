@@ -63,6 +63,63 @@ model_adapter!(
     SpeechSynthesisRequest
 );
 type ShutdownCallback = Box<dyn FnOnce() -> BoxFuture<'static, Result<(), RpcFault>> + Send>;
+impl BackendCallContext {
+    /// Connected external accounts of one kind that the host lets this run see.
+    /// The kind must be declared in the package manifest; an undeclared kind
+    /// yields `ExternalAccountError::Forbidden` without reaching the broker.
+    pub async fn list_external_accounts(
+        &self,
+        account_kind: &str,
+    ) -> Result<Vec<ExternalAccountSummary>, ExternalAccountError> {
+        self.external_accounts(
+            "host.external_account.list",
+            json!({"accountKind":account_kind}),
+        )
+        .await
+    }
+    /// Short-lived access token for an account kind declared in the package
+    /// manifest; `scopes` must be a subset of the declaration. The lease never
+    /// carries a refresh token. An undeclared kind or an out-of-declaration
+    /// scope yields `ExternalAccountError::Forbidden` without reaching the
+    /// broker.
+    pub async fn acquire_external_account(
+        &self,
+        account_kind: &str,
+        scopes: &[String],
+        account_code: Option<&str>,
+        force_refresh: bool,
+    ) -> Result<ExternalCredentialLease, ExternalAccountError> {
+        self.external_accounts(
+            "host.external_account.acquire",
+            json!({"accountKind":account_kind,"scopes":scopes,"accountCode":account_code,"forceRefresh":force_refresh}),
+        )
+        .await
+    }
+    async fn external_accounts<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, ExternalAccountError> {
+        let value = self
+            .host_call(method, params)
+            .await
+            .map_err(external_account_error)?;
+        serde_json::from_value(value).map_err(|e| ExternalAccountError::Invalid(e.to_string()))
+    }
+}
+/// Rebuilds the typed error the host put into `RpcFault.data`; a bare fault
+/// without typed data degrades to `Invalid`.
+fn external_account_error(fault: RpcFault) -> ExternalAccountError {
+    if let Some(data) = fault.data
+        && let Ok(error) = serde_json::from_value(data.clone())
+    {
+        return error;
+    }
+    ExternalAccountError::Invalid(fault.message)
+}
+fn external_account_fault(error: ExternalAccountError) -> RpcFault {
+    typed_fault(&error, error.to_string())
+}
 #[derive(Default)]
 pub struct TypedBackend {
     methods: BTreeMap<(String, String), Arc<Method>>,
@@ -136,6 +193,69 @@ impl TypedBackend {
                     .map_err(|e| typed_fault(&e, e.to_string()))
             }
         })
+    }
+    /// Serves the `framework.oauth2-engine` operations for one sidecar engine.
+    pub fn oauth2_engine(&mut self, id: &str, engine: Arc<dyn OAuth2Engine>) -> RuntimeResult<()> {
+        self.method(id, "begin_authorize", {
+            let engine = engine.clone();
+            move |params: Value, _| {
+                let engine = engine.clone();
+                async move {
+                    let request = decode(params["request"].clone())?;
+                    encode(
+                        engine
+                            .begin_authorize(&request)
+                            .await
+                            .map_err(external_account_fault)?,
+                    )
+                }
+            }
+        })?;
+        self.method(id, "exchange_code", {
+            let engine = engine.clone();
+            move |params: Value, _| {
+                let engine = engine.clone();
+                async move {
+                    let request = decode(params["request"].clone())?;
+                    encode(
+                        engine
+                            .exchange_code(&request)
+                            .await
+                            .map_err(external_account_fault)?,
+                    )
+                }
+            }
+        })?;
+        self.method(id, "refresh_token", {
+            let engine = engine.clone();
+            move |params: Value, _| {
+                let engine = engine.clone();
+                async move {
+                    let request = decode(params["request"].clone())?;
+                    encode(
+                        engine
+                            .refresh_token(&request)
+                            .await
+                            .map_err(external_account_fault)?,
+                    )
+                }
+            }
+        })?;
+        self.method(id, "revoke_token", {
+            let engine = engine.clone();
+            move |params: Value, _| {
+                let engine = engine.clone();
+                async move {
+                    let request = decode(params["request"].clone())?;
+                    engine
+                        .revoke_token(&request)
+                        .await
+                        .map_err(external_account_fault)?;
+                    Ok(Value::Null)
+                }
+            }
+        })?;
+        Ok(())
     }
     pub fn long_term_memory(
         &mut self,

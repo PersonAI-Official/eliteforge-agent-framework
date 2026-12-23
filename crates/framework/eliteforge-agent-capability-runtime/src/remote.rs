@@ -76,6 +76,7 @@ impl RemoteImplementation {
             run,
             services.as_ref().map(|s| s.0.as_ref()),
             self.permissions(),
+            self.external_accounts(),
             &self.declaration.id,
         );
         self.scoped_agent(operation, params, &mut host).await
@@ -272,6 +273,7 @@ impl ChatModel for RemoteImplementation {
                 &run.0,
                 services.as_ref().map(|s| s.0.as_ref()),
                 self.permissions(),
+                self.external_accounts(),
                 &self.declaration.id,
             )
         });
@@ -329,6 +331,7 @@ impl ContextContributor for RemoteImplementation {
             input.run,
             services.as_ref().map(|s| s.0.as_ref()),
             self.permissions(),
+            self.external_accounts(),
             &self.declaration.id,
         );
         host.estimator = Some(input.estimator);
@@ -440,6 +443,19 @@ impl RemoteImplementation {
     ) -> Result<T, MemoryError> {
         serde_json::from_value(self.invoke(operation, params).await.map_err(memory_error)?)
             .map_err(|e| MemoryError::Backend(e.to_string()))
+    }
+    /// Pure protocol step; no Host callback scope is needed.
+    async fn external_account<T: DeserializeOwned>(
+        &self,
+        operation: &str,
+        params: Value,
+    ) -> Result<T, ExternalAccountError> {
+        serde_json::from_value(
+            self.invoke(operation, params)
+                .await
+                .map_err(external_account_error)?,
+        )
+        .map_err(|e| ExternalAccountError::Invalid(e.to_string()))
     }
 }
 #[async_trait]
@@ -821,6 +837,7 @@ impl Tool for RemoteTool {
             context,
             services.as_ref().map(|s| s.0.as_ref()),
             self.implementation.permissions(),
+            self.implementation.external_accounts(),
             &self.implementation.declaration.id,
         );
         let value=self.implementation.invoke_scoped("call",json!({"tool":self.id,"arguments":arguments,"run":run_identity(context),"lease":self.resource.handle()}),&mut host).await.map_err(tool_error)?;
@@ -880,6 +897,9 @@ impl RemoteImplementation {
     fn permissions(&self) -> &[String] {
         &self.instance.pack().manifest.permissions
     }
+    fn external_accounts(&self) -> &[ExternalAccountRequirement] {
+        &self.instance.pack().manifest.external_accounts
+    }
     async fn scoped_agent<T: DeserializeOwned>(
         &self,
         operation: &str,
@@ -926,14 +946,19 @@ impl AgentLoop for RemoteImplementation {
         context: &RunContext,
         services: &AgentServices,
     ) -> Result<RunResult, AgentError> {
-        self.scoped_agent("run",json!({"request":request,"resume":request.resume.as_ref().map(|r|json!({"run_id":r.run_id,"response":r.response})),"run":run_identity(context)}),&mut crate::host::RunHost::new(context,Some(services),self.permissions(), &self.declaration.id)).await
+        self.scoped_agent("run",json!({"request":request,"resume":request.resume.as_ref().map(|r|json!({"run_id":r.run_id,"response":r.response})),"run":run_identity(context)}),&mut crate::host::RunHost::new(context,Some(services),self.permissions(), self.external_accounts(), &self.declaration.id)).await
     }
 }
 #[async_trait]
 impl ContextReducer for RemoteImplementation {
     async fn reduce(&self, input: &ContextReductionInput<'_>) -> Result<Vec<Message>, AgentError> {
-        let mut host =
-            crate::host::RunHost::new(input.run, None, self.permissions(), &self.declaration.id);
+        let mut host = crate::host::RunHost::new(
+            input.run,
+            None,
+            self.permissions(),
+            self.external_accounts(),
+            &self.declaration.id,
+        );
         host.models = Some(input.models);
         host.estimator = Some(input.estimator);
         let mut params = json!({"block":input.block,"budget":input.budget,"model":input.model,"history":input.history,"run":run_identity(input.run),"limits":input.limits,"overflow_recoveries":input.overflow_recoveries});
@@ -950,8 +975,13 @@ impl ContextAssembler for RemoteImplementation {
         &self,
         input: &ContextAssemblyInput<'_>,
     ) -> Result<ContextWindow, AgentError> {
-        let mut host =
-            crate::host::RunHost::new(input.run, None, self.permissions(), &self.declaration.id);
+        let mut host = crate::host::RunHost::new(
+            input.run,
+            None,
+            self.permissions(),
+            self.external_accounts(),
+            &self.declaration.id,
+        );
         host.models = Some(input.models);
         host.estimator = Some(input.estimator);
         self.scoped_agent("assemble",json!({"stage":input.stage,"attempt":input.attempt,"step":input.step,"model":input.model,"budget":input.budget,"history":input.history,"instructions":input.instructions,"tools":input.tools,"options":input.options,"run":run_identity(input.run),"limits":input.limits,"overflow_recoveries":input.overflow_recoveries}),&mut host).await
@@ -995,6 +1025,7 @@ impl RunMiddleware for RemoteImplementation {
                     context,
                     Some(services),
                     self.permissions(),
+                    self.external_accounts(),
                     &self.declaration.id,
                 ),
             },
@@ -1047,8 +1078,13 @@ impl ModelMiddleware for RemoteImplementation {
         next: ModelNext<'_>,
     ) -> Result<ChatResponse, ModelError> {
         let stream = next.stream;
-        let mut host =
-            crate::host::RunHost::new(context.run, None, self.permissions(), &self.declaration.id);
+        let mut host = crate::host::RunHost::new(
+            context.run,
+            None,
+            self.permissions(),
+            self.external_accounts(),
+            &self.declaration.id,
+        );
         host.estimator = Some(next.estimator);
         let value=self.invoke_scoped("intercept",json!({"request":request,"model":context.model,"stage":context.stage,"step":context.step,"attempt":context.attempt,"run":run_identity(context.run),"continuation":"host.next"}),&mut ModelContinuation{next:Some(next),host,stream,context}).await.map_err(model_error)?;
         serde_json::from_value(value).map_err(|e| ModelError::Fatal(e.to_string()))
@@ -1083,7 +1119,7 @@ impl ToolMiddleware for RemoteImplementation {
         context: &ToolInvocationContext<'_>,
         next: ToolNext<'_>,
     ) -> Result<ToolOutput, ToolError> {
-        let value=self.invoke_scoped("intercept",json!({"call":context.call,"descriptor":context.descriptor,"invocation_id":context.invocation_id,"run":run_identity(context.run),"continuation":"host.next"}),&mut ToolContinuation{next:Some(next),host:crate::host::RunHost::new(context.run,None,self.permissions(), &self.declaration.id)}).await.map_err(tool_error)?;
+        let value=self.invoke_scoped("intercept",json!({"call":context.call,"descriptor":context.descriptor,"invocation_id":context.invocation_id,"run":run_identity(context.run),"continuation":"host.next"}),&mut ToolContinuation{next:Some(next),host:crate::host::RunHost::new(context.run,None,self.permissions(), self.external_accounts(), &self.declaration.id)}).await.map_err(tool_error)?;
         serde_json::from_value(value).map_err(|e| ToolError::Indeterminate(e.to_string()))
     }
 }
@@ -1121,5 +1157,45 @@ impl EventSink for RemoteImplementation {
                 )
                 .await;
         }
+    }
+}
+fn external_account_error(error: RuntimeError) -> ExternalAccountError {
+    if let RuntimeError::Fault(fault) = &error
+        && let Some(data) = &fault.data
+        && let Ok(error) = serde_json::from_value(data.clone())
+    {
+        return error;
+    }
+    ExternalAccountError::Invalid(error.to_string())
+}
+#[async_trait]
+impl OAuth2Engine for RemoteImplementation {
+    async fn begin_authorize(
+        &self,
+        request: &OAuth2BeginRequest,
+    ) -> Result<OAuth2BeginResult, ExternalAccountError> {
+        self.external_account("begin_authorize", json!({"request":request}))
+            .await
+    }
+    async fn exchange_code(
+        &self,
+        request: &OAuth2ExchangeRequest,
+    ) -> Result<ExternalAccountGrant, ExternalAccountError> {
+        self.external_account("exchange_code", json!({"request":request}))
+            .await
+    }
+    async fn refresh_token(
+        &self,
+        request: &OAuth2RefreshRequest,
+    ) -> Result<ExternalAccountGrant, ExternalAccountError> {
+        self.external_account("refresh_token", json!({"request":request}))
+            .await
+    }
+    async fn revoke_token(
+        &self,
+        request: &OAuth2RevokeRequest,
+    ) -> Result<(), ExternalAccountError> {
+        self.external_account::<()>("revoke_token", json!({"request":request}))
+            .await
     }
 }

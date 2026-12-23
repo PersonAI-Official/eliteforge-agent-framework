@@ -575,6 +575,7 @@ impl Plugin for RemoteMemberPlugin {
         }
         match self.declaration.extension.as_str() {
             "framework.agent-loop" => multiple!(LoopService, AgentLoop),
+            "framework.oauth2-engine" => multiple!(OAuth2EngineService, OAuth2Engine),
             "framework.chat-model" => {
                 let connection = self.declaration.metadata["connection"]
                     .as_str()

@@ -11,6 +11,7 @@ eliteforge-agent-context-contracts = { path = "../eliteforge-agent-context-contr
 jsonschema = { version = "0.52.1", default-features = false }
 eliteforge-agent-plugin-core = { path = "../eliteforge-agent-plugin-core" }
 eliteforge-agent-core = { path = "../eliteforge-agent-core" }
+eliteforge-agent-external-account = { path = "../eliteforge-agent-external-account" }
 async-trait.workspace = true
 futures.workspace = true
 serde.workspace = true

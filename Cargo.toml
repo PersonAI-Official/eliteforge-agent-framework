@@ -9,6 +9,7 @@ members = [
     "crates/framework/eliteforge-agent-context-contracts",
     "crates/framework/eliteforge-agent-connector",
     "crates/framework/eliteforge-agent-core",
+    "crates/framework/eliteforge-agent-external-account",
     "crates/framework/eliteforge-agent-framework",
     "crates/framework/eliteforge-agent-plugin-core",
     "crates/support/eliteforge-agent-process",

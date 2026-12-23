@@ -14,6 +14,7 @@ crates/
 │   ├── eliteforge-agent-framework
 │   ├── eliteforge-agent-plugin-core
 │   ├── eliteforge-agent-context-contracts
+│   ├── eliteforge-agent-external-account
 │   ├── eliteforge-agent-capability-macros
 │   └── eliteforge-agent-capability-runtime
 ├── support/                            多个插件共享的技术实现

@@ -1,4 +1,7 @@
 use crate::{RuntimeError, RuntimeResult};
+use eliteforge_agent_external_account::{
+    ExternalAccountRequirement, OAUTH2_ENGINE_EXTENSION, OAuth2ProviderSpec,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -9,6 +12,7 @@ pub enum ExtensionCategory {
     Execution,
     Model,
     Tools,
+    Account,
     Context,
     Storage,
     Middleware,
@@ -42,7 +46,8 @@ impl ExtensionContract {
             | "framework.model-selection"
             | "framework.context-assembler"
             | "framework.context-budget"
-            | "framework.context-reducer" => eliteforge_agent_core::ExtensionBinding::SelectOne,
+            | "framework.context-reducer"
+            | OAUTH2_ENGINE_EXTENSION => eliteforge_agent_core::ExtensionBinding::SelectOne,
             _ => eliteforge_agent_core::ExtensionBinding::Contributions,
         }
     }
@@ -112,6 +117,15 @@ pub struct CapabilityPackManifest {
     pub manifest_version: u32,
     pub id: String,
     pub name: String,
+    /// Provider-authored summary for catalog cards, keyed by locale tag
+    /// (`zh-CN`, `en`). Hosts pick the closest match and fall back to the
+    /// README or their own text when it is absent.
+    #[serde(default)]
+    pub description: BTreeMap<String, String>,
+    /// Market category code the pack files under (for example
+    /// `productivity`); hosts list locally imported packs under it too.
+    #[serde(default)]
+    pub category: Option<String>,
     pub version: semver::Version,
     pub framework: semver::VersionReq,
     #[serde(default)]
@@ -134,6 +148,12 @@ pub struct CapabilityPackManifest {
     pub resources: Vec<String>,
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// OAuth2 providers declared for this package's `framework.oauth2-engine` implementations.
+    #[serde(default)]
+    pub oauth2_providers: Vec<OAuth2ProviderSpec>,
+    /// External account kinds and scopes the Host API may hand to this package.
+    #[serde(default)]
+    pub external_accounts: Vec<ExternalAccountRequirement>,
     #[serde(default)]
     pub config_schema: serde_json::Value,
 }
@@ -148,6 +168,20 @@ pub fn validate_id(id: &str) -> RuntimeResult<()> {
         return Err(RuntimeError::Invalid(format!(
             "invalid capability identity: {id}"
         )));
+    }
+    Ok(())
+}
+fn https_url(url: &str) -> RuntimeResult<()> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| RuntimeError::Invalid(e.to_string()))?;
+    if parsed.scheme() != "https" {
+        return Err(RuntimeError::Invalid(
+            "OAuth2 endpoints must use https".into(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(RuntimeError::Invalid(
+            "OAuth2 endpoints must not embed credentials".into(),
+        ));
     }
     Ok(())
 }
@@ -253,6 +287,46 @@ impl CapabilityPackManifest {
                 }
             }
         }
+        let mut providers = std::collections::HashSet::new();
+        for provider in &self.oauth2_providers {
+            validate_id(&provider.id)?;
+            validate_id(&provider.account_kind)?;
+            if !providers.insert(&provider.id) {
+                return Err(RuntimeError::Invalid(
+                    "duplicate OAuth2 provider declaration".into(),
+                ));
+            }
+            if provider.client_id.trim().is_empty() {
+                return Err(RuntimeError::Invalid(
+                    "OAuth2 provider must declare a client id".into(),
+                ));
+            }
+            for url in [
+                Some(&provider.authorization_url),
+                Some(&provider.token_url),
+                provider.revocation_url.as_ref(),
+                provider.userinfo_url.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                https_url(url)?;
+            }
+        }
+        let mut account_kinds = std::collections::HashSet::new();
+        for requirement in &self.external_accounts {
+            validate_id(&requirement.account_kind)?;
+            if !account_kinds.insert(&requirement.account_kind) {
+                return Err(RuntimeError::Invalid(
+                    "duplicate external account requirement".into(),
+                ));
+            }
+            if requirement.required && requirement.scopes.is_empty() {
+                return Err(RuntimeError::Invalid(
+                    "required external accounts must declare scopes".into(),
+                ));
+            }
+        }
         let mut dependencies = std::collections::HashSet::new();
         for dependency in &self.dependencies {
             validate_id(&dependency.id)?;
@@ -311,6 +385,7 @@ pub fn framework_extension_contracts() -> Vec<ExtensionContract> {
             ],
         ),
         (Tools, vec!["tool-provider", "tool-policy"]),
+        (Account, vec!["oauth2-engine"]),
         (
             Context,
             vec![
