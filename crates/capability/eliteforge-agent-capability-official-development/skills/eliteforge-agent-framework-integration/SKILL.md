@@ -1,8 +1,8 @@
 ---
 name: eliteforge-agent-framework-integration
-description: 使用 EliteForge Agent Framework 构建 Rust Agent 应用、插件、工具与能力包。新建 Tron 能力包时先调用随技能提供的生成器创建完整骨架，再填写业务内容；提供模型、上下文、Skills、MCP、审批、持久化、流式输出教程，以及 Tron 菜单编码与导航校验。
+description: 使用 EliteForge Agent Framework 构建 Rust Agent 应用、插件、工具与能力包。新建 Tron 能力包时先调用随技能提供的生成器创建完整骨架，再填写业务内容；提供模型、上下文、Skills、MCP、OAuth2 内置引擎、三层能力包（声明式/WASM/原生）、审批、持久化、流式输出教程，以及 Tron 菜单编码与导航校验。
 metadata:
-  version: 1.6.8
+  version: 1.7.0
 ---
 
 # EliteForge Agent Framework 使用手册
@@ -38,6 +38,13 @@ flowchart LR
 ```
 
 模板与打包契约见[能力包约定](assets/tron-harness-cap-template/docs/pack-contract.md)。只按需读取；普通 Framework 应用仍使用下方入门程序或订单助手模板。
+
+## 1.7.0 新增能力入口
+
+- **OAuth2 默认引擎**：Framework 内置 `eliteforge-agent-official-plugin-oauth2`（`OAuth2DefaultPlugin`，ID `framework.oauth2.default`），`LocalFirstCapabilityPack` 默认装配；提供 RFC 9728 / RFC 8414 / OIDC 发现、CIMD / DCR / preconfigured 客户端选择与 RFC 8707 `resource`。详见[外部账号与 OAuth2 引擎](references/extensions.md#7-外部账号与-oauth2-引擎)。
+- **三层 capability manifest**：`platform` / `runtime`（`declarative` / `wasm` / `native`）与 `BackendEntrypoint::{Native, Wasm}`；Tier 2a 纯声明、Tier 2b WASI Preview 2（`wasm32-wasip2` + `wasm-runtime` feature）、Tier 3 原生。旧 manifest 仍合法。详见[三层能力包、声明式 HTTP 与 MCP 声明](references/capability-tiers.md)。
+- **声明式 HTTP 工具**：manifest 顶层 `http_tools` 由 `HttpDeclarationFactoryPlugin` 物化为进程内工具（`LocalFirstCapabilityPack` 默认装配 `http_tools_pack()`），模型不能选择目标主机。
+- **MCP 新配置**：`McpConfig` 的 `auth_provider` / `elicitation` / `headless` + `fallback_url` / `skills_enabled` / `mrtr_mode`；`McpHttpAuthProvider`、`McpElicitationHandler`、`McpSkillProvider` 与 `RunSkillProviders` 运行级技能注入。manifest 的 `mcp[].auth / fallback_url / elicitation / skills` 说明见[三层能力包](references/capability-tiers.md#4-mcp-声明的新字段)，装配细节见[官方工具与技能](references/tools.md#3-接入-mcp)。
 
 ## Tron 能力包菜单编码（强制）
 
@@ -153,8 +160,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | --- | --- | --- |
 | 多 Agent、装配和权限选择 | [装配与配置](references/integration.md) | 默认项、选择字段、共享范围、重配置 |
 | 模型端点、多连接、Embedding、自定义模型 | [模型接入](references/models.md) | 配置、ModelRef、策略、直接调用 |
-| 自定义工具、插件、业务能力包、外部账号 | [扩展开发](references/extensions.md) | 订单实现、宏、配置、服务与生命周期、OAuth2 引擎与 `host.external_account.*` |
-| 文件/命令、MCP、Skills、Web/Media | [官方工具与技能](references/tools.md) | 启用代码、Provider ID、调用参数 |
+| 自定义工具、插件、业务能力包、外部账号与 OAuth2 | [扩展开发](references/extensions.md) | 订单实现、宏、配置、服务与生命周期、默认 OAuth2 引擎、发现 API、`host.external_account.*` |
+| 三层能力包、WASM SDK、`http_tools`、MCP 声明 | [三层能力包与声明](references/capability-tiers.md) | `platform`/`runtime` 校验、Wasm 沙箱与权限、声明式 HTTP、MCP auth/elicitation/skills |
+| 文件/命令、MCP、Skills、Web/Media | [官方工具与技能](references/tools.md) | 启用代码、MCP 认证/Elicitation/Skills、Provider ID、调用参数 |
 | 系统指令、RAG、历史预算、记忆 | [上下文与存储](references/context.md) | Contributor、布局、SQLite、记忆接法 |
 | SSE、取消、问答审批、恢复 | [运行与交互](references/runtime.md) | 请求处理、状态流转、恢复与排错 |
 | Workflow/DAG、协作、PersonAI、动态包 | [进阶能力](references/capabilities.md) | 接入步骤、API、输入输出、宿主职责 |
@@ -166,6 +174,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - Framework crate 使用同一 checkout 或同一已包含 Local First 的 Git 提交；内部 path 依赖由 Cargo 在同一 checkout 解析。业务 crate 可以使用本项目的 path 依赖。
 - 替换官方包中的模型或存储用 `.model(...)` / `.storage(...)`；重复安装同 ID 插件或第二套唯一存储会失败。
+- `LocalFirstCapabilityPack` 已默认包含 `OAuth2DefaultPlugin`（`framework.oauth2.default`）以及 MCP / HTTP 声明工厂；自行 `FrameworkBuilder` 装配时按需显式 `.plugin(...)`，不要与默认组合重复安装同 ID 插件。可用 `.without_oauth2()` 去掉内置 OAuth2 引擎。
 - `tool_providers` 填插件 ID，`tools` 填工具内部 ID，`skills` 填技能名，`context_sources` 填来源插件 ID。`call_name` 是模型调用名，不能替代内部 ID。
 - 宿主从已认证身份绑定会话、工作目录、数据范围和凭据。模型参数不能授予新权限；文件目录限制和工具审批不是 OS 沙箱。
 - `AwaitingInput` 表示正常等待问答或审批，不暂停所属目标。恢复沿用保存的 run/interaction，不重新执行原始请求；用户主动暂停的目标不因提交答案而重新激活。结果不明的写操作先核对外部状态。

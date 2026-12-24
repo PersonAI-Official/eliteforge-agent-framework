@@ -6,6 +6,12 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+# Tier 2b: WASI Preview 2 sandbox execution (wasmtime + wasmtime-wasi).
+# Optional because the compiler/runtime is a large dependency; hosts opt in.
+wasm-runtime = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:wasmtime-wasi-http"]
+
 [dependencies]
 eliteforge-agent-context-contracts = { path = "../eliteforge-agent-context-contracts" }
 jsonschema = { version = "0.52.1", default-features = false }
@@ -17,7 +23,7 @@ futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["process", "io-util", "io-std", "fs"] }
+tokio = { workspace = true, features = ["process", "io-util", "io-std", "fs", "net"] }
 tokio-util.workspace = true
 semver = { version = "1", features = ["serde"] }
 sha2 = "0.10"
@@ -28,4 +34,7 @@ libc = "0.2"
 fs2 = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-
+# Tier 2b WASM sandbox (optional, locked to the wasmtime 38 API line).
+wasmtime = { version = "=38.0.4", default-features = false, features = ["cranelift", "runtime", "std", "async", "component-model", "gc", "gc-drc", "gc-null"], optional = true }
+wasmtime-wasi = { version = "=38.0.4", default-features = false, features = ["p2"], optional = true }
+wasmtime-wasi-http = { version = "=38.0.4", default-features = false, optional = true }

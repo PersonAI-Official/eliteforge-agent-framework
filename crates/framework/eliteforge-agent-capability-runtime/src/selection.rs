@@ -25,6 +25,30 @@ pub trait McpDeclarationPluginFactory: Send + Sync {
 
 pub struct McpDeclarationFactoryService(pub Arc<dyn McpDeclarationPluginFactory>);
 
+/// Plugin id of the Tier 1 declaration factory that materializes `http_tools`.
+pub const HTTP_DECLARATION_FACTORY_PLUGIN_ID: &str = "framework.http-declaration-factory";
+
+/// Manifest-declared authority available to a declarative HTTP tool.
+#[derive(Debug, Clone, Default)]
+pub struct HttpDeclarationContext {
+    pub pack_id: String,
+    pub namespace: String,
+    pub permissions: Vec<String>,
+    pub external_accounts: Vec<ExternalAccountRequirement>,
+}
+
+/// Creates the in-process plugin for one `http_tools` manifest declaration.
+pub trait HttpDeclarationPluginFactory: Send + Sync {
+    fn create(
+        &self,
+        id: &str,
+        declaration: &DeclarativeHttpToolDeclaration,
+        context: &HttpDeclarationContext,
+    ) -> Result<Arc<dyn Plugin>, PluginError>;
+}
+
+pub struct HttpDeclarationFactoryService(pub Arc<dyn HttpDeclarationPluginFactory>);
+
 /// Immutable selection declaration. Each Agent build creates fresh runtime resources.
 #[derive(Clone)]
 pub struct ManagedCapabilityPack {
@@ -412,6 +436,30 @@ impl CapabilityPack for ManagedCapabilityPack {
                 }));
             }
         }
+        for declaration in &self.pack.manifest.http_tools {
+            plugins.push(Arc::new(ManagedHttpPlugin {
+                id: declaration.id.clone(),
+                runtime_id: runtime_id.clone(),
+                pack_id: self.pack.manifest.id.clone(),
+                namespace: self.namespace.clone(),
+                permissions: self.pack.manifest.permissions.clone(),
+                external_accounts: self.pack.manifest.external_accounts.clone(),
+                declaration: declaration.clone(),
+            }));
+        }
+        if self
+            .pack
+            .manifest
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend.kind() == BackendKind::Wasm)
+        {
+            plugins.push(Arc::new(WasmToolProviderPlugin {
+                id: format!("{}.wasm-tools", self.id()),
+                runtime_id: runtime_id.clone(),
+                runtime: shared.clone(),
+            }));
+        }
         plugins
     }
 }
@@ -486,7 +534,12 @@ impl Plugin for RuntimePlugin {
     }
     async fn ready(&self, _: &mut PluginReadyContext<'_>) -> Result<(), PluginError> {
         let selection = &self.runtime.selection;
-        if selection.pack.manifest.backend.is_some()
+        if selection
+            .pack
+            .manifest
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend.kind() == crate::BackendKind::Native)
             && (!selection.selected.is_empty()
                 || !selection.selected_plugins.is_empty()
                 || !selection.selected_pages.is_empty())
@@ -811,5 +864,178 @@ impl Plugin for ManagedMcpPlugin {
                 .0
                 .create(&self.id, &self.declaration, program, current_dir, namespace)?;
         plugin.install(context).await
+    }
+}
+
+/// Owns one `http_tools` declaration and delegates materialization to the
+/// Tier 1 HTTP declaration factory service.
+struct ManagedHttpPlugin {
+    id: String,
+    runtime_id: String,
+    pack_id: String,
+    namespace: String,
+    permissions: Vec<String>,
+    external_accounts: Vec<ExternalAccountRequirement>,
+    declaration: DeclarativeHttpToolDeclaration,
+}
+#[async_trait]
+impl Plugin for ManagedHttpPlugin {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn dependencies(&self) -> Vec<String> {
+        vec![
+            self.runtime_id.clone(),
+            HTTP_DECLARATION_FACTORY_PLUGIN_ID.into(),
+        ]
+    }
+    async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
+        if let Some(DeclarativeHttpCredentialBinding::Variable { variable, .. }) =
+            &self.declaration.credential
+        {
+            let variable = variable.trim();
+            if !crate::wasm::variable_use_permitted(
+                self.permissions.iter().map(String::as_str),
+                variable,
+            ) {
+                return Err(PluginError::message(format!(
+                    "HTTP tool {} variable credential `{variable}` requires manifest permission `variable.use:{variable}`",
+                    self.id
+                )));
+            }
+        }
+        let factory = context
+            .services()
+            .get::<HttpDeclarationFactoryService>()
+            .ok_or_else(|| PluginError::message("HTTP declaration factory plugin is missing"))?;
+        let declaration_context = HttpDeclarationContext {
+            pack_id: self.pack_id.clone(),
+            namespace: self.namespace.clone(),
+            permissions: self.permissions.clone(),
+            external_accounts: self.external_accounts.clone(),
+        };
+        let plugin = factory
+            .0
+            .create(&self.id, &self.declaration, &declaration_context)?;
+        plugin.install(context).await
+    }
+}
+
+/// Installs the guest-exported `tool-provider` of a Tier 2b WASM package as an
+/// ordinary in-process [`ToolProvider`].
+struct WasmToolProviderPlugin {
+    id: String,
+    runtime_id: String,
+    runtime: Arc<SelectedRuntime>,
+}
+#[async_trait]
+impl Plugin for WasmToolProviderPlugin {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn dependencies(&self) -> Vec<String> {
+        vec![self.runtime_id.clone()]
+    }
+    async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
+        let instance = self.runtime.instance()?;
+        let provider: Arc<dyn ToolProvider> = Arc::new(WasmToolProvider {
+            instance,
+            namespace: self.id.trim_end_matches(".wasm-tools").to_owned(),
+        });
+        context.contribute(ToolProviderService(provider.clone()))?;
+        context.contribute_extension(provider)
+    }
+}
+
+pub struct WasmToolProvider {
+    instance: Arc<BackendInstance>,
+    namespace: String,
+}
+impl WasmToolProvider {
+    fn model_call_name(&self, name: &str) -> String {
+        use sha2::Digest;
+        let sanitized: String = name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let direct = format!("{}__{}", self.namespace, sanitized);
+        if !sanitized.is_empty() && direct.len() <= 64 {
+            return direct;
+        }
+        let digest = sha2::Sha256::digest(name.as_bytes());
+        let short: String = digest[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("{}__t_{short}", self.namespace)
+    }
+}
+#[async_trait]
+impl ToolProvider for WasmToolProvider {
+    async fn lease(&self, _: &RunContext) -> Result<ToolLease, AgentError> {
+        let definitions = self
+            .instance
+            .wasm_list_tools()
+            .await
+            .map_err(|error| AgentError::Run(error.to_string()))?;
+        let mut names = BTreeSet::new();
+        let mut call_names = BTreeSet::new();
+        let mut tools = Vec::with_capacity(definitions.len());
+        for definition in definitions {
+            if definition.name.is_empty() || !names.insert(definition.name.clone()) {
+                return Err(AgentError::Run(
+                    "WASM tool provider returned a duplicate or empty tool name".into(),
+                ));
+            }
+            let call_name = self.model_call_name(&definition.name);
+            if !call_names.insert(call_name.clone()) {
+                return Err(AgentError::Run(
+                    "WASM tool provider returned colliding model call names".into(),
+                ));
+            }
+            let descriptor = ToolDescriptor::new(
+                format!("wasm/{}/{}", self.namespace, definition.name),
+                call_name,
+                definition.description,
+                definition.input_schema,
+            )
+            .with_operation_kind(definition.operation_kind);
+            tools.push(
+                ToolBinding::new(
+                    descriptor,
+                    WasmToolExecutor {
+                        instance: self.instance.clone(),
+                        name: definition.name,
+                    },
+                )
+                .with_domain_code(self.namespace.clone())
+                .with_source(ToolSource {
+                    provider_id: Some(self.namespace.clone()),
+                    plugin_id: Some(format!("{}.wasm-tools", self.namespace)),
+                    pack_id: Some(self.namespace.clone()),
+                    ..Default::default()
+                }),
+            );
+        }
+        Ok(ToolLease::new(tools))
+    }
+}
+
+struct WasmToolExecutor {
+    instance: Arc<BackendInstance>,
+    name: String,
+}
+#[async_trait]
+impl Tool for WasmToolExecutor {
+    async fn call(&self, arguments: Value, context: &RunContext) -> Result<ToolOutput, ToolError> {
+        self.instance
+            .wasm_call_tool(context, &self.name, arguments)
+            .await
     }
 }

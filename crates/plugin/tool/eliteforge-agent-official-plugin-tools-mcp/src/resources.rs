@@ -22,7 +22,7 @@ impl McpClient {
             ListResourcesRequest::with_param,
         );
         let ServerResult::ListResourcesResult(page) = self
-            .request(request.into(), cancellation.cancelled())
+            .request(request.into(), cancellation.cancelled(), true)
             .await?
         else {
             return Err(McpError::Protocol);
@@ -50,7 +50,7 @@ impl McpClient {
             ListResourceTemplatesRequest::with_param,
         );
         let ServerResult::ListResourceTemplatesResult(page) = self
-            .request(request.into(), cancellation.cancelled())
+            .request(request.into(), cancellation.cancelled(), true)
             .await?
         else {
             return Err(McpError::Protocol);
@@ -72,7 +72,7 @@ impl McpClient {
         self.validate_resource_input(Some(&uri))?;
         let request = ReadResourceRequest::new(ReadResourceRequestParams::new(uri));
         let ServerResult::ReadResourceResult(result) = self
-            .request(request.into(), cancellation.cancelled())
+            .request(request.into(), cancellation.cancelled(), true)
             .await?
         else {
             return Err(McpError::Protocol);

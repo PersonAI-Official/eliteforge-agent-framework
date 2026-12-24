@@ -95,10 +95,20 @@ let official = official.mcp(mcp);
 let transport = McpTransport::StreamableHttp {
     url: "https://your-mcp-service.example/mcp".into(),
     headers: Default::default(),
+    auth_provider: None, // Option<Arc<dyn McpHttpAuthProvider>>，见 3.1
 };
+let mut config = McpConfig::new("orders", transport);
+config.fallback_url = Some("/mcp/v1self".into()); // 无头回退端点，可绝对或相对主 URL
+config.elicitation = Some(handler);              // 见 3.2；None = 不声明 elicitation
+config.skills_enabled = true;                    // 默认 true，见 3.3
+let mcp = McpToolsPlugin::new("orders.mcp", config);
 ```
 
-该 URL 是示意值，替换为用户的真实服务；认证 header 由宿主秘密配置注入。构建 Framework 会连接 MCP，stdio 会启动进程。多个 MCP 插件使用不同 ID 与命名空间。
+该 URL 是示意值，替换为用户的真实服务。静态 header 可用于不需要动态刷新的简单认证；动态 Bearer 必须用 `auth_provider`（二者不能同时带 `authorization`）。构建 Framework 会连接 MCP，stdio 会启动进程。多个 MCP 插件使用不同 ID 与命名空间。
+
+`McpConfig` 的关键字段（除 `namespace`/`transport` 外都有默认值，通常只需改少数字段）：`stdio_framing`（`JsonLines` / `ContentLength` / `Auto`）、`connect_timeout`、`request_timeout`、`cancellation_timeout`、`close_timeout`、`max_pages`、`max_tools`、`max_result_bytes`、`max_concurrent_requests`、`elicitation`（`Option<Arc<dyn McpElicitationHandler>>`）、`elicitation_timeout`、`headless`（bool）、`fallback_url`、`skills_enabled`、`max_skills`、`mrtr_mode`、`max_mrtr_rounds`。`McpConfig::validate()` 对 namespace、超时、分页/结果上限与 URL 做同口径检查；默认 `headless = false`、`skills_enabled = true`、`mrtr_mode = Interaction`、`elicitation = None`。
+
+也可以用能力包 manifest 声明 MCP（`mcp[]` / 模板的 `mcp/servers.json`）。`LocalFirstCapabilityPack` 已通过 `mcp_tools_pack` 安装 `McpDeclarationFactoryPlugin`，会把声明的 `transport`、`fallback_url`、`skills.enabled` 物化成 `McpToolsPlugin`；`auth` 与 `elicitation` 策略需由宿主在运行级连接时接到 `auth_provider` / `elicitation` / `headless`。声明字段与安全边界见[三层能力包与 MCP 声明](capability-tiers.md#4-mcp-声明的新字段)。
 
 构建后可由宿主查看真实工具目录：
 
@@ -109,6 +119,79 @@ for tool in tools { println!("{} -> {}", tool.id, tool.call_name); }
 ```
 
 再按返回的内部 ID 收紧 `selection.tools`，不要猜测 MCP 的调用名和 ID。仅提供 resources 的 MCP 不会自动变成系统提示；宿主按资源工具/上下文需求接入。
+
+### 3.1 动态认证、401 重试与 403 Step-Up
+
+`McpHttpAuthProvider` 是宿主实现的动态令牌源（在 `StreamableHttp.auth_provider` 提供）：
+
+```rust
+#[async_trait]
+pub trait McpHttpAuthProvider: Send + Sync {
+    async fn bearer_token(&self) -> Option<String>;   // 每次请求前注入，不带 "Bearer " 前缀
+    async fn force_refresh(&self) -> Option<String>;   // 幂等操作收到 401 后最多刷新一次
+}
+```
+
+- 每次 HTTP 请求前都重新调用 `bearer_token()`，不把短期令牌固化进连接。实现内部应做单飞刷新；`force_refresh` 只在 `tools/list`、`skills/list`、`resources/read` 等幂等操作的一次 401 重试中使用，**`tools/call` 永不重放**。返回 `None` 时请求以无认证发出，让服务端返回 `401 WWW-Authenticate`。
+- 401 结构化错误为 `McpError::Unauthorized { error, error_description, resource_metadata }`；403 `insufficient_scope` 为 `McpError::InsufficientScope { required_scopes, resource_metadata, error_description }`。宿主据此发起增量授权并把结果反馈给用户。
+- 工具调用中的 401/403 也会作为普通（非 indeterminate）错误结果携带结构化信息：`ToolOutput.structured` 的 `kind = MCP_TOOL_ERROR_KIND`（`"mcp_tool_error"`），`code` 为 `MCP_TOOL_FAILURE_INSUFFICIENT_SCOPE`（`"insufficient_scope"`）或 `MCP_TOOL_FAILURE_AUTHORIZATION_REQUIRED`（`"authorization_required"`）。用 `mcp_tool_failure(&output) -> Option<McpToolFailure>` 读取；不要重试已经可能产生副作用的调用。
+- 认证实现可以复用 `ExternalAccountBroker` 的 `ExternalCredentialRequest`（含 `resource`）；默认内置 OAuth2 引擎提供发现与授权协议步骤，见[扩展开发：外部账号与 OAuth2 引擎](extensions.md#7-外部账号与-oauth2-引擎)。
+
+### 3.2 Elicitation（Form / URL）与 MRTR
+
+```rust
+#[async_trait]
+pub trait McpElicitationHandler: Send + Sync {
+    async fn elicit(
+        &self,
+        request: McpElicitationRequest,
+        cancellation: CancellationToken,
+    ) -> Result<ElicitResult, McpElicitationError>;
+}
+```
+
+- 设置 `McpConfig.elicitation = Some(handler)` 才会声明 elicitation 能力；`headless = true` 时从不声明，并在配置了 `fallback_url` 时改连回退端点。`elicitation_timeout` 到期会自动回复 `cancel` 并让 `cancellation` 触发。
+- `McpElicitationRequest`（camelCase）：`mode: Form|Url`、`message`、可选 `requested_schema`（受限扁平 schema）、可选 `url`（仅 `https://`）与 `origin`（`scheme://host[:port]`，用于醒目展示目标 Origin）、可选 `elicitation_id`。凭据绝不进入模型上下文。`McpElicitationError::{Cancelled, Timeout, Failed(String)}`。
+- `ElicitResult` / `ElicitationAction` / `InputResponses` 由插件重导出（来自 rmcp 模型）。Form 只接受受限扁平 JSON Schema；URL 模式只展示 HTTPS Origin；非法请求返回 `McpError::InvalidElicitation`。
+- `McpMrtrMode::Interaction`（默认）：`tools/call` 收到 `2026-07-28` 的 `input_required` 时，经 `ToolOutput::request_input(InteractionRequest)` 暂停；`presentation.kind` 恒为 `MCP_ELICITATION_PRESENTATION_KIND`（`"mcp_elicitation"`），`McpElicitationPresentation::from_interaction(&request)` 可解析 `namespace`、`tool`、`requests: Vec<McpElicitationPrompt>` 与 `request_state`。宿主持久化后用 `McpElicitationPresentation` 中的 `requests[].id` 作为 `inputResponses` 键。
+- `McpMrtrMode::InFlight`：把每个 `input_required` 直接交给 `elicitation` handler 在同一个开放 `tools/call` 中完成，适合已有 in-flight 交互 UI 的宿主。`max_mrtr_rounds` 限制一次调用的轮数，耗尽返回 `ToolError::Failed`（`MCP tool call exceeded the MRTR round limit`）。
+- 需要手动恢复持久化的 MRTR 暂停时，用 `McpClient::resume_tool_call(name, arguments, input_responses, request_state, &cancellation)`；它可能再次返回 `ToolOutput::request_input`。`Interaction` 模式不会自动重放原 `tools/call`，宿主必须自己续调（或保持 run 打开）。
+
+### 3.3 SEP-2640 Skills 与 `RunSkillProviders`
+
+`McpConfig.skills_enabled`（默认 true）且服务端声明 `io.modelcontextprotocol/skills` 扩展时，`McpClient::supports_skills()` 为 true：
+
+- `McpClient::list_skills(&cancellation) -> Result<McpSkillCatalog, McpError>`：分页获取轻量目录，带字节、数量、页数与 cursor 循环防护；`catalog.supported`、`skills: Vec<McpSkill>`、`diagnostics: Vec<McpSkillDiagnostic>`。
+- `McpClient::get_skill(...)` / `read_skill_file(uri, expected_sha256, &cancellation)`：按需读取正文或资源，**强制校验 SHA-256**；篡改返回 `McpError::SkillIntegrity`。`McpSkill` 含 `name`、`description`、`uri`、`digest`、`size`、`files`、`license`、`compatibility`、`allowed_tools`、`metadata`。
+- `McpSkillProvider::new(server_code, client, skills)` 实现核心 `SkillProvider`，名称空间固定为 `mcp.<server_code>.<skill_name>`（`McpSkillProvider::namespaced_name`），不会覆盖本地 Skill；`catalog()` 只给摘要，`load()` / `read_resource()` 才从同一个已连接 `McpClient` 读取并校验摘要。
+
+把 MCP 技能挂到**一次 Run**（不写全局注册表，Run 结束自动释放）：
+
+```rust
+use eliteforge_agent_capability_official_local_first::mcp::McpSkillProvider;
+use eliteforge_agent_core::{RunSkillProviders, SkillAccess};
+
+let catalog = client.list_skills(&cancellation).await?;
+let provider = std::sync::Arc::new(McpSkillProvider::new(
+    "orders", client.clone(), catalog.skills.clone(),
+));
+let mut providers = RunSkillProviders::new();
+providers.push("mcp.orders", provider.clone());
+
+let mut request = RunRequest::new("chat-1", "按技能检查订单");
+request.extensions.insert(providers);
+request.extensions.insert(SkillAccess {
+    names: provider.namespaced_names().into_iter().collect(),
+});
+```
+
+- `RunSkillProviders { providers: Vec<(String, Arc<dyn SkillProvider>)> }` 通过 `RunRequest.extensions` 进入本次逻辑运行的 `RunContext.extensions`；`SkillsRuntime` 在构建该 `run_id` 的不可变快照时，把宿主全局 provider 与它们合并，统一做 `SkillAccess` 授权与重名校验，并按归属路由 `load`/`read_resource`；run 结束统一 `release`。同一运行后续调用必须保持同一组 provider 实例（按 `Arc` 身份比较），否则报配置错误。
+- 只用 `AgentSelection.skills` 的静态授权时，框架会把宿主的 `SkillAccess` 与所选列表取交集。要让宿主动态加入的命名空间自动可用，应让 Agent 以 `skills_from_host: true` 使用宿主 `SkillAccess`（每次请求都必须由宿主放入），或把动态名称并入 `AgentSelection.skills`。使用默认 `SkillsPlugin` 时仍需在 `tool_providers` 与 `context_sources` 中选择 `"skills.default"`，并配置 Skills runtime 与资源根目录；`RunSkillProviders` 不会替你选择 catalog/tool。
+- 只想做一次性发现/预览时，可直接使用 `McpClient::list_skills`，不创建 provider；`McpSkillCatalog` 可序列化缓存。读取技能正文前必须校验摘要，不要跳过 `read_skill_file` 的 `expected_sha256`。
+
+### 3.4 声明式 HTTP 工具
+
+没有官方远程 MCP 的 REST 服务可用 manifest 顶层 `http_tools`（Tier 1 内置工厂，零编译、零 sidecar）。`LocalFirstCapabilityPack` 已默认安装 `HttpDeclarationFactoryPlugin`；其他宿主需要自行安装 `eliteforge_agent_official_plugin_tools_http::HttpDeclarationFactoryPlugin`。它把 `urlTemplate`、`allowedHosts`、映射与凭证声明物化为 `HttpToolsPlugin`，模型永远不会选择目标主机。字段、校验与安全护栏见[三层能力包：`http_tools`](capability-tiers.md#3-tier-1http_tools-声明式-http-工具)。
 
 ## 4. 让 Agent 使用本地 Skills
 

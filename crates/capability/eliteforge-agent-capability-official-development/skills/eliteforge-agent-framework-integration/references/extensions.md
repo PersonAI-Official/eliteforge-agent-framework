@@ -233,10 +233,74 @@ impl RunMiddleware for Timing {
 | 角色 | 归属 | 职责 |
 | --- | --- | --- |
 | `ExternalAccountBroker` | 宿主 | 保存已连接账号与凭据，校验运行归属，签发短期访问令牌 |
-| `OAuth2Engine`（`framework.oauth2-engine`） | 插件或 sidecar 实现 | 执行授权跳转、换码、刷新、撤销等协议步骤 |
+| `OAuth2Engine`（`framework.oauth2-engine`） | Framework 内置默认引擎、自定义进程内插件或 sidecar | 执行授权跳转、换码、刷新、撤销与 Resource Indicator 等协议步骤 |
+| `OAuth2DiscoveryEngine` | Framework 内置默认引擎或自定义进程内实现 | RFC 9728 / RFC 8414 发现、CIMD / DCR 客户端注册与 MCP OAuth 组合流程 |
 | 包 manifest `external_accounts` + `permissions` | 能力包 | 声明需要的账号类型与 scope，经 Host API 取令牌 |
 
 类型由 `eliteforge-agent-external-account` crate 定义，`eliteforge-agent-framework` 与 `eliteforge-agent-capability-runtime` 重导出。`SecretValue` 的 `Debug`/`Display` 固定输出 `[REDACTED]`，但为跨 RPC 仍序列化为普通字符串：不要把含 `SecretValue` 的序列化结果写入日志。
+
+### 默认内置引擎与 MCP OAuth 2.1 发现
+
+Framework 1.1.0 起自带进程内实现 `eliteforge-agent-official-plugin-oauth2`，一般的 OAuth2 接入不再需要单独安装 sidecar 能力包：
+
+```rust
+use eliteforge_agent_official_plugin_oauth2::{OAuth2DefaultPlugin, OAuth2EngineConfig};
+
+// 自己组装 FrameworkBuilder 的宿主：
+let builder = builder.plugin(OAuth2DefaultPlugin::new());
+// LocalFirstCapabilityPack 已默认装配它；不要重复 .plugin，否则插件 ID 冲突。
+// 可显式替换或关闭：.oauth2(OAuth2DefaultPlugin::with_config(...)) / .without_oauth2()
+```
+
+- 默认插件的插件/实现 ID 固定为 `framework.oauth2.default`；`install` 同时贡献 `OAuth2EngineService`、`dyn OAuth2Engine` 与 `dyn OAuth2DiscoveryEngine`。`framework.oauth2-engine` 仍是唯一选择入口：`OAuth2EnginePlugin::named("host.oauth2", HostOAuth2Engine)` 仍用于自定义引擎，两者可以并存，候选与优先级由宿主决定。
+- `OAuth2EngineConfig { allow_loopback_http, timeout }` 由 `OAuth2DefaultPlugin::with_config(...)` / `HttpOAuth2Engine::with_config(...)` 传入。默认只允许 `https://`；`allow_loopback_http: true` 仅用于本地测试，不放松其它护栏。
+- 默认引擎实现 `begin_authorize` / `exchange_code` / `refresh_token` / `revoke_token` 以及全部 discovery。安全约束：HTTPS；仅允许同 scheme/host/port 的重定向（≤5 跳）；拒绝 loopback、私网、链路本地、云元数据地址（包括 DNS 解析结果）；错误诊断剥离 URL query 与密钥；刷新时服务端未返回新 `refresh_token` 则保留旧值，刷新不重新请求 userinfo。错误诊断不要自行拼接原始请求或 secret。
+- 自定义 `OAuth2Engine` 只需实现原有四个 token 方法；`OAuth2Engine` 上的 discovery 方法带默认实现，未支持时返回 `ExternalAccountError::Invalid`。旧引擎实现无需改动即可编译，但不会凭空获得发现能力。
+
+#### 发现 API
+
+`eliteforge-agent-external-account` 定义、`eliteforge-agent-framework` 与 `eliteforge-agent-capability-runtime` 重导出：
+
+- `OAuth2DiscoveryEngine`（自身也是 `#[extension_point(select)]` 扩展点）：`discover_protected_resource(&self, resource_url: &str) -> Result<ProtectedResourceMetadata, ExternalAccountError>`、`discover_authorization_server(&self, issuer: &str) -> Result<AuthorizationServerMetadata, ExternalAccountError>`、`register_dynamic_client(&self, request: &OAuth2ClientRegistrationRequest) -> Result<OAuth2ClientRegistration, ExternalAccountError>`、`discover_mcp_oauth(&self, request: &OAuth2McpDiscoveryRequest) -> Result<OAuth2McpDiscovery, ExternalAccountError>`（默认实现串起前三步）。
+- `OAuth2Engine` 上有**同名带默认实现**的方法，因此 `Arc<dyn OAuth2Engine>` 可以直接调用 `engine.discover_mcp_oauth(...)`。
+- `ProtectedResourceMetadata`（RFC 9728）：`resource`、`authorization_servers`、`scopes_supported`、`bearer_methods_supported`，可选 `resource_name` / `resource_documentation`，未知字段进入 `extra`。
+- `AuthorizationServerMetadata`（RFC 8414 / OIDC Discovery）：`issuer`、`authorization_endpoint`、`token_endpoint`、`revocation_endpoint`、`registration_endpoint`、`client_id_metadata_document_supported`、`code_challenge_methods_supported`，以及 `scopes_supported`、`response_types_supported`、`grant_types_supported`、`token_endpoint_auth_methods_supported`、`userinfo_endpoint`、`extra`。
+- `WwwAuthenticateChallenge`：`scheme`、`realm`、`error`、`error_description`、`scope`、`resource_metadata`；`parse(header)` 优先取 `Bearer`，另有 `parse_bearer`、`parse_all`、`scopes()`、`is_insufficient_scope()`。
+- `OAuth2McpDiscoveryRequest`：`resource_url`、`redirect_uris`、`client_name`、`scopes`、`client_id_metadata_document`、`preconfigured_client_id`、`preconfigured_client_secret`、`token_endpoint_auth_method`。
+- `OAuth2McpDiscovery { protected_resource, authorization_server, client }`；`client: OAuth2ClientRegistration { client_id, client_secret, method, registration_access_token, registration_client_uri, client_secret_expires_at, client_id_issued_at }`，`OAuth2ClientRegistrationMethod::{ClientIdMetadataDocument, DynamicClientRegistration, Preconfigured}`。
+- `OAuth2McpDiscovery::provider_spec(provider_id, account_kind, display_name, default_scopes) -> OAuth2ProviderSpec`：把发现结果转成 `begin_authorize` / `exchange_code` 需要的 provider（`use_pkce: true`，填好授权/令牌/撤销/userinfo 端点与 client 凭据）。
+
+宿主中完成第三方 MCP 的授权：
+
+```rust
+use eliteforge_agent_external_account::*;
+
+let resource_url = "https://mcp.example.com/mcp".to_owned();
+let discovery = engine.discover_mcp_oauth(&OAuth2McpDiscoveryRequest {
+    resource_url: resource_url.clone(),
+    redirect_uris: vec![redirect_uri.clone()],
+    client_name: Some("My Host".into()),
+    ..Default::default()
+}).await?;
+let provider = discovery.provider_spec(
+    "mcp:orders", "mcp:orders", "Orders MCP", vec!["orders.read".into()],
+);
+let begin = engine.begin_authorize(&OAuth2BeginRequest {
+    provider: provider.clone(), redirect_uri: redirect_uri.clone(),
+    scopes: vec!["orders.read".into()], state: None,
+    resource: Some(resource_url.clone()),
+}).await?;
+// 浏览器访问 begin.authorize_url 并处理回调后：
+let grant = engine.exchange_code(&OAuth2ExchangeRequest {
+    provider, code, pkce_verifier: begin.pkce_verifier,
+    redirect_uri, resource: Some(resource_url),
+}).await?;
+```
+
+- `discover_protected_resource` 先无凭据 GET resource URL，优先读取 `WWW-Authenticate` 的 `resource_metadata`；否则按 RFC 9728 well-known 探测。返回的 `resource` 必须与请求一致。`discover_authorization_server` 先 RFC 8414 well-known 再 OIDC Discovery，并校验 `issuer` 及所有发现端点的 HTTPS / SSRF 约束；`code_challenge_methods_supported` 非空且不含 S256 时拒绝。
+- `register_dynamic_client`：`client_id_metadata_document_supported == true` 且提供了 `client_id_metadata_document` 时优先 CIMD（client id 即该 URL）；否则有 `registration_endpoint` 时走 RFC 7591 动态注册（`token_endpoint_auth_method` 缺省 `"none"`，`redirect_uris` 必填）；DCR 不可用或失败时回落 `preconfigured_client_id`；都没有则返回 `Invalid`。
+- `OAuth2BeginRequest`、`OAuth2ExchangeRequest`、`OAuth2RefreshRequest` 都新增了 `resource: Option<String>`（RFC 8707 Resource Indicator），会分别写入授权 URL 与 token 请求表单；`ExternalCredentialRequest` 新增 `resource: Option<String>`（`force_refresh` 原已存在）。构造这些结构时须显式补齐 `resource`（可为 `None`）。
+- `ExternalAccountError` 未新增变体：发现或协议失败使用 `Provider` / `Invalid`。
 
 ### 宿主：安装 Broker
 
@@ -264,7 +328,7 @@ request.extensions.insert(broker);
 
 缺少 broker 时 Host API 返回 `ExternalAccountError::EngineNotInstalled`。`acquire_credential` 返回的 `ExternalCredentialLease` 只含 `account_code`、`token_type`、`bearer_token`、`expires_at`（Unix 毫秒，`0` 表示不过期），没有 refresh token 字段；刷新由 broker 自行完成。
 
-### OAuth2 引擎：进程内插件或 sidecar
+### 自定义 OAuth2 引擎：进程内插件或 sidecar
 
 进程内实现用 `OAuth2EnginePlugin` 注册，它同时贡献 `OAuth2EngineService` 与 `dyn OAuth2Engine` 扩展，broker 可用 `framework.services()?.extensions::<dyn OAuth2Engine>()` 取到引擎：
 
@@ -272,7 +336,9 @@ request.extensions.insert(broker);
 let builder = builder.plugin(OAuth2EnginePlugin::named("host.oauth2", HostOAuth2Engine));
 ```
 
-sidecar 包在 manifest 中声明 `framework.oauth2-engine` 实现与 `oauth2_providers`，并用 `TypedBackend::oauth2_engine` 注册四个操作（`begin_authorize`、`exchange_code`、`refresh_token`、`revoke_token`，参数为 `{"request": …}`，camelCase）。注意 `CapabilityPackManifest` 顶层键沿用 snake_case（`oauth2_providers`、`external_accounts`），只有条目内部字段是 camelCase；写成 `oauth2Providers` 会被 `deny_unknown_fields` 拒绝。可选的 `description` 是 locale → 文案的映射（如 `{"zh-CN": "…", "en": "…"}`），宿主在能力包卡片上按请求语言选用，缺省时回退到 README：
+sidecar 包在 manifest 中声明 `framework.oauth2-engine` 实现与 `oauth2_providers`，并用 `TypedBackend::oauth2_engine` 注册四个操作（`begin_authorize`、`exchange_code`、`refresh_token`、`revoke_token`，参数为 `{"request": …}`，camelCase）。注意 `CapabilityPackManifest` 顶层键沿用 snake_case（`oauth2_providers`、`external_accounts`），只有条目内部字段是 camelCase；写成 `oauth2Providers` 会被 `deny_unknown_fields` 拒绝。可选的 `description` 是 locale → 文案的映射（如 `{"zh-CN": "…", "en": "…"}`），宿主在能力包卡片上按请求语言选用，缺省时回退到 README。
+
+自定义 sidecar 只覆盖四个 token 协议操作；`RemoteImplementation` 的 discovery 使用 `OAuth2Engine` 默认实现，因此 MCP OAuth 2.1 发现需要内置默认引擎或覆盖 discovery 方法的进程内引擎。
 
 ```rust
 backend.oauth2_engine("pack.oauth2", std::sync::Arc::new(Engine))?;
@@ -308,7 +374,7 @@ async fn read_profile(context: &BackendCallContext) -> Result<ExternalCredential
 }
 ```
 
-对应的原始 Host RPC 为 `host.external_account.list {accountKind}` → `ExternalAccountSummary[]` 与 `host.external_account.acquire {accountKind, scopes, accountCode?, forceRefresh?}` → `ExternalCredentialLease`，字段 camelCase。manifest 必须声明（顶层键 snake_case）：
+对应的原始 Host RPC 为 `host.external_account.list {accountKind}` → `ExternalAccountSummary[]` 与 `host.external_account.acquire {accountKind, scopes, accountCode?, forceRefresh?, resource?}` → `ExternalCredentialLease`，字段 camelCase。`resource` 是可选的 RFC 8707 resource indicator，映射到 `ExternalCredentialRequest.resource`；`BackendCallContext::acquire_external_account` 便利方法目前只有四个参数，需要透传 resource 时可直接调用公开的 `host_call("host.external_account.acquire", ...)` 并自行从 `RpcFault.data` 还原 `ExternalAccountError`。manifest 必须声明（顶层键 snake_case）：
 
 ```json
 "permissions": ["external_account.list", "external_account.acquire"],

@@ -10,12 +10,14 @@ libc = "0.2"
 eliteforge-agent-core = { path = "../../../framework/eliteforge-agent-core" }
 eliteforge-agent-capability-runtime = { path = "../../../framework/eliteforge-agent-capability-runtime" }
 async-trait.workspace = true
+futures.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tokio-util.workspace = true
-rmcp = { version = "=3.2.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest"] }
+rmcp = { version = "=3.17.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest", "auth", "elicitation", "skill-digest"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 http = "1"
 sha2 = "0.10"
+sse-stream = "0.2.4"

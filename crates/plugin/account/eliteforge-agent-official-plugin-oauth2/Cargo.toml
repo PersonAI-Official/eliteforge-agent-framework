@@ -1,0 +1,19 @@
+[package]
+name = "eliteforge-agent-official-plugin-oauth2"
+description = "Default in-process OAuth 2.0/2.1 engine with MCP authorization discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+eliteforge-agent-core = { path = "../../../framework/eliteforge-agent-core" }
+eliteforge-agent-external-account = { path = "../../../framework/eliteforge-agent-external-account" }
+async-trait.workspace = true
+base64 = "0.22"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tokio = { workspace = true, features = ["net"] }

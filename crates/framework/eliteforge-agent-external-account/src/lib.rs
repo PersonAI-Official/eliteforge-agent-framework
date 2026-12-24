@@ -10,6 +10,8 @@ mod broker;
 pub use broker::*;
 mod engine;
 pub use engine::*;
+mod discovery;
+pub use discovery::*;
 mod error;
 pub use error::*;
 mod types;

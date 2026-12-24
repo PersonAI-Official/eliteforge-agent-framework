@@ -23,8 +23,9 @@ use async_trait::async_trait;
 use eliteforge_agent_core::{
     AgentError, ContextBlock, ContextContributor, ContextContributorService, ContextInput,
     ContextSourceKind, ManagedDeveloperPrompts, Message, Plugin, PluginContext, PluginError,
-    PluginReadyContext, RunContext, RunMiddleware, RunNext, RunResult, SkillCatalog, SkillDetail,
-    SkillProvider, SkillResource, SkillSummary, ToolLease, ToolProvider, ToolProviderService,
+    PluginReadyContext, RunContext, RunMiddleware, RunNext, RunResult, RunSkillProviders,
+    SkillCatalog, SkillDetail, SkillProvider, SkillResource, SkillSummary, ToolLease, ToolProvider,
+    ToolProviderService,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -207,11 +208,42 @@ struct SelectedSkills {
     access: Option<BTreeSet<String>>,
     catalog: SkillCatalog,
     skills: BTreeMap<String, SkillSummary>,
+    /// The immutable provider snapshot for this run: every skill name maps to
+    /// the provider that owns it, so `load` and `read_resource` never mix
+    /// providers from another run.
+    routes: BTreeMap<String, Arc<dyn SkillProvider>>,
+    /// Every provider that contributed to this snapshot, including providers
+    /// whose catalog was empty. Released together when the run ends.
+    providers: Vec<Arc<dyn SkillProvider>>,
+    /// Run-scoped providers captured at snapshot creation. Later calls on the
+    /// same logical run must present the identical set.
+    run_providers: Vec<(String, Arc<dyn SkillProvider>)>,
     loaded: Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 type SelectedSkillsSlot = Arc<OnceCell<Arc<SelectedSkills>>>;
 type SelectedSkillsSnapshots = HashMap<eliteforge_agent_core::RunId, SelectedSkillsSlot>;
+
+fn run_provider_list(context: &RunContext) -> Vec<(String, Arc<dyn SkillProvider>)> {
+    context
+        .extensions
+        .get::<RunSkillProviders>()
+        .map(|providers| providers.providers.clone())
+        .unwrap_or_default()
+}
+
+fn same_run_providers(
+    left: &[(String, Arc<dyn SkillProvider>)],
+    right: &[(String, Arc<dyn SkillProvider>)],
+) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|((left_id, left), (right_id, right))| {
+                left_id == right_id && Arc::ptr_eq(left, right)
+            })
+}
 
 impl SkillsRuntime {
     fn new(selection: SkillSelection) -> Self {
@@ -246,23 +278,53 @@ impl SkillsRuntime {
 
     async fn snapshot(&self, context: &RunContext) -> Result<Arc<SelectedSkills>, AgentError> {
         let run_id = context.run_id;
-        let slot = self
-            .snapshots
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(run_id)
-            .or_insert_with(|| Arc::new(OnceCell::new()))
-            .clone();
-        let snapshot = slot
-            .get_or_try_init(|| async {
-                let catalog = self.provider()?.catalog(context).await?;
-                Ok::<_, AgentError>(Arc::new(self.select(catalog, context)?))
-            })
-            .await?;
         let access = context
             .extensions
             .get::<eliteforge_agent_core::SkillAccess>()
             .map(|access| access.names.clone());
+        let current = run_provider_list(context);
+        let mut stale = None;
+        let slot = {
+            let mut snapshots = self
+                .snapshots
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // A host that re-materializes run-scoped providers for a resumed
+            // logical run (for example a fresh MCP connection after an
+            // `ask_user` pause) supplies new provider instances. Rebuild the
+            // snapshot from them instead of routing through released clients.
+            let replace = snapshots
+                .get(&run_id)
+                .and_then(|slot| slot.get())
+                .is_some_and(|snapshot| !same_run_providers(&snapshot.run_providers, &current));
+            if replace {
+                stale = snapshots
+                    .remove(&run_id)
+                    .and_then(|slot| slot.get().cloned());
+            }
+            snapshots
+                .entry(run_id)
+                .or_insert_with(|| Arc::new(OnceCell::new()))
+                .clone()
+        };
+        if let Some(stale) = stale {
+            // Providers that are still part of the current snapshot keep their
+            // run state; only dropped/replaced instances are released.
+            let kept = current
+                .iter()
+                .map(|(_, provider)| provider.clone())
+                .collect::<Vec<_>>();
+            let dropped = stale
+                .providers
+                .iter()
+                .filter(|provider| !kept.iter().any(|current| Arc::ptr_eq(current, provider)))
+                .cloned()
+                .collect::<Vec<_>>();
+            self.release_providers(&dropped, context);
+        }
+        let snapshot = slot
+            .get_or_try_init(|| async { self.build_snapshot(context).await.map(Arc::new) })
+            .await?;
         if snapshot.access != access {
             return Err(AgentError::InvalidConfiguration(
                 "skill permissions changed for an existing logical run".into(),
@@ -271,35 +333,63 @@ impl SkillsRuntime {
         Ok(snapshot.clone())
     }
 
-    fn select(
-        &self,
-        mut catalog: SkillCatalog,
-        context: &RunContext,
-    ) -> Result<SelectedSkills, AgentError> {
-        let mut discovered = BTreeMap::new();
-        for skill in &catalog.skills {
-            if skill.name.trim().is_empty() {
+    /// Build the immutable per-run snapshot from the host-global provider and
+    /// every provider in `RunContext.extensions::<RunSkillProviders>()`.
+    ///
+    /// All catalogs are merged before selection and `SkillAccess` filtering so
+    /// run-scoped skills are governed by the same permission and duplicate-name
+    /// rules as host skills.
+    async fn build_snapshot(&self, context: &RunContext) -> Result<SelectedSkills, AgentError> {
+        let run_providers = run_provider_list(context);
+        let mut providers: Vec<(String, Arc<dyn SkillProvider>)> =
+            vec![("host".to_string(), self.provider()?)];
+        for (provider_id, provider) in &run_providers {
+            if provider_id.trim().is_empty() {
                 return Err(AgentError::InvalidConfiguration(
-                    "SkillProvider returned a skill with an empty name".into(),
+                    "run skill provider id must not be empty".into(),
                 ));
             }
-            if discovered
-                .insert(skill.name.clone(), skill.clone())
-                .is_some()
-            {
-                return Err(AgentError::InvalidConfiguration(format!(
-                    "SkillProvider returned duplicate skill `{}`",
-                    skill.name
-                )));
-            }
+            providers.push((provider_id.clone(), provider.clone()));
         }
 
+        let mut catalog = SkillCatalog::default();
+        let mut routes = BTreeMap::new();
+        let mut owners = BTreeMap::new();
+        let mut snapshot_providers = Vec::new();
+        for (provider_id, provider) in &providers {
+            let source = provider.catalog(context).await?;
+            catalog.diagnostics.extend(source.diagnostics);
+            snapshot_providers.push(provider.clone());
+            for skill in source.skills {
+                let name = skill.name.clone();
+                if name.trim().is_empty() {
+                    return Err(AgentError::InvalidConfiguration(
+                        "SkillProvider returned a skill with an empty name".into(),
+                    ));
+                }
+                if let Some(existing) = owners.insert(name.clone(), provider_id.clone()) {
+                    return Err(AgentError::InvalidConfiguration(format!(
+                        "skill `{name}` is provided by both `{existing}` and `{provider_id}`"
+                    )));
+                }
+                routes.insert(name, provider.clone());
+                catalog.skills.push(skill);
+            }
+        }
+        catalog
+            .skills
+            .sort_by(|left, right| left.name.cmp(&right.name));
+
         let mut skills: BTreeMap<String, SkillSummary> = match &self.selection {
-            SkillSelection::All => discovered,
+            SkillSelection::All => catalog
+                .skills
+                .iter()
+                .map(|skill| (skill.name.clone(), skill.clone()))
+                .collect(),
             SkillSelection::Only(names) => {
                 let missing = names
                     .iter()
-                    .filter(|name| !discovered.contains_key(*name))
+                    .filter(|name| !routes.contains_key(*name))
                     .cloned()
                     .collect::<Vec<_>>();
                 if !missing.is_empty() {
@@ -311,8 +401,10 @@ impl SkillsRuntime {
                 names
                     .iter()
                     .filter_map(|name| {
-                        discovered
-                            .get(name)
+                        catalog
+                            .skills
+                            .iter()
+                            .find(|skill| &skill.name == name)
                             .cloned()
                             .map(|skill| (name.clone(), skill))
                     })
@@ -326,6 +418,7 @@ impl SkillsRuntime {
             skills.retain(|name, _| access.allows(name));
             catalog.skills.retain(|skill| access.allows(&skill.name));
         }
+        routes.retain(|name, _| skills.contains_key(name));
         Ok(SelectedSkills {
             access: context
                 .extensions
@@ -333,6 +426,9 @@ impl SkillsRuntime {
                 .map(|access| access.names.clone()),
             catalog,
             skills,
+            routes,
+            providers: snapshot_providers,
+            run_providers,
             loaded: Mutex::new(BTreeMap::new()),
         })
     }
@@ -342,7 +438,10 @@ impl SkillsRuntime {
         let expected = snapshot.skills.get(name).cloned().ok_or_else(|| {
             AgentError::Run(format!("skill `{name}` is not enabled for this execution"))
         })?;
-        let mut detail = self.provider()?.load(context, name).await?;
+        let route = snapshot.routes.get(name).cloned().ok_or_else(|| {
+            AgentError::Run(format!("skill `{name}` is not enabled for this execution"))
+        })?;
+        let mut detail = route.load(context, name).await?;
         if detail.skill.name != name {
             return Err(AgentError::Run(format!(
                 "SkillProvider returned details for `{}` while `{name}` was requested",
@@ -408,7 +507,10 @@ impl SkillsRuntime {
                 "resource `{path}` is not listed by loaded skill `{name}`"
             )));
         }
-        let resource = self.provider()?.read_resource(context, name, path).await?;
+        let route = snapshot.routes.get(name).cloned().ok_or_else(|| {
+            AgentError::Run(format!("skill `{name}` is not enabled for this execution"))
+        })?;
+        let resource = route.read_resource(context, name, path).await?;
         if resource.skill_name != name || resource.path != path {
             return Err(AgentError::Run(format!(
                 "SkillProvider returned a different resource while `{name}/{path}` was requested"
@@ -425,12 +527,37 @@ impl SkillsRuntime {
     }
 
     fn release(&self, context: &RunContext) {
-        self.snapshots
+        let removed = self
+            .snapshots
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&context.run_id);
+            .remove(&context.run_id)
+            .and_then(|slot| slot.get().cloned());
+        let mut candidates: Vec<Arc<dyn SkillProvider>> = Vec::new();
         if let Ok(provider) = self.provider() {
+            candidates.push(provider);
+        }
+        if let Some(snapshot) = removed {
+            candidates.extend(snapshot.providers.iter().cloned());
+        }
+        if let Some(run_providers) = context.extensions.get::<RunSkillProviders>() {
+            candidates.extend(run_providers.providers.iter().map(|(_, p)| p.clone()));
+        }
+        self.release_providers(&candidates, context);
+    }
+
+    /// Release each distinct provider once, preserving first-seen order.
+    fn release_providers(&self, providers: &[Arc<dyn SkillProvider>], context: &RunContext) {
+        let mut released: Vec<Arc<dyn SkillProvider>> = Vec::new();
+        for provider in providers {
+            if released
+                .iter()
+                .any(|previous| Arc::ptr_eq(previous, provider))
+            {
+                continue;
+            }
             provider.release(context);
+            released.push(provider.clone());
         }
     }
 }

@@ -56,6 +56,7 @@ pub const LOCAL_TOOLS_PACK: &str = "framework.tool-pack.local";
 pub const WEB_TOOLS_PACK: &str = "framework.tool-pack.web";
 pub const MEDIA_TOOLS_PACK: &str = "framework.tool-pack.media";
 pub const MCP_TOOLS_PACK: &str = "framework.tool-pack.mcp";
+pub const HTTP_TOOLS_PACK: &str = "framework.tool-pack.http-declarative";
 pub const HUMAN_INTERACTION_PACK: &str = "framework.tool-pack.human";
 pub const AGENT_COLLABORATION_PACK: &str = "framework.tool-pack.agent-collaboration";
 pub const TOOL_DISCOVERY_PACK: &str = "framework.tool-pack.discovery";
@@ -160,6 +161,14 @@ pub fn mcp_tools_pack(
         pack = pack.plugin_factory(ConfiguredPluginFactory::from_config(server));
     }
     pack
+}
+
+/// Declarative remote REST tools declared by a capability manifest's
+/// `http_tools` join every local-first Agent. The factory only materializes
+/// tools declared by an installed pack; it registers no tool on its own.
+pub fn http_tools_pack() -> CapabilityPackBuilder<()> {
+    CapabilityPackBuilder::new(HTTP_TOOLS_PACK, ())
+        .plugin(eliteforge_agent_official_plugin_tools_http::HttpDeclarationFactoryPlugin::new())
 }
 
 /// Approval and user-input tools, created once per Agent installation.

@@ -1,0 +1,16 @@
+[package]
+name = "eliteforge-agent-capability-wasm-sdk"
+description = "Rust SDK for Tier 2b WASI Preview 2 capability packages (wasm32-wasip2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json.workspace = true
+wit-bindgen = "0.57.1"
+
+[[bin]]
+name = "eliteforge-capability-wasm-scaffold"
+path = "src/bin/scaffold.rs"

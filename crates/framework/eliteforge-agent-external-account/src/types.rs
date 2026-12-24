@@ -130,6 +130,10 @@ pub struct OAuth2BeginRequest {
     pub scopes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// RFC 8707 resource indicator identifying the protected resource the
+    /// issued token is meant for (for example an MCP server URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +151,9 @@ pub struct OAuth2ExchangeRequest {
     pub code: String,
     pub pkce_verifier: SecretValue,
     pub redirect_uri: String,
+    /// RFC 8707 resource indicator, sent again on token exchange when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +163,9 @@ pub struct OAuth2RefreshRequest {
     pub refresh_token: SecretValue,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
+    /// RFC 8707 resource indicator; narrows the refreshed token to one resource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +219,9 @@ pub struct ExternalCredentialRequest {
     pub account_code: Option<String>,
     #[serde(default)]
     pub force_refresh: bool,
+    /// RFC 8707 resource indicator the host may forward to a token refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
 }
 
 /// Short-lived access token handed to a package. It deliberately has no

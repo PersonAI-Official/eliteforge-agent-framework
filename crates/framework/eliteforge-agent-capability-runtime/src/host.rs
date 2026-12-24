@@ -489,6 +489,10 @@ impl<'a> RunHost<'a> {
                                 scopes,
                                 account_code: params["accountCode"].as_str().map(str::to_owned),
                                 force_refresh: params["forceRefresh"].as_bool().unwrap_or(false),
+                                resource: params
+                                    .get("resource")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
                             },
                         )
                         .await

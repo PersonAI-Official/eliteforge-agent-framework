@@ -3,9 +3,18 @@
 //! Plugins configure connections owned and closed by the Agent.
 //! Remote tool failures remain typed results. Lost responses are indeterminate:
 //! this adapter never retries an operation which may have produced side effects.
+mod auth;
 mod content_length;
+mod elicitation;
 mod resources;
+mod skills;
 use async_trait::async_trait;
+pub use auth::McpHttpAuthProvider;
+pub use elicitation::{
+    MCP_ELICITATION_PRESENTATION_KIND, McpElicitationError, McpElicitationHandler,
+    McpElicitationMode, McpElicitationPresentation, McpElicitationPrompt, McpElicitationRequest,
+    McpMrtrMode, TronMcpClientHandler,
+};
 use eliteforge_agent_core::{
     AgentError, Content, ContentBlock, MediaContent, MediaSource, ResourceReference, RunContext,
     Tool, ToolBinding, ToolDescriptor, ToolError, ToolLease, ToolOutput, ToolProvider,
@@ -14,11 +23,12 @@ use eliteforge_agent_core::{
 use eliteforge_agent_core::{Plugin, PluginContext, PluginError};
 use http::{HeaderName, HeaderValue};
 pub use resources::{McpResourceAction, McpResources};
+pub use rmcp::model::{ElicitResult, ElicitationAction, InputResponses};
 use rmcp::{
     RoleClient, ServiceExt,
     model::{
-        CallToolRequest, CallToolRequestParams, ClientRequest, ListToolsRequest,
-        PaginatedRequestParams, ServerResult,
+        CallToolRequest, CallToolRequestParams, ClientRequest, InputRequest, InputRequiredResult,
+        ListToolsRequest, PaginatedRequestParams, ServerResult,
     },
     service::{Peer, PeerRequestOptions, RequestHandle, RunningService},
     transport::{
@@ -26,13 +36,19 @@ use rmcp::{
         streamable_http_client::StreamableHttpClientTransportConfig,
     },
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+pub use skills::{
+    MCP_SKILL_NAMESPACE_PREFIX, MCP_SKILLS_EXTENSION_ID, McpSkill, McpSkillCatalog,
+    McpSkillDiagnostic, McpSkillFile, McpSkillProvider,
+};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
     future::Future,
     path::PathBuf,
+    pin::Pin,
     process::Stdio,
     sync::{
         Arc,
@@ -42,6 +58,11 @@ use std::{
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+
+use auth::DynamicAuthHttpClient;
+use elicitation::{
+    InFlightElicitations, mrtr_response_schema, run_elicitation, validate_elicitation_request,
+};
 
 #[derive(Clone, Copy, Default)]
 pub struct McpDeclarationFactoryPlugin;
@@ -72,13 +93,21 @@ impl eliteforge_agent_capability_runtime::McpDeclarationPluginFactory for McpDec
                 McpTransport::StreamableHttp {
                     url: url.clone(),
                     headers: HashMap::new(),
+                    auth_provider: None,
                 }
             }
         };
-        Ok(Arc::new(McpToolsPlugin::new(
-            id,
-            McpConfig::new(namespace, transport),
-        )))
+        let mut config = McpConfig::new(namespace, transport);
+        // Host wiring (auth provider, elicitation handler, headless flag) is
+        // supplied by the application when it builds a run-scoped connection;
+        // declarations can only carry endpoint and policy data.
+        config.fallback_url = declaration.fallback_url.clone();
+        config.skills_enabled = declaration
+            .skills
+            .as_ref()
+            .map(|skills| skills.enabled)
+            .unwrap_or(true);
+        Ok(Arc::new(McpToolsPlugin::new(id, config)))
     }
 }
 
@@ -110,6 +139,9 @@ pub enum McpTransport {
     StreamableHttp {
         url: String,
         headers: HashMap<HeaderName, HeaderValue>,
+        /// Dynamic bearer-token source resolved immediately before each HTTP
+        /// request. The static `headers` must not also carry `authorization`.
+        auth_provider: Option<Arc<dyn McpHttpAuthProvider>>,
     },
 }
 impl fmt::Debug for McpTransport {
@@ -128,13 +160,18 @@ pub enum McpStdioFraming {
     ContentLength,
     Auto,
 }
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct McpConfig {
     /// Stable connection namespace, used in tool IDs and model function names.
     pub namespace: String,
     pub transport: McpTransport,
     pub stdio_framing: McpStdioFraming,
+    /// Time allowed to establish the transport and finish the MCP handshake
+    /// (default 15s).
     pub connect_timeout: Duration,
+    /// Active request time allowed for one request (default 60s). While an
+    /// in-flight elicitation waits for a user, the countdown is paused and
+    /// resumes with its remaining allowance after the answer.
     pub request_timeout: Duration,
     pub cancellation_timeout: Duration,
     pub close_timeout: Duration,
@@ -142,6 +179,52 @@ pub struct McpConfig {
     pub max_tools: usize,
     pub max_result_bytes: usize,
     pub max_concurrent_requests: usize,
+    /// Host callback used to present server-initiated (in-flight) elicitation
+    /// requests. `None` means the client never declares elicitation support.
+    pub elicitation: Option<Arc<dyn McpElicitationHandler>>,
+    /// Upper bound for one elicitation wait. On expiry the client answers
+    /// `cancel` and the server can finish the tool call.
+    pub elicitation_timeout: Duration,
+    /// Unattended run: never declare elicitation and use [`Self::fallback_url`]
+    /// (for example Google's `/mcp/v1self`) when one is configured.
+    pub headless: bool,
+    /// Non-interactive endpoint used only while [`Self::headless`] is true.
+    /// May be absolute or relative to the primary URL.
+    pub fallback_url: Option<String>,
+    /// Whether SEP-2640 skills are requested from this server.
+    pub skills_enabled: bool,
+    /// Maximum number of skills accepted from one server.
+    pub max_skills: usize,
+    /// How stateless `input_required` rounds are answered.
+    pub mrtr_mode: McpMrtrMode,
+    /// Maximum MRTR rounds for one `tools/call` (state-only retries and
+    /// optional in-flight elicitation rounds share this budget).
+    pub max_mrtr_rounds: usize,
+}
+impl fmt::Debug for McpConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpConfig")
+            .field("namespace", &self.namespace)
+            .field("transport", &self.transport)
+            .field("stdio_framing", &self.stdio_framing)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("request_timeout", &self.request_timeout)
+            .field("cancellation_timeout", &self.cancellation_timeout)
+            .field("close_timeout", &self.close_timeout)
+            .field("max_pages", &self.max_pages)
+            .field("max_tools", &self.max_tools)
+            .field("max_result_bytes", &self.max_result_bytes)
+            .field("max_concurrent_requests", &self.max_concurrent_requests)
+            .field("elicitation", &self.elicitation.is_some())
+            .field("elicitation_timeout", &self.elicitation_timeout)
+            .field("headless", &self.headless)
+            .field("fallback_url", &self.fallback_url.is_some())
+            .field("skills_enabled", &self.skills_enabled)
+            .field("max_skills", &self.max_skills)
+            .field("mrtr_mode", &self.mrtr_mode)
+            .field("max_mrtr_rounds", &self.max_mrtr_rounds)
+            .finish()
+    }
 }
 impl McpConfig {
     pub fn new(namespace: impl Into<String>, transport: McpTransport) -> Self {
@@ -149,7 +232,10 @@ impl McpConfig {
             namespace: namespace.into(),
             transport,
             stdio_framing: McpStdioFraming::JsonLines,
-            connect_timeout: Duration::from_secs(30),
+            // A cold Streamable HTTP connect can need DNS + TLS; 15s covers
+            // slow networks without making an unreachable endpoint hang for
+            // minutes. Hosts may still override this field.
+            connect_timeout: Duration::from_secs(15),
             request_timeout: Duration::from_secs(60),
             cancellation_timeout: Duration::from_secs(2),
             close_timeout: Duration::from_secs(5),
@@ -157,6 +243,14 @@ impl McpConfig {
             max_tools: 1024,
             max_result_bytes: 8 * 1024 * 1024,
             max_concurrent_requests: 16,
+            elicitation: None,
+            elicitation_timeout: Duration::from_secs(600),
+            headless: false,
+            fallback_url: None,
+            skills_enabled: true,
+            max_skills: 256,
+            mrtr_mode: McpMrtrMode::Interaction,
+            max_mrtr_rounds: 8,
         }
     }
     pub fn validate(&self) -> Result<(), McpError> {
@@ -167,18 +261,26 @@ impl McpConfig {
                 self.request_timeout,
                 self.cancellation_timeout,
                 self.close_timeout,
+                self.elicitation_timeout,
             ]
             .iter()
             .any(Duration::is_zero)
             || self.max_pages == 0
             || self.max_tools == 0
+            || self.max_skills == 0
+            || self.max_mrtr_rounds == 0
             || self.max_result_bytes == 0
             || self.max_concurrent_requests == 0
             || self.max_concurrent_requests > tokio::sync::Semaphore::MAX_PERMITS
         {
             return Err(McpError::Configuration);
         }
-        if let McpTransport::StreamableHttp { url, headers } = &self.transport {
+        if let McpTransport::StreamableHttp {
+            url,
+            headers,
+            auth_provider,
+        } = &self.transport
+        {
             let parsed = reqwest::Url::parse(url).map_err(|_| McpError::Configuration)?;
             if !matches!(parsed.scheme(), "http" | "https")
                 || !parsed.username().is_empty()
@@ -195,11 +297,48 @@ impl McpConfig {
                             | "mcp-protocol-version"
                     )
                 })
+                || (auth_provider.is_some()
+                    && headers
+                        .keys()
+                        .any(|name| name.as_str().eq_ignore_ascii_case("authorization")))
             {
                 return Err(McpError::Configuration);
             }
+            if let Some(fallback) = &self.fallback_url {
+                let resolved = parsed.join(fallback).map_err(|_| McpError::Configuration)?;
+                if !matches!(resolved.scheme(), "http" | "https")
+                    || resolved.host_str().is_none()
+                    || !resolved.username().is_empty()
+                    || resolved.password().is_some()
+                    || resolved.fragment().is_some()
+                {
+                    return Err(McpError::Configuration);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The primary HTTP URL, or the fallback URL for a headless connection.
+    fn effective_http_url(&self) -> Option<reqwest::Url> {
+        let McpTransport::StreamableHttp { url, .. } = &self.transport else {
+            return None;
+        };
+        let primary = reqwest::Url::parse(url).ok()?;
+        if self.headless
+            && let Some(fallback) = &self.fallback_url
+            && let Ok(fallback) = primary.join(fallback)
+        {
+            return Some(fallback);
+        }
+        Some(primary)
+    }
+
+    fn http_auth_provider(&self) -> Option<Arc<dyn McpHttpAuthProvider>> {
+        match &self.transport {
+            McpTransport::StreamableHttp { auth_provider, .. } => auth_provider.clone(),
+            McpTransport::Stdio { .. } => None,
+        }
     }
 }
 fn valid_name(name: &str) -> bool {
@@ -207,6 +346,54 @@ fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+/// Translate a `WWW-Authenticate` challenge into a structured host-facing error.
+fn auth_challenge_error(base: &reqwest::Url, header: &str) -> McpError {
+    let challenge = rmcp::transport::auth::WWWAuthenticateParams::parse(header, base);
+    let is_insufficient_scope = challenge.is_insufficient_scope();
+    let required_scopes = challenge
+        .scope
+        .as_deref()
+        .map(|scope| {
+            scope
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let resource_metadata = challenge.resource_metadata_url.map(|url| url.to_string());
+    if is_insufficient_scope {
+        McpError::InsufficientScope {
+            required_scopes,
+            resource_metadata,
+            error_description: challenge.error_description,
+        }
+    } else {
+        McpError::Unauthorized {
+            error: challenge.error,
+            error_description: challenge.error_description,
+            resource_metadata,
+        }
+    }
+}
+
+fn auth_challenge_or_request(config: &McpConfig, error: &rmcp::service::ServiceError) -> McpError {
+    if let Some(header) = error.auth_challenge()
+        && let Some(base) = config.effective_http_url()
+    {
+        return auth_challenge_error(&base, header);
+    }
+    McpError::Request
+}
+
+fn initialize_error(config: &McpConfig, error: rmcp::service::ClientInitializeError) -> McpError {
+    if let Some(header) = error.auth_challenge()
+        && let Some(base) = config.effective_http_url()
+    {
+        return auth_challenge_error(&base, header);
+    }
+    McpError::Connection
 }
 
 /// Transport failures are intentionally sanitized: SDK errors can contain URLs,
@@ -235,6 +422,141 @@ pub enum McpError {
     ResultLimit,
     #[error("MCP shutdown did not finish within its deadline")]
     Shutdown,
+    /// The server challenged the request with `401 WWW-Authenticate`. The host
+    /// should run the authorization flow (or refresh the bound credential) and
+    /// then retry.
+    #[error("MCP authorization required")]
+    Unauthorized {
+        /// OAuth `error` parameter from the challenge, when present.
+        error: Option<String>,
+        /// OAuth `error_description` parameter from the challenge.
+        error_description: Option<String>,
+        /// RFC 9728 protected-resource metadata URL from the challenge.
+        resource_metadata: Option<String>,
+    },
+    /// The server returned `403 insufficient_scope` (or an equivalent
+    /// `WWW-Authenticate` challenge). The host should request an incremental
+    /// authorization for [`Self::required_scopes`] and retry the operation.
+    #[error("MCP authorization lacks required scopes")]
+    InsufficientScope {
+        /// Space-delimited `scope` challenge parameter split into entries.
+        required_scopes: Vec<String>,
+        /// RFC 9728 protected-resource metadata URL from the challenge.
+        resource_metadata: Option<String>,
+        /// OAuth `error_description` parameter from the challenge.
+        error_description: Option<String>,
+    },
+    /// An elicitation form or URL was rejected by the client safety checks.
+    #[error("MCP elicitation request is invalid or unsafe")]
+    InvalidElicitation,
+    /// A skill manifest did not satisfy the SEP-2640 structural rules.
+    #[error("MCP skill manifest is invalid")]
+    InvalidSkill,
+    /// The server does not expose (or this connection did not declare) skills.
+    #[error("MCP skills are not supported by this connection")]
+    UnsupportedSkill,
+    /// A skill file's bytes did not match the digest advertised in its manifest.
+    #[error("MCP skill content does not match its SHA-256 digest")]
+    SkillIntegrity,
+    /// A requested skill resource was absent from the `resources/read` result.
+    #[error("MCP skill resource was not found")]
+    SkillResourceNotFound,
+    /// The server returned an MRTR input request the client cannot present.
+    #[error("MCP server returned an unsupported input request")]
+    UnsupportedInputRequest,
+}
+
+/// Marker in `ToolOutput.structured.kind` for a structured MCP tool failure.
+pub const MCP_TOOL_ERROR_KIND: &str = "mcp_tool_error";
+/// [`McpToolFailure::code`] for a `403 insufficient_scope` result.
+pub const MCP_TOOL_FAILURE_INSUFFICIENT_SCOPE: &str = "insufficient_scope";
+/// [`McpToolFailure::code`] for a `401` authorization challenge.
+pub const MCP_TOOL_FAILURE_AUTHORIZATION_REQUIRED: &str = "authorization_required";
+
+/// Machine-readable authorization failure carried in `ToolOutput.structured`.
+///
+/// `call_tool` returns these as a normal (non-indeterminate) error result, so
+/// hosts can emit a step-up authorization prompt without treating the remote
+/// operation as ambiguous or replaying it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolFailure {
+    /// [`MCP_TOOL_FAILURE_INSUFFICIENT_SCOPE`] or
+    /// [`MCP_TOOL_FAILURE_AUTHORIZATION_REQUIRED`].
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_metadata: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_description: Option<String>,
+}
+
+/// Recognize a structured MCP authorization failure on a tool result.
+pub fn mcp_tool_failure(output: &ToolOutput) -> Option<McpToolFailure> {
+    let structured = output.structured.as_ref()?;
+    if structured.get("kind").and_then(Value::as_str) != Some(MCP_TOOL_ERROR_KIND) {
+        return None;
+    }
+    serde_json::from_value(structured.clone()).ok()
+}
+
+/// Parse the `InteractionResponse.value` of an MRTR `mcp_elicitation` prompt
+/// into the `InputResponses` map accepted by [`McpClient::resume_tool_call`].
+pub fn input_responses_from_value(value: Value) -> Result<InputResponses, McpError> {
+    serde_json::from_value(value).map_err(|_| McpError::InvalidElicitation)
+}
+
+fn authorization_failure_output(error: &McpError) -> Option<ToolOutput> {
+    let (code, required_scopes, resource_metadata, error_code, error_description) = match error {
+        McpError::InsufficientScope {
+            required_scopes,
+            resource_metadata,
+            error_description,
+        } => (
+            MCP_TOOL_FAILURE_INSUFFICIENT_SCOPE,
+            required_scopes.clone(),
+            resource_metadata.clone(),
+            None,
+            error_description.clone(),
+        ),
+        McpError::Unauthorized {
+            error,
+            error_description,
+            resource_metadata,
+        } => (
+            MCP_TOOL_FAILURE_AUTHORIZATION_REQUIRED,
+            Vec::new(),
+            resource_metadata.clone(),
+            error.clone(),
+            error_description.clone(),
+        ),
+        _ => return None,
+    };
+    let failure = McpToolFailure {
+        code: code.to_string(),
+        message: error.to_string(),
+        required_scopes,
+        resource_metadata,
+        error: error_code,
+        error_description,
+    };
+    let mut structured = serde_json::to_value(&failure).ok()?;
+    structured.as_object_mut()?.insert(
+        "kind".into(),
+        Value::String(MCP_TOOL_ERROR_KIND.to_string()),
+    );
+    let mut text = failure.message.clone();
+    if !failure.required_scopes.is_empty() {
+        text.push_str("; required scopes: ");
+        text.push_str(&failure.required_scopes.join(" "));
+    }
+    let mut output = ToolOutput::error(text);
+    output.structured = Some(structured);
+    Some(output)
 }
 
 struct ChildTree(std::sync::Mutex<Option<u32>>);
@@ -278,12 +600,16 @@ struct ClientInner {
     child_tree: ChildTree,
     config: McpConfig,
     peer: Peer<RoleClient>,
-    running: Mutex<RunningService<RoleClient, ()>>,
+    running: Mutex<RunningService<RoleClient, TronMcpClientHandler>>,
     closed: CancellationToken,
     close_started: AtomicBool,
     close_outcome: std::sync::Mutex<Option<Result<(), McpError>>>,
     close_done: tokio::sync::Notify,
     permits: Arc<tokio::sync::Semaphore>,
+    /// Pending server-initiated elicitations. While non-zero, request
+    /// deadlines are paused so an open `tools/call` is not aborted while the
+    /// user is still answering a form.
+    in_flight: Arc<InFlightElicitations>,
 }
 impl Drop for ClientInner {
     fn drop(&mut self) {
@@ -315,9 +641,33 @@ impl McpClient {
             legacy.stdio_framing = McpStdioFraming::ContentLength;
             return Self::connect_once(legacy).await;
         }
-        Self::connect_once(config).await
+        let first = Self::connect_once(config.clone()).await;
+        // Initialization is idempotent: one refresh may recover a stale token
+        // presented during the handshake. A scope error is never refreshed away.
+        if matches!(&first, Err(McpError::Unauthorized { .. }))
+            && let Some(auth) = config.http_auth_provider()
+            && auth.force_refresh().await.is_some()
+        {
+            return Self::connect_once(config).await;
+        }
+        first
     }
     async fn connect_once(config: McpConfig) -> Result<Self, McpError> {
+        let closed = CancellationToken::new();
+        let in_flight = Arc::new(InFlightElicitations::new());
+        let handler = TronMcpClientHandler::new(
+            // A headless run never advertises elicitation even if the host
+            // still has an interactive handler configured for other runs.
+            if config.headless {
+                None
+            } else {
+                config.elicitation.clone()
+            },
+            config.elicitation_timeout,
+            config.skills_enabled,
+            closed.clone(),
+            in_flight.clone(),
+        );
         let mut tree = ChildTree(std::sync::Mutex::new(None));
         let running = match &config.transport {
             McpTransport::Stdio {
@@ -343,10 +693,10 @@ impl McpClient {
                         content_length::ContentLengthTransport::spawn(cmd, config.max_result_bytes)
                             .map_err(|_| McpError::Connection)?;
                     *tree.0.get_mut().unwrap_or_else(|e| e.into_inner()) = transport.id();
-                    tokio::time::timeout(config.connect_timeout, ().serve(transport))
+                    tokio::time::timeout(config.connect_timeout, handler.clone().serve(transport))
                         .await
                         .map_err(|_| McpError::Timeout)?
-                        .map_err(|_| McpError::Connection)?
+                        .map_err(|error| initialize_error(&config, error))?
                 } else {
                     // Never inherit a server's stderr: it may contain credentials.
                     let (transport, _) = TokioChildProcess::builder(cmd)
@@ -354,30 +704,37 @@ impl McpClient {
                         .spawn()
                         .map_err(|_| McpError::Connection)?;
                     *tree.0.get_mut().unwrap_or_else(|e| e.into_inner()) = transport.id();
-                    tokio::time::timeout(config.connect_timeout, ().serve(transport))
+                    tokio::time::timeout(config.connect_timeout, handler.clone().serve(transport))
                         .await
                         .map_err(|_| McpError::Timeout)?
-                        .map_err(|_| McpError::Connection)?
+                        .map_err(|error| initialize_error(&config, error))?
                 }
             }
-            McpTransport::StreamableHttp { url, headers } => {
+            McpTransport::StreamableHttp {
+                headers,
+                auth_provider,
+                ..
+            } => {
+                let effective = config.effective_http_url().ok_or(McpError::Configuration)?;
                 let http = reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .connect_timeout(config.connect_timeout)
                     .build()
                     .map_err(|_| McpError::Configuration)?;
-                let transport_config = StreamableHttpClientTransportConfig::with_uri(url.clone())
-                    .custom_headers(headers.clone())
-                    .max_concurrent_requests(config.max_concurrent_requests)
-                    .control_request_timeout(config.cancellation_timeout)
-                    .max_sse_event_size(config.max_result_bytes)
-                    // Reinitialization can replay tool POSTs. Host decides recovery.
-                    .reinit_on_expired_session(false);
+                let transport_config =
+                    StreamableHttpClientTransportConfig::with_uri(effective.to_string())
+                        .custom_headers(headers.clone())
+                        .max_concurrent_requests(config.max_concurrent_requests)
+                        .control_request_timeout(config.cancellation_timeout)
+                        .max_sse_event_size(config.max_result_bytes)
+                        // Reinitialization can replay tool POSTs. Host decides recovery.
+                        .reinit_on_expired_session(false);
+                let http = DynamicAuthHttpClient::new(http, auth_provider.clone());
                 let transport = StreamableHttpClientTransport::with_client(http, transport_config);
-                tokio::time::timeout(config.connect_timeout, ().serve(transport))
+                tokio::time::timeout(config.connect_timeout, handler.clone().serve(transport))
                     .await
                     .map_err(|_| McpError::Timeout)?
-                    .map_err(|_| McpError::Connection)?
+                    .map_err(|error| initialize_error(&config, error))?
             }
         };
         let peer = running.peer().clone();
@@ -387,15 +744,24 @@ impl McpClient {
             config,
             peer,
             running: Mutex::new(running),
-            closed: CancellationToken::new(),
+            closed,
             close_started: AtomicBool::new(false),
             close_outcome: std::sync::Mutex::new(None),
             close_done: tokio::sync::Notify::new(),
             permits,
+            in_flight,
         })))
     }
     pub fn is_closed(&self) -> bool {
         self.0.closed.is_cancelled() || self.0.peer.is_transport_closed()
+    }
+    /// Protocol version negotiated with the server (for example
+    /// `2026-07-28` or `2025-11-25`), once initialization completed.
+    pub fn protocol_version(&self) -> Option<String> {
+        self.0
+            .peer
+            .peer_info()
+            .map(|info| info.protocol_version.as_str().to_owned())
     }
     /// Synchronous fallback. Use `close` to await transport/process cleanup.
     pub fn cancel(&self) {
@@ -449,27 +815,73 @@ impl McpClient {
         &self,
         request: ClientRequest,
         cancelled: impl Future<Output = ()>,
+        allow_auth_retry: bool,
+    ) -> Result<ServerResult, McpError> {
+        tokio::pin!(cancelled);
+        let result = self.request_once(request.clone(), cancelled.as_mut()).await;
+        // Only read-only/idempotent operations may replay after a 401. A
+        // `tools/call` is never retried, even when its arguments look harmless.
+        if allow_auth_retry
+            && matches!(&result, Err(McpError::Unauthorized { .. }))
+            && let Some(auth) = self.0.config.http_auth_provider()
+            && auth.force_refresh().await.is_some()
+        {
+            return self.request_once(request, cancelled.as_mut()).await;
+        }
+        result
+    }
+
+    async fn request_once(
+        &self,
+        request: ClientRequest,
+        mut cancelled: Pin<&mut impl Future<Output = ()>>,
     ) -> Result<ServerResult, McpError> {
         if self.is_closed() {
             return Err(McpError::Closed);
         }
-        tokio::pin!(cancelled);
-        let deadline = tokio::time::sleep(self.0.config.request_timeout);
+        // Active request time only: time spent waiting for a user to answer an
+        // in-flight elicitation is excluded, then the remaining allowance
+        // resumes after the answer. `elicitation_timeout` separately bounds
+        // each prompt, so this pause cannot last forever.
+        let deadline = InFlightElicitations::wait_timeout(
+            self.0.in_flight.clone(),
+            self.0.config.request_timeout,
+        );
         tokio::pin!(deadline);
-        let permit = tokio::select! { biased; _ = &mut cancelled => return Err(McpError::Cancelled), _ = self.0.closed.cancelled() => return Err(McpError::Closed), _ = &mut deadline => return Err(McpError::Timeout), permit = self.0.permits.clone().acquire_owned() => permit.map_err(|_| McpError::Closed)? };
-        let handle = tokio::select! { biased; _ = &mut cancelled => return Err(McpError::Cancelled), _ = self.0.closed.cancelled() => return Err(McpError::Closed), _ = &mut deadline => return Err(McpError::Timeout), result = self.0.peer.send_request_with_option(request, PeerRequestOptions::no_options()) => result.map_err(|_| McpError::Request)? };
+        let permit = tokio::select! {
+            biased;
+            _ = cancelled.as_mut() => return Err(McpError::Cancelled),
+            _ = self.0.closed.cancelled() => return Err(McpError::Closed),
+            _ = &mut deadline => return Err(McpError::Timeout),
+            permit = self.0.permits.clone().acquire_owned() => permit.map_err(|_| McpError::Closed)?,
+        };
+        let handle = tokio::select! {
+            biased;
+            _ = cancelled.as_mut() => return Err(McpError::Cancelled),
+            _ = self.0.closed.cancelled() => return Err(McpError::Closed),
+            _ = &mut deadline => return Err(McpError::Timeout),
+            result = self.0.peer.send_request_with_option(request, PeerRequestOptions::no_options()) => match result {
+                Ok(handle) => handle,
+                Err(error) => return Err(auth_challenge_or_request(&self.0.config, &error)),
+            },
+        };
         let mut guard = RequestGuard {
             handle: Some(handle),
             permit: Some(permit),
             timeout: self.0.config.cancellation_timeout,
         };
-        let response = tokio::select! { biased;
-            _ = &mut cancelled => Err(McpError::Cancelled),
+        let response = tokio::select! {
+            biased;
+            _ = cancelled.as_mut() => Err(McpError::Cancelled),
             _ = self.0.closed.cancelled() => Err(McpError::Closed),
             _ = &mut deadline => Err(McpError::Timeout),
             result = &mut guard.handle.as_mut().expect("request handle exists").rx => {
                 guard.handle.take();
-                result.map_err(|_| McpError::Request).and_then(|r| r.map_err(|_| McpError::Request))
+                match result {
+                    Ok(Ok(response)) => Ok(response),
+                    Ok(Err(error)) => Err(auth_challenge_or_request(&self.0.config, &error)),
+                    Err(_) => Err(McpError::Request),
+                }
             }
         };
         if response.is_err() {
@@ -515,6 +927,7 @@ impl McpClient {
                         .map_or_else(ListToolsRequest::default, ListToolsRequest::with_param)
                         .into(),
                     &mut cancelled,
+                    true,
                 )
                 .await?;
             let ServerResult::ListToolsResult(page) = response else {
@@ -601,10 +1014,44 @@ impl McpClient {
         self.call_until(name, arguments, cancellation.cancelled())
             .await
     }
+
+    /// Continue a `tools/call` that paused on a stateless MRTR `input_required`.
+    ///
+    /// `input_responses` is the answer map keyed by request id (see the
+    /// `presentation` of the paused [`ToolOutput`]); `request_state` is the
+    /// opaque state from that presentation. The result may itself be another
+    /// `ToolOutput::request_input` if the server needs more input.
+    pub async fn resume_tool_call(
+        &self,
+        name: &str,
+        arguments: Value,
+        input_responses: InputResponses,
+        request_state: Option<String>,
+        cancellation: &CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        self.call_with(
+            name,
+            arguments,
+            Some((input_responses, request_state)),
+            cancellation.cancelled(),
+        )
+        .await
+    }
+
     async fn call_until(
         &self,
         name: &str,
         arguments: Value,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<ToolOutput, ToolError> {
+        self.call_with(name, arguments, None, cancelled).await
+    }
+
+    async fn call_with(
+        &self,
+        name: &str,
+        arguments: Value,
+        resume: Option<(InputResponses, Option<String>)>,
         cancelled: impl Future<Output = ()>,
     ) -> Result<ToolOutput, ToolError> {
         if self.is_closed() {
@@ -614,23 +1061,179 @@ impl McpClient {
             .as_object()
             .cloned()
             .ok_or_else(|| ToolError::Failed("MCP tool arguments must be a JSON object".into()))?;
-        let request =
-            CallToolRequest::new(CallToolRequestParams::new(name.to_owned()).with_arguments(args));
-        let response = self
-            .request(request.into(), cancelled)
-            .await
-            .map_err(|e| ToolError::Indeterminate(e.to_string()))?;
-        let ServerResult::CallToolResult(result) = response else {
-            return Err(ToolError::Indeterminate(McpError::Protocol.to_string()));
-        };
-        if serde_json::to_vec(&result)
-            .map_err(|_| ToolError::Indeterminate(McpError::Protocol.to_string()))?
-            .len()
-            > self.0.config.max_result_bytes
-        {
-            return Err(ToolError::Indeterminate(McpError::ResultLimit.to_string()));
+        tokio::pin!(cancelled);
+        let mut input_responses = resume.as_ref().map(|(responses, _)| responses.clone());
+        let mut request_state = resume.and_then(|(_, state)| state);
+        for _ in 0..self.0.config.max_mrtr_rounds {
+            let mut params =
+                CallToolRequestParams::new(name.to_owned()).with_arguments(args.clone());
+            if let Some(responses) = input_responses.take() {
+                params = params.with_input_responses(responses);
+            }
+            if let Some(state) = request_state.take() {
+                params = params.with_request_state(state);
+            }
+            let request = CallToolRequest::new(params);
+            let response = match self
+                .request(request.into(), cancelled.as_mut(), false)
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    // An authorization failure is a definite rejection: never
+                    // report it as an indeterminate side effect.
+                    if let Some(output) = authorization_failure_output(&error) {
+                        return Ok(output);
+                    }
+                    return Err(ToolError::Indeterminate(error.to_string()));
+                }
+            };
+            match response {
+                ServerResult::CallToolResult(result) => {
+                    if serde_json::to_vec(&result)
+                        .map_err(|_| ToolError::Indeterminate(McpError::Protocol.to_string()))?
+                        .len()
+                        > self.0.config.max_result_bytes
+                    {
+                        return Err(ToolError::Indeterminate(McpError::ResultLimit.to_string()));
+                    }
+                    return convert_result(result);
+                }
+                ServerResult::InputRequiredResult(result) => {
+                    if serde_json::to_vec(&result)
+                        .map_err(|_| ToolError::Indeterminate(McpError::Protocol.to_string()))?
+                        .len()
+                        > self.0.config.max_result_bytes
+                    {
+                        return Err(ToolError::Indeterminate(McpError::ResultLimit.to_string()));
+                    }
+                    let has_requests = result
+                        .input_requests
+                        .as_ref()
+                        .is_some_and(|requests| !requests.is_empty());
+                    if !has_requests {
+                        // State-only round: the server asked for a retry with no
+                        // new question. Bounded by the MRTR round budget.
+                        let Some(state) = result.request_state else {
+                            return Err(ToolError::Indeterminate(McpError::Protocol.to_string()));
+                        };
+                        request_state = Some(state);
+                        continue;
+                    }
+                    if self.0.config.mrtr_mode == McpMrtrMode::InFlight
+                        && !self.0.config.headless
+                        && let Some(handler) = self.0.config.elicitation.clone()
+                    {
+                        // Drive the MRTR round now, through the same host UI as
+                        // an in-flight `2025-11-25` elicitation request.
+                        let mut responses = InputResponses::new();
+                        for (id, request) in result.input_requests.unwrap_or_default() {
+                            let InputRequest::Elicitation(request) = request else {
+                                return Err(ToolError::Failed(
+                                    McpError::UnsupportedInputRequest.to_string(),
+                                ));
+                            };
+                            let elicitation = validate_elicitation_request(&request.params)
+                                .map_err(|error| ToolError::Failed(error.to_string()))?;
+                            // The tools/call request is still open while the
+                            // user answers, so pause its deadline for exactly
+                            // the lifetime of this prompt.
+                            let _in_flight = self.0.in_flight.begin();
+                            let outcome = match run_elicitation(
+                                handler.clone(),
+                                elicitation,
+                                self.0.config.elicitation_timeout,
+                                cancelled.as_mut(),
+                            )
+                            .await
+                            {
+                                Ok(result) => result,
+                                // A timed-out prompt is answered with an MCP
+                                // `cancel` result so the server can finish the
+                                // call instead of leaving the round open.
+                                Err(McpElicitationError::Timeout) => {
+                                    ElicitResult::new(ElicitationAction::Cancel)
+                                }
+                                Err(error) => return Err(ToolError::Failed(error.to_string())),
+                            };
+                            responses.insert(
+                                id,
+                                serde_json::to_value(&outcome).map_err(|_| {
+                                    ToolError::Failed(McpError::Protocol.to_string())
+                                })?,
+                            );
+                        }
+                        input_responses = Some(responses);
+                        request_state = result.request_state;
+                        continue;
+                    }
+                    return self.input_required_output(name, result);
+                }
+                ServerResult::CreateTaskResult(_) => {
+                    return Err(ToolError::Failed(
+                        "MCP task results are not supported".into(),
+                    ));
+                }
+                _ => return Err(ToolError::Indeterminate(McpError::Protocol.to_string())),
+            }
         }
-        convert_result(result)
+        Err(ToolError::Failed(
+            "MCP tool call exceeded the MRTR round limit".into(),
+        ))
+    }
+
+    /// Map a stateless `input_required` result to a durable interaction.
+    fn input_required_output(
+        &self,
+        name: &str,
+        result: InputRequiredResult,
+    ) -> Result<ToolOutput, ToolError> {
+        let input_requests = result
+            .input_requests
+            .ok_or_else(|| ToolError::Indeterminate(McpError::Protocol.to_string()))?;
+        let mut prompts = Vec::new();
+        for (id, request) in input_requests {
+            let InputRequest::Elicitation(request) = request else {
+                return Err(ToolError::Failed(
+                    McpError::UnsupportedInputRequest.to_string(),
+                ));
+            };
+            let elicitation = validate_elicitation_request(&request.params)
+                .map_err(|error| ToolError::Failed(error.to_string()))?;
+            prompts.push(McpElicitationPrompt {
+                id,
+                request: elicitation,
+            });
+        }
+        let ids = prompts
+            .iter()
+            .map(|prompt| prompt.id.as_str())
+            .collect::<Vec<_>>();
+        let schema = mrtr_response_schema(&ids);
+        let mut prompt =
+            format!("MCP server requires additional input before tool `{name}` can complete.");
+        for entry in &prompts {
+            prompt.push_str(&format!("\n- [{}] {}", entry.id, entry.request.message));
+        }
+        prompt.push_str(
+            "\nRespond with an `inputResponses` object keyed by request id; each value has the shape `{action, content?}`.",
+        );
+        let presentation = McpElicitationPresentation::mrtr(
+            self.0.config.namespace.clone(),
+            name.to_owned(),
+            prompts,
+            result.request_state,
+        );
+        let presentation_value = serde_json::to_value(&presentation)
+            .map_err(|_| ToolError::Failed(McpError::Protocol.to_string()))?;
+        let mut interaction = eliteforge_agent_core::InteractionRequest::input(prompt, schema)
+            .map_err(|error| ToolError::Failed(error.to_string()))?;
+        interaction.presentation = Some(presentation_value.clone());
+        let mut output = ToolOutput::text(
+            "MCP server requires additional user input to complete this tool call.",
+        );
+        output.structured = Some(presentation_value);
+        Ok(output.request_input(interaction))
     }
 }
 fn model_call_name(namespace: &str, remote_name: &str) -> String {

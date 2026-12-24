@@ -410,7 +410,7 @@ impl BackendInstance {
             RuntimeError::Invalid("this capability package has no backend".into())
         })?;
         let platform = platform_key();
-        let executable = backend.executables.get(&platform).ok_or_else(|| {
+        let executable = backend.native_executable(&platform).ok_or_else(|| {
             RuntimeError::Invalid(format!("backend is unavailable for {platform}"))
         })?;
         let executable = std::fs::canonicalize(pack.path.join(safe_relative(executable)?))?;
@@ -423,7 +423,7 @@ impl BackendInstance {
         let contributions = self.contributions();
         let mut command = Command::new(executable);
         command
-            .args(&backend.args)
+            .args(backend.args())
             .current_dir(data)
             .env("CAPABILITY_PACK_DIR", &pack.path)
             .env(
@@ -540,6 +540,8 @@ impl BackendInstance {
     }
     pub async fn shutdown(&self) -> RuntimeResult<()> {
         let first = !self.retired.swap(true, std::sync::atomic::Ordering::AcqRel);
+        #[cfg(feature = "wasm-runtime")]
+        crate::wasm::runtime::release(&self.identity);
         let mut session = self.session.lock().await;
         let mut result = Ok(());
         if let Some(session) = session.take() {
@@ -581,6 +583,8 @@ impl BackendInstance {
 impl Drop for BackendInstance {
     fn drop(&mut self) {
         let _ = &self.selection;
+        #[cfg(feature = "wasm-runtime")]
+        crate::wasm::runtime::release(&self.identity);
         if let Some(session) = self.session.get_mut().take() {
             let _ = session.stop.try_send(());
             session.peer.close();

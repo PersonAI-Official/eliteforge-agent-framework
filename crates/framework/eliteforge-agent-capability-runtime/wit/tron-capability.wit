@@ -1,0 +1,197 @@
+/// Tron Tier 2b capability package WIT contract.
+///
+/// A WASI Preview 2 component implementing this world is a sandboxed capability
+/// package. The host owns all network access, credentials, storage and logging;
+/// the guest can only request them through the host imports below. Raw access
+/// and refresh tokens never cross the guest boundary.
+package tron:capability@1.0.0;
+
+interface types {
+  /// Side-effect class of one guest tool.
+  enum operation-kind {
+    /// Read-only query.
+    query,
+    /// Mutating command; hosts may require confirmation.
+    command,
+  }
+
+  /// One model-visible tool exported by the guest.
+  record tool-definition {
+    /// Stable tool name unique inside the package.
+    name: string,
+    /// Human/model-facing description.
+    description: string,
+    /// JSON Schema (draft 2020-12) serialized as a JSON string.
+    input-schema: string,
+    /// Declared side-effect class.
+    operation-kind: operation-kind,
+  }
+
+  /// Structured failure returned by `call-tool`.
+  record tool-error {
+    /// Redacted human-readable message.
+    message: string,
+    /// True when the operation may already have produced side effects and must
+    /// not be retried automatically.
+    indeterminate: bool,
+  }
+
+  /// Successful result of `call-tool`.
+  record tool-result {
+    /// Model-facing text content.
+    output: string,
+    /// Optional structured JSON payload serialized as a JSON string.
+    structured: option<string>,
+  }
+
+  /// HTTP verbs accepted by the host HTTP import.
+  enum http-method {
+    get,
+    post,
+    put,
+    patch,
+    delete,
+  }
+
+  /// Credential the host injects into the final outbound request.
+  /// The guest never receives the resolved secret. External-account scopes
+  /// must be declared by the account kind in `manifest.external_accounts`;
+  /// variable names must be allowlisted by an explicit `variable.use:<key>`
+  /// entry in `manifest.permissions`.
+  variant credential-binding {
+    /// Bearer token minted from a host external account.
+    external-account(external-account-credential),
+    /// Host-managed encrypted variable placed in a header. Requires the
+    /// matching `variable.use:<key>` manifest permission.
+    variable(variable-credential),
+  }
+
+  record external-account-credential {
+    account-kind: string,
+    scopes: list<string>,
+  }
+
+  record variable-credential {
+    /// Host-managed encrypted variable name. The host refuses to resolve or
+    /// inject it unless `manifest.permissions` contains `variable.use:<name>`.
+    variable: string,
+    /// Header name to receive the value (for example `Authorization`). The
+    /// host rejects hop-by-hop, `Host` and `Content-Length` headers here;
+    /// end-to-end authentication headers such as `Authorization` and `Cookie`
+    /// are permitted for host-injected credentials only.
+    header: string,
+    /// Prefix placed before the secret (for example `Bearer `); may be empty.
+    prefix: string,
+  }
+
+  /// One guarded outbound HTTP request issued by the host on the guest's
+  /// behalf. The host enforces the manifest permission allowlist, blocks
+  /// private/loopback/metadata addresses and never follows redirects.
+  record http-request {
+    method: http-method,
+    /// Absolute https URL. The guest may not override the host allowlist.
+    url: string,
+    /// Request headers set by the guest. The host rejects sensitive headers
+    /// (Authorization, Cookie, hop-by-hop, Host, Content-Length); authentication
+    /// headers must use a credential binding instead.
+    headers: list<tuple<string, string>>,
+    body: option<string>,
+    /// Optional per-request timeout hint bounded by the host policy.
+    timeout-ms: option<u32>,
+    credential: option<credential-binding>,
+  }
+
+  record http-response {
+    status: u16,
+    /// Non-sensitive response headers only.
+    headers: list<tuple<string, string>>,
+    body: string,
+    /// Reserved for hosts that truncate responses. The current host rejects an
+    /// over-limit response with an error instead, so this stays `false`.
+    truncated: bool,
+  }
+
+  /// Redacted external account summary. Never contains tokens or identifiers
+  /// beyond the host-supplied display metadata.
+  record account-summary {
+    account-code: string,
+    account-kind: string,
+    display-name: string,
+    display-label: string,
+    is-default: bool,
+    status: string,
+  }
+
+  enum log-level {
+    debug,
+    info,
+    warn,
+    error,
+  }
+
+  record log-record {
+    level: log-level,
+    message: string,
+    /// Extra structured key/value fields; secrets are redacted by the host.
+    fields: list<tuple<string, string>>,
+  }
+}
+
+/// Guarded outbound HTTP. The host validates `manifest.permissions` entries
+/// (`http.request` plus one `http.host:<bare-host>` per reachable host),
+/// injects external-account or variable credentials on the final hop and
+/// disables cross-host redirects. A variable credential is resolved only when
+/// the exact key is allowlisted by a `variable.use:<key>` manifest permission.
+/// Private/loopback/metadata addresses are blocked and response bodies are
+/// capped by the host policy.
+interface http {
+  use types.{http-request, http-response};
+
+  request: func(request: http-request) -> result<http-response, string>;
+}
+
+/// Redacted external account summaries. No token or refresh credential is
+/// exposed by this interface. Requires `manifest.permissions` entry
+/// `external_account.list` and an `account-kind` declared in
+/// `manifest.external_accounts`.
+interface external-account {
+  use types.{account-summary};
+
+  list-accounts: func(account-kind: string) -> result<list<account-summary>, string>;
+}
+
+/// Package-isolated, bounded key/value storage. Keys are scoped to the calling
+/// package and run scope by the host; the guest has no filesystem access.
+/// Requires `storage.read` / `storage.write` manifest permissions.
+interface storage {
+  get: func(key: string) -> result<option<list<u8>>, string>;
+  set: func(key: string, value: list<u8>) -> result<_, string>;
+  delete: func(key: string) -> result<bool, string>;
+  list-keys: func(prefix: string) -> result<list<string>, string>;
+}
+
+/// Structured host logging with secret redaction. Requires the `log.write`
+/// manifest permission.
+interface log {
+  use types.{log-record};
+
+  write: func(entry: log-record) -> result<_, string>;
+}
+
+/// Guest exports that let the host discover and invoke sandboxed tools.
+interface tool-provider {
+  use types.{tool-definition, tool-error, tool-result};
+
+  list-tools: func() -> result<list<tool-definition>, string>;
+  call-tool: func(name: string, arguments-json: string) -> result<tool-result, tool-error>;
+}
+
+/// The world every Tier 2b capability component implements.
+world capability {
+  import http;
+  import external-account;
+  import storage;
+  import log;
+
+  export tool-provider;
+}

@@ -6,6 +6,7 @@ pub use eliteforge_agent_capability_official_auto_routing as auto_routing;
 pub use eliteforge_agent_context as context;
 pub use eliteforge_agent_official_plugin_agui as agui;
 pub use eliteforge_agent_official_plugin_model_genai as model;
+pub use eliteforge_agent_official_plugin_oauth2 as oauth2;
 pub use eliteforge_agent_official_plugin_otel as telemetry;
 pub use eliteforge_agent_official_plugin_skills as skills;
 pub use eliteforge_agent_official_plugin_storage_local as storage;
@@ -41,6 +42,7 @@ pub struct LocalFirstCapabilityPack {
     goal_loop: bool,
     skills: Option<Arc<skills::SkillsPlugin>>,
     agui: Option<Arc<agui::AgUiPlugin>>,
+    oauth2: Option<Arc<oauth2::OAuth2DefaultPlugin>>,
     mcp: Vec<Arc<mcp::McpToolsPlugin>>,
     telemetry: Vec<Arc<telemetry::TelemetryPlugin>>,
     read_only_filesystem: Option<tools::FileSystemToolsConfig>,
@@ -73,6 +75,7 @@ impl LocalFirstCapabilityPack {
             goal_loop: false,
             skills: Some(Arc::new(skills::SkillsPlugin::default())),
             agui: Some(Arc::new(agui::AgUiPlugin::default())),
+            oauth2: Some(Arc::new(oauth2::OAuth2DefaultPlugin::new())),
             mcp: Vec::new(),
             telemetry: Vec::new(),
             read_only_filesystem: None,
@@ -159,6 +162,20 @@ impl LocalFirstCapabilityPack {
     /// Replace the default AG-UI configuration.
     pub fn agui(mut self, plugin: agui::AgUiPlugin) -> Self {
         self.agui = Some(Arc::new(plugin));
+        self
+    }
+
+    /// Replace the default in-process OAuth 2.0/2.1 engine
+    /// (`framework.oauth2.default`).
+    pub fn oauth2(mut self, plugin: oauth2::OAuth2DefaultPlugin) -> Self {
+        self.oauth2 = Some(Arc::new(plugin));
+        self
+    }
+
+    /// Omit the default OAuth2 engine; a host may then install its own
+    /// `framework.oauth2-engine` implementation.
+    pub fn without_oauth2(mut self) -> Self {
+        self.oauth2 = None;
         self
     }
 
@@ -272,6 +289,7 @@ impl CapabilityPack for LocalFirstCapabilityPack {
         packs.push(Arc::new(tools::mcp_tools_pack(
             self.mcp.iter().map(|plugin| (**plugin).clone()),
         )));
+        packs.push(Arc::new(tools::http_tools_pack()));
         #[cfg(feature = "web")]
         if let Some(plugin) = &self.web {
             packs.push(Arc::new(tools::web_tools_pack((**plugin).clone())));
@@ -324,6 +342,9 @@ impl CapabilityPack for LocalFirstCapabilityPack {
         }
         if let Some(agui) = &self.agui {
             plugins.push(ConfiguredPluginFactory::from_config((**agui).clone()).plugin());
+        }
+        if let Some(oauth2) = &self.oauth2 {
+            plugins.push(oauth2.clone());
         }
         plugins
     }

@@ -1,7 +1,11 @@
 //! Capability package installation, scoped process instances and explicit event routing.
 mod directory;
 mod host;
+mod http_guard;
+pub use http_guard::*;
+pub mod wasm;
 pub use directory::*;
+pub use wasm::*;
 mod manager;
 mod manifest;
 mod observation;
@@ -51,3 +55,9 @@ pub enum RuntimeError {
     Json(#[from] serde_json::Error),
 }
 pub type RuntimeResult<T> = Result<T, RuntimeError>;
+
+/// True when this build of the capability runtime includes the Tier 2b WASI
+/// Preview 2 sandbox (`--features wasm-runtime`).
+pub const fn wasm_runtime_available() -> bool {
+    cfg!(feature = "wasm-runtime")
+}

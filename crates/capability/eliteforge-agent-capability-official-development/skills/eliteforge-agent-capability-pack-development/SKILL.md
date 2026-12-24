@@ -2,7 +2,7 @@
 name: eliteforge-agent-capability-pack-development
 description: Create or extend reusable EliteForge Agent Framework capability pack crates. Covers pack IDs and configuration, plugin composition, declarative capabilities, bundled skills, exports, and verification. Use when adding a capability pack or turning plugins into one; not for building a host application or Tron installable ZIP packages.
 metadata:
-  version: 1.0.1
+  version: 1.0.2
 ---
 
 # Develop an EliteForge Capability Pack
@@ -103,6 +103,8 @@ fn main() {
 Add `eliteforge-agent-core` to `[build-dependencies]`, then chain `.skills(skill_source())` when constructing the builder. The host must install a Skills runtime (for example through `LocalFirstCapabilityPack`, which includes `SkillsPlugin`) and configure a writable `FrameworkBuilder::capability_skills_root(...)`. If either is missing, building the Framework or the Skills plugin fails; the pack cannot fix that from its own crate. Agent selection is separate: list the skill name in `AgentSelection.skills` and, for the default `SkillsPlugin`, select `"skills.default"` in both `AgentSelection.tool_providers` and `AgentSelection.context_sources`. The access list alone does not select the skill catalog context or the skill tools.
 
 Embedding excludes symlinks, requires at least one file under `skills/`, and fingerprints the entire tree. Keep generated caches and secrets out of `skills/`. Use `CapabilitySkillSource::directory(path)` only when the host deliberately manages a live directory instead of embedding.
+
+A pack can contribute a dynamic `SkillProvider` through `#[capability]`. A host can also attach additional providers to one logical run without global registration using `RunSkillProviders` in `RunRequest.extensions`; the Skills runtime merges them with host skills, applies `SkillAccess` and duplicate-name checks, routes loads by owner, and releases them with the run. See the [run-scoped providers contract](references/capability-pack-contract.md#run-scoped-skill-providers).
 
 ## 5. Verify and hand off
 

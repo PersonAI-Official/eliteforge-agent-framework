@@ -170,6 +170,11 @@ export function buildProject(root, requestedVersion = '') {
     const arch = { arm64: 'aarch64', x64: 'x86_64' }[process.arch];
     if (!os || !arch || !target.startsWith(arch) || (os === 'windows' ? !target.includes('windows') : os === 'macos' ? !target.includes('darwin') : !target.includes('linux'))) throw new Error('Rust host 与 Node 平台不匹配，请在目标平台原生构建');
     const executable = `bin/backend${os === 'windows' ? '.exe' : ''}`;
+    // The generated template is a Tier 3 native pack. Stamp the concrete
+    // platform and runtime into the archived manifest; the source manifest may
+    // stay legacy (platform/runtime omitted) and still passes lint before build.
+    manifest.platform = `${os}-${arch}`;
+    manifest.runtime = 'native';
     manifest.backend.executables = { [`${arch}-${os}`]: executable };
     manifest.tools = JSON.parse(run(artifact, ['catalog'], root, true));
     if (!Array.isArray(manifest.tools)) throw new Error('catalog 必须返回工具数组');

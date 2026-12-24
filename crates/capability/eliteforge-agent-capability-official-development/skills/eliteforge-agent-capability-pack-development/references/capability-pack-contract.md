@@ -196,6 +196,24 @@ pub fn skill_source() -> eliteforge_agent_core::CapabilitySkillSource {
 
 A `#[capability]` implementation of `SkillProvider` is detected as requiring a Skills runtime. A pack may also implement `requires_skills_runtime` for a provider it contributes outside the descriptor system.
 
+### Run-scoped skill providers
+
+A host can attach additional `SkillProvider` implementations to exactly one logical run without registering them globally. Put `RunSkillProviders` in `RunRequest.extensions`; the Skills runtime reads the same value from `RunContext.extensions` while that run executes.
+
+```rust
+let mut run_providers = eliteforge_agent_core::RunSkillProviders::new();
+run_providers.push("mcp.orders", provider); // provider: Arc<dyn SkillProvider>
+request.extensions.insert(run_providers);
+request.extensions.insert(eliteforge_agent_core::SkillAccess {
+    names: names.into_iter().collect(),
+});
+```
+
+- `RunSkillProviders::providers` is `Vec<(String, Arc<dyn SkillProvider>)>`; use `new()`, `push(provider_id, provider)`, or `with_provider(...)`. The provider id must be non-empty and is used in duplicate-name diagnostics.
+- When the Skills runtime builds the immutable snapshot for one `run_id`, it merges the host-global provider with every run-scoped provider, then applies the same `SkillAccess` filtering and duplicate-name checks as host skills. A skill name must be unique across all of those providers. `load` / `read_resource` are routed to the owning provider, and all snapshot providers receive `release(context)` when the run finishes.
+- The same logical run must present the same set of provider instances (same `Arc` identity and ids) on later calls; replacing them for an existing `run_id` is a configuration error. Run-scoped state disappears with the run, so this is the place for one already-connected MCP client and its skills.
+- `SkillAccess` is still required: put the run's dynamic names into the `SkillAccess` you insert, or list them in `AgentSelection.skills`. With the default `SkillsPlugin`, also select `"skills.default"` in `tool_providers` and `context_sources`. A provider's `catalog()` only advertises metadata; actual loading must still verify integrity (for example `McpSkillProvider` checks the SEP-2640 SHA-256 digest).
+
 ## Host wiring and selection
 
 ```rust

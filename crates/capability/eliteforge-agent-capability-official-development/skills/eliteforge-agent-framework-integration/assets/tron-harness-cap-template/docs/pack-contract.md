@@ -1,6 +1,6 @@
 # 能力包约定
 
-`manifest.json` 位于 ZIP 根目录，使用 `manifest_version: 1`。版本遵循 SemVer；模板默认 `framework: ^1.0.0`，Rust 依赖固定到 `e4e53e9072160925c178f81bf7989cefb07c018f`。每次升级 Framework 都应重新校验生成包。
+`manifest.json` 位于 ZIP 根目录，使用 `manifest_version: 1`。版本遵循 SemVer；模板默认 `framework: ^1.0.0`（可被 1.1.0 Framework 满足），Rust 依赖固定到 `e4e53e9072160925c178f81bf7989cefb07c018f`。每次升级 Framework 都应重新校验生成包。模板生成的是 Tier 3 原生包；`make build` 会在归档 manifest 中写入 `platform` 与 `runtime`。
 
 ```mermaid
 flowchart LR
@@ -18,6 +18,20 @@ flowchart LR
 - 打包器只收集声明的资源、技能目录及原生程序，不打包项目源码、凭据、缓存或整个工作目录。声明路径不得越界或经过符号链接。
 - `checksums.json` 为除自身之外每个文件记录 SHA-256。输出为未签名的开发归档；它可经 Tron 当前导入流程校验，不代表具有发布者签名。
 - 原生 ZIP 只适用于文件名和 manifest 标注的当前操作系统、架构。分别在目标平台构建；不要将 macOS 程序重命名为 Windows 或 Linux 程序。WSL2 使用 Linux 构建，操作 Windows 桌面需单独设计桥接。
+
+## 运行层与 manifest 字段
+
+Framework 1.1.0 在 `manifest_version: 1` 下以可选字段加入三层能力包模型：
+
+| 层 | `platform` | `runtime` | `backend` |
+| --- | --- | --- | --- |
+| Tier 2a 纯声明 | `"any"` | `"declarative"` | 必须省略（仅 manifest + skills + 静态 pages，可声明 `mcp`/`oauth2_providers`/`http_tools`） |
+| Tier 2b WASM 沙箱 | `"any"` | `"wasm"` | `{"kind":"wasm","module":"wasm/x.wasm","wit_version":"1.0.0","limits":{"memory_mib":64,"fuel":10000000,"timeout_ms":30000}}` |
+| Tier 3 原生 | `<os>-<arch>` | `"native"` | `{"kind":"native","executables":{...},"args":[...]}`，`executables` 非空 |
+
+- `platform` 取 `"any"` 或 `<os>-<arch>`：`os` 为 `macos`/`windows`/`linux`/`wsl`，`arch` 为 `aarch64`/`x86_64`。`platform` 与 `runtime` 必须同时出现或同时省略；两者都省略的旧 manifest 仍然合法。
+- 模板生成的 native 包在 `make build` 时才写入 `"platform": "<os>-<arch>"` 与 `"runtime": "native"`；`backend.executables` 的键是旧 `platformKey` 形式的 `<arch>-<os>`（如 `aarch64-macos`），与 `platform` 的 `<os>-<arch>` 是两个维度，不要混写。
+- 校验：`declarative` 不得有 `backend`；`wasm` 必须有 `kind: "wasm"` 的 `backend`、`module` 为安全相对路径且以 `.wasm` 结尾、`wit_version` 非空、`memory_mib` 1–256、`fuel`/`timeout_ms` 大于 0；`native` 必须有具体 `platform`、`backend` 为 native（`kind` 可省略）且 `executables` 非空。WASM 包由 `eliteforge-agent-capability-wasm-sdk` 编写为 `wasm32-wasip2` 组件，宿主必须以 `wasm-runtime` feature 编译才能执行；本模板不生成该形态。旧的 `backend` 无 `kind` 写法（如 `tron.computer-use`）继续兼容。
 
 ## 页面
 
@@ -42,6 +56,15 @@ flowchart LR
 `manifest.tools` 是展示元数据，不能单独提供执行器。原生构建从程序的 `catalog` 输出生成目录，避免手工维护两份工具定义。
 
 MCP 声明维护在 `mcp/servers.json`，初始为空数组；打包器将其合并到归档 manifest。提供的示例使用 HTTP 服务。若自行添加 stdio MCP，`program` 必须是包内可执行程序路径，并在 `resources` 中列出；不能直接写 `node`、`npx` 或主机绝对路径。外部服务的连通性、身份配置和工具权限在 Tron 中确认。
+
+`manifest_version: 1` 的 `mcp[]` 支持以下可选声明字段（写法见 `template/mcp/README.md` 与 `mcp/servers.json`）：
+
+- `fallback_url`：无头/非交互运行的回退端点（如 Google `/mcp/v1self`），可绝对或相对主 URL。
+- `elicitation`：`"auto"`（默认）/`"disabled"`/`"fallback_on_headless"`。
+- `skills`：`{"enabled": true}`（默认启用，请求 SEP-2640 `io.modelcontextprotocol/skills`）。
+- `auth`：`{"kind":"none"}`、`{"kind":"bearer_static"}`、`{"kind":"external_account","accountKind":"...","scopes":[...]}` 或 `{"kind":"mcp_oauth","scopes":[...],"resource":"https://...","clientId":"..."}`。`auth` 只描述绑定策略，凭据仍由宿主保管；`accountKind`、`clientId` 是 camelCase。
+
+没有官方远程 MCP 的 REST 服务可在 manifest 顶层声明 `http_tools`（默认空数组）由 Framework 内置的声明式 HTTP 工厂物化为工具，无需编译或 sidecar。每个声明包含 `id`、`name`、`method`（`GET`/`POST`/`PUT`/`PATCH`/`DELETE`）、`urlTemplate`（HTTPS）、`allowedHosts`（精确 host 白名单）、`inputSchema`、`queryMapping`/`bodyMapping`（`input` 或 `constant` 二选一）、`headers`、`responseLimitBytes`（默认 1 MiB，上限 16 MiB）、`operationKind`（`query`/`command`）及可选 `credential`（`external_account` 或 `variable`）。`external_account` 的 `accountKind` 必须在 `external_accounts` 中声明且 `scopes` 为其子集。模型不能选择目标主机；重定向禁用、私网/元数据地址拦截、凭证仅在宿主最后一跳注入。完整字段与校验见 framework-integration 技能的 `references/capability-tiers.md`。在 Tron 中，`http_tools` 的 `credential` 与实际账号连接同样由宿主管理。
 
 ## 校验边界
 

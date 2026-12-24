@@ -16,6 +16,7 @@ defaults = [
     "dep:eliteforge-agent-official-plugin-skills",
     "dep:eliteforge-agent-official-plugin-agui",
     "dep:eliteforge-agent-official-plugin-otel",
+    "dep:eliteforge-agent-official-plugin-oauth2",
 ]
 external = ["dep:eliteforge-agent-official-plugin-agent-external"]
 web = ["dep:eliteforge-agent-official-plugin-tools-web"]
@@ -40,9 +41,10 @@ eliteforge-agent-official-plugin-skills = { path = "../../plugin/skill/eliteforg
 eliteforge-agent-official-plugin-agui = { path = "../../plugin/protocol/eliteforge-agent-official-plugin-agui", optional = true }
 eliteforge-agent-official-plugin-tools-mcp = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-mcp" }
 eliteforge-agent-official-plugin-tools-agents = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-agents" }
+eliteforge-agent-official-plugin-tools-http = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-http" }
 eliteforge-agent-official-plugin-otel = { path = "../../plugin/observe/eliteforge-agent-official-plugin-otel", optional = true }
+eliteforge-agent-official-plugin-oauth2 = { path = "../../plugin/account/eliteforge-agent-official-plugin-oauth2", optional = true }
 
 eliteforge-agent-official-plugin-tools-web = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-web", optional = true }
 eliteforge-agent-official-plugin-tools-media = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-media", optional = true }
 eliteforge-agent-official-plugin-tools-discovery = { path = "../../plugin/tool/eliteforge-agent-official-plugin-tools-discovery", optional = true }
-

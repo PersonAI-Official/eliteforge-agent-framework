@@ -383,16 +383,23 @@ impl CapabilityPackManager {
         for path in manifest
             .pages
             .iter()
-            .map(|p| &p.entry)
-            .chain(manifest.backend.iter().flat_map(|b| b.executables.values()))
+            .map(|p| p.entry.as_str())
+            .chain(
+                manifest
+                    .backend
+                    .iter()
+                    .filter_map(|b| b.executables())
+                    .flat_map(|e| e.values().map(String::as_str)),
+            )
+            .chain(manifest.backend.iter().filter_map(|b| b.wasm_module()))
             .chain(manifest.mcp.iter().filter_map(|m| {
                 if let McpDeclarationTransport::Stdio { program, .. } = &m.transport {
-                    Some(program)
+                    Some(program.as_str())
                 } else {
                     None
                 }
             }))
-            .chain(&manifest.resources)
+            .chain(manifest.resources.iter().map(String::as_str))
         {
             if !files.contains_key(path) {
                 return Err(RuntimeError::Invalid(format!(
@@ -438,7 +445,8 @@ impl CapabilityPackManager {
                 for executable in manifest
                     .backend
                     .iter()
-                    .flat_map(|b| b.executables.values())
+                    .filter_map(|b| b.executables())
+                    .flat_map(|e| e.values())
                     .chain(manifest.mcp.iter().filter_map(|m| {
                         if let McpDeclarationTransport::Stdio { program, .. } = &m.transport {
                             Some(program)
@@ -626,7 +634,7 @@ impl CapabilityPackManager {
         let selected = search(package, requirement, &available, BTreeMap::new(), &mut 0)
             .ok_or_else(|| {
                 RuntimeError::Invalid(format!(
-                    "no compatible acyclic dependency graph for {package} (maximum 10000 branches)"
+                    "capability package {package} cannot be enabled: a required package or compatible dependency version is not installed, or its dependency graph conflicts or contains a cycle"
                 ))
             })?;
         let mut contracts: BTreeMap<_, _> = framework_extension_contracts()

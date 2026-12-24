@@ -6,6 +6,7 @@ members = [
     "crates/capability/eliteforge-agent-capability-official-remote-access",
     "crates/framework/eliteforge-agent-capability-macros",
     "crates/framework/eliteforge-agent-capability-runtime",
+    "crates/framework/eliteforge-agent-capability-wasm-sdk",
     "crates/framework/eliteforge-agent-context-contracts",
     "crates/framework/eliteforge-agent-connector",
     "crates/framework/eliteforge-agent-core",
@@ -21,6 +22,7 @@ members = [
     "crates/plugin/connector/eliteforge-agent-official-plugin-connector-github",
     "crates/plugin/connector/eliteforge-agent-official-plugin-connector-gitlab",
     "crates/plugin/connector/eliteforge-agent-official-plugin-connector-gitee",
+    "crates/plugin/account/eliteforge-agent-official-plugin-oauth2",
     "crates/plugin/memory/eliteforge-agent-official-plugin-memory",
     "crates/plugin/model/eliteforge-agent-official-plugin-auto-routing",
     "crates/plugin/model/eliteforge-agent-official-plugin-model-genai",
@@ -41,6 +43,7 @@ members = [
     "crates/plugin/tool/eliteforge-agent-official-plugin-tools-mcp",
     "crates/plugin/tool/eliteforge-agent-official-plugin-tools-media",
     "crates/plugin/tool/eliteforge-agent-official-plugin-tools-web",
+    "crates/plugin/tool/eliteforge-agent-official-plugin-tools-http",
     "crates/remote/eliteforge-agent-remote-protocol",
     "crates/remote/eliteforge-agent-remote-rpc",
     "crates/remote/eliteforge-agent-remote-server",
@@ -51,7 +54,7 @@ resolver = "2"
 [workspace.package]
 license = "AGPL-3.0-only"
 repository = "https://gitee.com/person-ai/eliteforge-agent-framework"
-version = "1.0.13"
+version = "1.1.0"
 edition = "2024"
 
 [workspace.dependencies]

@@ -46,7 +46,7 @@ function create(options) {
     skills: ['skills'],
     backend: { executables: { native: 'bin/backend' }, args: [] },
     implementations: [{ id: `${id}.tools`, extension: 'framework.tool-provider', contract: '^1.0.0' }],
-    mcp: [], plugins: [], extension_points: [], permissions: [], dependencies: [],
+    mcp: [], http_tools: [], plugins: [], extension_points: [], permissions: [], dependencies: [],
     resources: ['README.md', 'resources/guide.md', 'tron/pages.json', 'tron/navigation.json', 'ui/index.html', 'ui/page.css', 'ui/page.js'],
   }));
   files.set('tron/pages.json', json({ version: 1, pages: [{ id: 'overview', title: { 'zh-CN': name, 'en-US': name }, root: 'ui', entry: 'index.html' }] }));

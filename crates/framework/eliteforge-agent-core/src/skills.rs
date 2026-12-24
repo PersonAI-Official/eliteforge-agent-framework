@@ -6,6 +6,7 @@
 //! a particular skill store.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,47 @@ pub struct SkillAccess {
 impl SkillAccess {
     pub fn allows(&self, name: &str) -> bool {
         self.names.contains(name)
+    }
+}
+
+/// Skill providers that apply to exactly one logical run.
+///
+/// Hosts install this value in `RunContext.extensions` before the run starts.
+/// The skills runtime snapshots the host-global provider together with these
+/// run-scoped providers for the run, routes every load through the provider
+/// that owns the skill, and releases all of them when the run finishes. A
+/// skill name must stay unique across the host and run-scoped providers.
+///
+/// Providers are also used to keep live run resources (for example one
+/// already-connected remote MCP client) alive for the duration of the run.
+#[derive(Clone, Default)]
+pub struct RunSkillProviders {
+    /// Diagnostic provider id paired with the provider implementation. The id
+    /// identifies ownership in duplicate-name diagnostics.
+    pub providers: Vec<(String, Arc<dyn SkillProvider>)>,
+}
+impl RunSkillProviders {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.providers.is_empty()
+    }
+
+    /// Add one run-scoped provider and return the updated value.
+    pub fn with_provider(
+        mut self,
+        provider_id: impl Into<String>,
+        provider: Arc<dyn SkillProvider>,
+    ) -> Self {
+        self.push(provider_id, provider);
+        self
+    }
+
+    /// Add one run-scoped provider.
+    pub fn push(&mut self, provider_id: impl Into<String>, provider: Arc<dyn SkillProvider>) {
+        self.providers.push((provider_id.into(), provider));
     }
 }
 
