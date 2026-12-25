@@ -3,7 +3,7 @@ name = "eliteforge-agent-capability-official-development"
 description = "Bundled EliteForge Framework and Agent UI development skills"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

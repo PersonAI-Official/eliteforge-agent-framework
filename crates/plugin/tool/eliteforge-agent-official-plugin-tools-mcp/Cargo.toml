@@ -2,7 +2,7 @@
 name = "eliteforge-agent-official-plugin-tools-mcp"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

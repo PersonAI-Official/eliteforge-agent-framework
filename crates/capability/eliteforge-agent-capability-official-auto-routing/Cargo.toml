@@ -3,7 +3,7 @@ name = "eliteforge-agent-capability-official-auto-routing"
 description = "Capability pack composition for provider-neutral automatic routing plugins"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

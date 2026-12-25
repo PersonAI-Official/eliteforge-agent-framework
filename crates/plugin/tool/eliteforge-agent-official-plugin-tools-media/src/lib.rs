@@ -122,19 +122,189 @@ impl Plugin for MediaToolsPlugin {
         "framework.media.tools"
     }
     async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
-        ToolProviderPlugin::new(
-            self.id(),
-            MediaProvider {
-                config: self.config.clone(),
-                scope_provider: self.scope_provider.clone(),
-                slots: Arc::new(tokio::sync::Semaphore::new(2)),
-            },
-        )
-        .install(context)
-        .await?;
+        for plugin in media_format_decoders(self.config.clone()) {
+            plugin.install(context).await?;
+        }
         local_media_resolver_plugin(self.config.clone(), self.scope_provider.clone())
             .install(context)
             .await
+    }
+}
+
+/// Build the `FileFormatDecoderPlugin` instances for PNG/JPEG/WebP/GIF images
+/// and PDF documents used by the unified `file_read` tool.
+pub fn media_format_decoders(config: MediaToolsConfig) -> Vec<FileFormatDecoderPlugin> {
+    let slots = Arc::new(tokio::sync::Semaphore::new(2));
+    vec![
+        FileFormatDecoderPlugin::new(
+            "framework.media.decoder.image",
+            ImageFormatDecoder {
+                config: config.clone(),
+                slots: slots.clone(),
+            },
+        ),
+        FileFormatDecoderPlugin::new(
+            "framework.media.decoder.pdf",
+            PdfFormatDecoder { config, slots },
+        ),
+    ]
+}
+
+struct ImageFormatDecoder {
+    config: MediaToolsConfig,
+    slots: Arc<tokio::sync::Semaphore>,
+}
+
+#[async_trait]
+impl FileFormatDecoder for ImageFormatDecoder {
+    fn format_id(&self) -> &'static str {
+        "media.image"
+    }
+
+    fn priority(&self) -> i32 {
+        100
+    }
+
+    fn matches(&self, probe: &FileProbe<'_>, options: &FileReadDecodeOptions) -> bool {
+        if options.document.is_some() || options.spreadsheet.is_some() {
+            return false;
+        }
+        matches!(
+            image::guess_format(probe.head_bytes),
+            Ok(image::ImageFormat::Png
+                | image::ImageFormat::Jpeg
+                | image::ImageFormat::WebP
+                | image::ImageFormat::Gif)
+        )
+    }
+
+    async fn decode(
+        &self,
+        handle: &dyn ResolvedFileHandle,
+        _options: &FileReadDecodeOptions,
+        context: &RunContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let permit = tokio::select! {
+            biased;
+            _ = context.cancellation.cancelled() => return Err(failed("media read cancelled")),
+            permit = tokio::time::timeout_at(deadline, self.slots.clone().acquire_owned()) => {
+                permit.map_err(|_| failed("media read timed out"))?.map_err(|_| failed("media reader closed"))?
+            }
+        };
+        let bytes = tokio::select! {
+            biased;
+            _ = context.cancellation.cancelled() => return Err(failed("media read cancelled")),
+            result = tokio::time::timeout_at(deadline, handle.read_all(self.config.max_bytes, context)) => {
+                result.map_err(|_| failed("media read timed out"))??
+            }
+        };
+        let label = handle
+            .workspace_path()
+            .or_else(|| handle.file_name())
+            .unwrap_or("image")
+            .to_owned();
+        let file_reference = handle
+            .workspace_path()
+            .is_none()
+            .then(|| handle.canonical_reference());
+        let config = self.config.clone();
+        let mut worker_context = context.clone();
+        worker_context.cancellation = context.cancellation.child_token();
+        let _cancel_worker_on_exit = worker_context.cancellation.clone().drop_guard();
+        let worker = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            active(&worker_context)?;
+            read_image(&config, label, &bytes, file_reference.as_ref(), &worker_context)
+        });
+        tokio::select! {
+            biased;
+            _ = context.cancellation.cancelled() => Err(failed("media read cancelled")),
+            result = tokio::time::timeout_at(deadline, worker) => {
+                result.map_err(|_| failed("media read timed out"))?.map_err(|_| failed("media decoder failed while parsing the file"))?
+            }
+        }
+    }
+}
+
+struct PdfFormatDecoder {
+    config: MediaToolsConfig,
+    slots: Arc<tokio::sync::Semaphore>,
+}
+
+#[async_trait]
+impl FileFormatDecoder for PdfFormatDecoder {
+    fn format_id(&self) -> &'static str {
+        "media.pdf"
+    }
+
+    fn priority(&self) -> i32 {
+        90
+    }
+
+    fn matches(&self, probe: &FileProbe<'_>, options: &FileReadDecodeOptions) -> bool {
+        if options.spreadsheet.is_some() {
+            return false;
+        }
+        if options
+            .document
+            .as_ref()
+            .is_some_and(|d| d.start_paragraph.is_some() || d.limit.is_some())
+        {
+            return false;
+        }
+        probe.head_bytes.starts_with(b"%PDF-")
+            || probe.extension().as_deref() == Some("pdf")
+    }
+
+    async fn decode(
+        &self,
+        handle: &dyn ResolvedFileHandle,
+        options: &FileReadDecodeOptions,
+        context: &RunContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let permit = tokio::select! {
+            biased;
+            _ = context.cancellation.cancelled() => return Err(failed("media read cancelled")),
+            permit = tokio::time::timeout_at(deadline, self.slots.clone().acquire_owned()) => {
+                permit.map_err(|_| failed("media read timed out"))?.map_err(|_| failed("media reader closed"))?
+            }
+        };
+        let bytes = tokio::select! {
+            biased;
+            _ = context.cancellation.cancelled() => return Err(failed("media read cancelled")),
+            result = tokio::time::timeout_at(deadline, handle.read_all(self.config.max_bytes, context)) => {
+                result.map_err(|_| failed("media read timed out"))??
+            }
+        };
+        let label = handle
+            .workspace_path()
+            .or_else(|| handle.file_name())
+            .unwrap_or("document.pdf")
+            .to_owned();
+        let input = Input {
+            path: None,
+            file_ref: None,
+            start_page: options.document.as_ref().and_then(|d| d.start_page).map(|p| p as u32),
+            end_page: options.document.as_ref().and_then(|d| d.end_page).map(|p| p as u32),
+        };
+        let config = self.config.clone();
+        let mut worker_context = context.clone();
+        worker_context.cancellation = context.cancellation.child_token();
+        let _cancel_worker_on_exit = worker_context.cancellation.clone().drop_guard();
+        let worker = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            active(&worker_context)?;
+            read_pdf(&config, label, &bytes, input, &worker_context)
+        });
+        tokio::select! {
+            biased;
+            _ = context.cancellation.cancelled() => Err(failed("media read cancelled")),
+            result = tokio::time::timeout_at(deadline, worker) => {
+                result.map_err(|_| failed("media read timed out"))?.map_err(|_| failed("media decoder failed while parsing the file"))?
+            }
+        }
     }
 }
 
@@ -307,16 +477,7 @@ impl ToolProvider for MediaToolsPlugin {
 }
 
 pub fn media_tool_catalog() -> Vec<ToolDescriptor> {
-    [true, false].into_iter().map(|image| {
-        let (id, name, description) = if image { ("media.read_image", "media_read_image", "plugin.tools.media.description.read_image") }
-            else { ("media.read_pdf", "media_read_pdf", "plugin.tools.media.description.read_pdf") };
-        let mut schema = json!({"type":"object","additionalProperties":false,"oneOf":[{"required":["path"]},{"required":["fileRef"]}],"properties":{"path":{"type":"string","minLength":1},"fileRef":{"type":"object"}}});
-        if !image { schema["properties"]["startPage"]=json!({"type":"integer","minimum":1}); schema["properties"]["endPage"]=json!({"type":"integer","minimum":1}); }
-        ToolDescriptor::new(id, name, description, schema)
-            .with_display_resource(include_str!("tool-display.json"))
-            .with_model_display_resource(include_str!("tool-display.json"))
-            .with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
-    }).collect()
+    Vec::new()
 }
 
 pub fn media_tool_category() -> eliteforge_agent_core::ToolCategory {

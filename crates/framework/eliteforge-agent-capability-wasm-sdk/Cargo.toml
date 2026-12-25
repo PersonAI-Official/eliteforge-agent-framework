@@ -3,7 +3,7 @@ name = "eliteforge-agent-capability-wasm-sdk"
 description = "Rust SDK for Tier 2b WASI Preview 2 capability packages (wasm32-wasip2)"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

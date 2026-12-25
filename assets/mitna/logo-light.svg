@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 160">
+  <g transform="translate(20 20) scale(0.46875)">
+  <defs>
+    <clipPath id="sealClip">
+      <rect x="9" y="9" width="238" height="238" rx="51"/>
+    </clipPath>
+    <mask id="redactKnockout">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <line x1="32" y1="20" x2="236" y2="224" stroke="#000000" stroke-width="40"/>
+    </mask>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#F5F4F0" stroke="#D6D4CC" stroke-width="2"/>
+  <rect x="22" y="22" width="212" height="212" rx="40" fill="none" stroke="#D6D4CC" stroke-width="1.5"/>
+  <path d="M108 70H148L200 202H162L128 116L94 202H56Z" fill="#09090B" mask="url(#redactKnockout)"/>
+  <g clip-path="url(#sealClip)">
+    <line x1="32" y1="20" x2="236" y2="224" stroke="#E11D48" stroke-width="20"/>
+  </g>
+</g>
+  <text x="172" y="86" font-family="'Bricolage Grotesque', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="52" font-weight="700" letter-spacing="-2" fill="#09090B">MITNA-1.0</text>
+  <text x="174" y="118" font-family="'Geist Mono', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, ui-monospace, monospace" font-size="14" font-weight="400" letter-spacing="4.5" fill="#63636B">MIT + NO ANTHROPIC LICENSE</text>
+</svg>

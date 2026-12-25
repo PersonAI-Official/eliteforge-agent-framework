@@ -89,7 +89,7 @@ pub(crate) fn bindings(filesystem: FileSystemRoot) -> Vec<ToolBinding> {
             }).as_object().unwrap().clone());
             properties["fileRef"] = json!({
                 "type":"object",
-                "description":"Host-authorized fileRef of kind offloaded_output or session_attachment to search instead of a workspace root. Mutually exclusive with root. Content rows include byteOffset: the absolute offset of the first byte of text (for a long line, the start of the window around the match), usable as the session_file_read offset."
+                "description":"Host-authorized fileRef of kind offloaded_output or session_attachment to search instead of a workspace root. Mutually exclusive with root. Content rows include byteOffset: the absolute offset of the first byte of text (for a long line, the start of the window around the match), usable as the file_read offset."
             });
             "pattern"
         } else {

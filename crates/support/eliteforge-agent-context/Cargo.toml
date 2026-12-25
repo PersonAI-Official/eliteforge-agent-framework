@@ -2,7 +2,7 @@
 name = "eliteforge-agent-context"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Model-backed context reduction and bounded artifact offload for eliteforge-agent-framework"
 [dependencies]

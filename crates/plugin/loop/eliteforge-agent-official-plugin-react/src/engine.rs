@@ -726,11 +726,11 @@ async fn enforce_tool_step_budget(
             })
             .collect();
         for index in atomic {
-            // Bounded `session_file_read` pages are requested explicitly and
+            // Bounded `file_read` pages are requested explicitly and
             // must be delivered whole; skip only the per-tool re-offload for
             // the trusted reader identity (they still count in the turn
             // budget and structural safety net below).
-            if is_session_file_read_tool(&executions[index].tool_id) {
+            if is_file_read_tool(&executions[index].tool_id) {
                 continue;
             }
             let ToolExecutionState::Finished(output) = &executions[index].state else {
@@ -753,7 +753,7 @@ async fn enforce_tool_step_budget(
             if execution.batch_item.is_some() {
                 continue;
             }
-            if is_session_file_read_tool(&execution.tool_id) {
+            if is_file_read_tool(&execution.tool_id) {
                 continue;
             }
             let ToolExecutionState::Finished(output) = &execution.state else {

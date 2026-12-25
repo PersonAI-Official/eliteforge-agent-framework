@@ -53,7 +53,7 @@ Framework 1.1.0 在 `manifest_version: 1` 下以可选字段加入三层能力�
 
 原生 backend 通过 Framework SDK 的 `TypedBackend`、`BackendResource` 和 stdio 协议实现，stdout 只用于协议或显式的 `catalog` 命令。示例工具是无副作用的 echo。增加业务工具时同时更新目录描述和执行实现；需要宿主服务时复用 SDK 的上下文，不另建 Agent 循环或绕过权限。
 
-`manifest.tools` 是展示元数据，不能单独提供执行器。原生构建从程序的 `catalog` 输出生成目录，避免手工维护两份工具定义。
+`manifest.tools` 是展示元数据，不能单独提供执行器。原生构建从程序的 `catalog` 输出生成目录，避免手工维护两份工具定义。每个自研工具的 `ToolDescriptor` 必须显式指定 `.with_operation_kind(ToolOperationKind::Query)`（纯读取/列表/检索）或 `.with_operation_kind(ToolOperationKind::Command)`（写操作、副作用、启动进程或持久化记录），不得留空默认为 `Unknown`；仅转发外部未声明只读提示的工具（如缺失 `readOnlyHint` 的上游 SDK/MCP）时保留 `Unknown`。
 
 MCP 声明维护在 `mcp/servers.json`，初始为空数组；打包器将其合并到归档 manifest。提供的示例使用 HTTP 服务。若自行添加 stdio MCP，`program` 必须是包内可执行程序路径，并在 `resources` 中列出；不能直接写 `node`、`npx` 或主机绝对路径。外部服务的连通性、身份配置和工具权限在 Tron 中确认。
 
@@ -64,7 +64,7 @@ MCP 声明维护在 `mcp/servers.json`，初始为空数组；打包器将其合
 - `skills`：`{"enabled": true}`（默认启用，请求 SEP-2640 `io.modelcontextprotocol/skills`）。
 - `auth`：`{"kind":"none"}`、`{"kind":"bearer_static"}`、`{"kind":"external_account","accountKind":"...","scopes":[...]}` 或 `{"kind":"mcp_oauth","scopes":[...],"resource":"https://...","clientId":"..."}`。`auth` 只描述绑定策略，凭据仍由宿主保管；`accountKind`、`clientId` 是 camelCase。
 
-没有官方远程 MCP 的 REST 服务可在 manifest 顶层声明 `http_tools`（默认空数组）由 Framework 内置的声明式 HTTP 工厂物化为工具，无需编译或 sidecar。每个声明包含 `id`、`name`、`method`（`GET`/`POST`/`PUT`/`PATCH`/`DELETE`）、`urlTemplate`（HTTPS）、`allowedHosts`（精确 host 白名单）、`inputSchema`、`queryMapping`/`bodyMapping`（`input` 或 `constant` 二选一）、`headers`、`responseLimitBytes`（默认 1 MiB，上限 16 MiB）、`operationKind`（`query`/`command`）及可选 `credential`（`external_account` 或 `variable`）。`external_account` 的 `accountKind` 必须在 `external_accounts` 中声明且 `scopes` 为其子集。模型不能选择目标主机；重定向禁用、私网/元数据地址拦截、凭证仅在宿主最后一跳注入。完整字段与校验见 framework-integration 技能的 `references/capability-tiers.md`。在 Tron 中，`http_tools` 的 `credential` 与实际账号连接同样由宿主管理。
+没有官方远程 MCP 的 REST 服务可在 manifest 顶层声明 `http_tools`（默认空数组）由 Framework 内置的声明式 HTTP 工厂物化为工具，无需编译或 sidecar。每个声明包含 `id`、`name`、`method`（`GET`/`POST`/`PUT`/`PATCH`/`DELETE`）、`urlTemplate`（HTTPS）、`allowedHosts`（精确 host 白名单）、`inputSchema`、`queryMapping`/`bodyMapping`（`input` 或 `constant` 二选一）、`headers`、`responseLimitBytes`（默认 1 MiB，上限 16 MiB）、`operationKind`（`query`/`command`，必须显式声明；非只读方法禁止依赖默认 `query`）及可选 `credential`（`external_account` 或 `variable`）。`external_account` 的 `accountKind` 必须在 `external_accounts` 中声明且 `scopes` 为其子集。模型不能选择目标主机；重定向禁用、私网/元数据地址拦截、凭证仅在宿主最后一跳注入。完整字段与校验见 framework-integration 技能的 `references/capability-tiers.md`。在 Tron 中，`http_tools` 的 `credential` 与实际账号连接同样由宿主管理。
 
 ## 校验边界
 

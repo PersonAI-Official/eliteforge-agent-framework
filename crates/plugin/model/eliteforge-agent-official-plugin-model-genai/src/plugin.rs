@@ -113,7 +113,6 @@ impl GenaiPlugin {
             match std::env::var("MODEL_ADAPTER").as_deref() {
                 Ok("openai") | Err(std::env::VarError::NotPresent) => AdapterKind::OpenAI,
                 Ok("openai-responses") => AdapterKind::OpenAIResp,
-                Ok("anthropic") => AdapterKind::Anthropic,
                 Ok("gemini") => AdapterKind::Gemini,
                 Ok("ollama") => AdapterKind::Ollama,
                 Ok("cohere") => AdapterKind::Cohere,
@@ -131,7 +130,6 @@ impl GenaiPlugin {
             Some(endpoint) => endpoint,
             None => match kind {
                 AdapterKind::OpenAI | AdapterKind::OpenAIResp => "https://api.openai.com/v1/",
-                AdapterKind::Anthropic => "https://api.anthropic.com/v1/",
                 AdapterKind::Gemini => "https://generativelanguage.googleapis.com/v1beta/",
                 AdapterKind::Ollama => "http://localhost:11434/",
                 AdapterKind::Cohere => "https://api.cohere.com/v1/",

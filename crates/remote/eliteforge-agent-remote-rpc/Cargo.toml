@@ -3,7 +3,7 @@ name = "eliteforge-agent-remote-rpc"
 description = "Product-neutral remote session RPC contract and dispatcher registry"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 publish = false
 

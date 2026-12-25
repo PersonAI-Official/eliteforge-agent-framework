@@ -2,7 +2,7 @@
 name = "eliteforge-agent-context-contracts"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Storage-neutral summary and artifact extension contracts"
 [dependencies]

@@ -15,6 +15,8 @@ pub mod errors;
 pub mod external;
 mod external_tools;
 pub use external_tools::*;
+pub mod file_read;
+pub use file_read::*;
 pub mod history;
 pub mod hooks;
 pub mod i18n;

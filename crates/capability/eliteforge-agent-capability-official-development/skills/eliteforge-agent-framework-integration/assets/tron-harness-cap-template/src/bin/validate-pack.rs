@@ -10,6 +10,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manager = CapabilityPackManager::new(directory.path())?;
     for path in paths {
         let pack = manager.install_file(std::path::Path::new(&path), InstallPolicy::Development)?;
+        let undeclared: Vec<_> = pack
+            .manifest
+            .tools
+            .iter()
+            .filter(|entry| format!("{:?}", entry.descriptor.operation_kind) == "Unknown")
+            .map(|entry| entry.descriptor.id.as_str())
+            .collect();
+        if !undeclared.is_empty() {
+            return Err(format!(
+                "{} {}: tools must declare operation_kind (Query or Command), found Unknown: {}",
+                pack.manifest.id,
+                pack.manifest.version,
+                undeclared.join(", ")
+            )
+            .into());
+        }
         println!(
             "{} {}: archive accepted",
             pack.manifest.id, pack.manifest.version

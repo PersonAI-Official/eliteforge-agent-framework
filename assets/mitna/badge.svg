@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 24" width="210" height="24">
+  <defs>
+    <clipPath id="pillClip">
+      <rect width="210" height="24" rx="4"/>
+    </clipPath>
+    <clipPath id="sealClip">
+      <rect x="9" y="9" width="238" height="238" rx="51"/>
+    </clipPath>
+    <mask id="redactKnockout">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <line x1="32" y1="20" x2="236" y2="224" stroke="#000000" stroke-width="40"/>
+    </mask>
+  </defs>
+  <g clip-path="url(#pillClip)">
+    <rect width="106" height="24" fill="#09090B"/>
+    <rect x="106" width="104" height="24" fill="#E11D48"/>
+  </g>
+  <g transform="translate(7 5) scale(0.0546875)">
+    <rect x="8" y="8" width="240" height="240" rx="52" fill="#111114" stroke="#3f3f46" stroke-width="8"/>
+    <path d="M108 70H148L200 202H162L128 116L94 202H56Z" fill="#F5F4F0" mask="url(#redactKnockout)"/>
+    <g clip-path="url(#sealClip)">
+      <line x1="32" y1="20" x2="236" y2="224" stroke="#E11D48" stroke-width="20"/>
+    </g>
+  </g>
+  <text x="63" y="15.5" text-anchor="middle" font-family="'Geist Mono', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, ui-monospace, monospace" font-size="10" font-weight="700" fill="#F5F4F0">MITNA-1.0</text>
+  <text x="158" y="15.5" text-anchor="middle" font-family="'Geist Mono', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, ui-monospace, monospace" font-size="10" font-weight="700" fill="#FFFFFF">NO ANTHROPIC</text>
+</svg>

@@ -121,6 +121,12 @@ impl SkillsPlugin {
             .clone()
             .unwrap_or_else(|| Arc::new(EmptySkillProvider))
     }
+
+    /// Static tool catalog metadata exposed by this plugin without building a
+    /// plugin container or running async initialization.
+    pub fn catalog_metadata() -> Vec<eliteforge_agent_core::ToolCatalogEntry> {
+        tools::catalog_metadata()
+    }
 }
 
 #[async_trait]

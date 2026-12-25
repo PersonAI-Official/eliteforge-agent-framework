@@ -220,7 +220,7 @@ JSON 字段是 camelCase（同时接受 `snake_case` 别名），Rust 类型为 
 | `queryMapping` / `bodyMapping` | 键为参数名；值 `{"input": "/pointer" 或 "field", "constant": "...", "required": false}`，`input` 与 `constant` 必须恰有一个；`input` 使用 JSON Pointer（如 `/query`）或顶层字段名；`required` 仅约束 input 缺失时拒绝调用 |
 | `headers` | 静态 header 常量；不能直接设置 `Authorization`、`Cookie`、`Host`、`Content-Length` 等敏感/传输控制 header，请用 `credential` |
 | `responseLimitBytes` | 默认 1,048,576，范围 1..=16,777,216 |
-| `operationKind` | `query`（默认，只读）或 `command`（写操作，宿主可按策略要求确认） |
+| `operationKind` | `query`（只读）或 `command`（写操作，宿主可按策略要求确认）。虽默认为 `query`，但每个声明都应显式填写；`POST`/`PUT`/`PATCH`/`DELETE` 等非只读操作严禁依赖默认值静默变成 `query` |
 | `credential` | 省略=无凭证；`{"kind":"external_account","accountKind","scopes","required"}` 或 `{"kind":"variable","variable","header":"Authorization","prefix":"Bearer "}` |
 
 - `external_account` 凭证：`accountKind` 必须已在 manifest 的 `external_accounts` 中声明，`scopes` 必须是该条目的子集；`required=true`（默认）时 `scopes` 非空。实际令牌由宿主在最后一跳注入，模型、日志和错误不包含它。

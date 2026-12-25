@@ -3,7 +3,7 @@ name = "eliteforge-agent-official-plugin-model-genai"
 description = "genai protocol adapters for eliteforge-agent-framework model connections"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

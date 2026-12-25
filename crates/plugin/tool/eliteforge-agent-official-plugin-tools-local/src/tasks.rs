@@ -1471,10 +1471,10 @@ async fn publish_capture(output: Arc<Mutex<BoundedOutput>>) {
 /// Structured pointer to the unified bounded reader for a captured stream.
 fn capture_retrieval_hint(file_ref: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
-        "tool": "session_file_read",
-        "toolId": "session.file.read",
+        "tool": eliteforge_agent_core::FILE_READ_CALL_NAME,
+        "toolId": eliteforge_agent_core::FILE_READ_TOOL_ID,
         "arguments": {"fileRef": file_ref, "offset": 0, "maxBytes": 65536},
-        "description": "Call session_file_read with this fileRef; continue with offset=nextOffset until eof."
+        "description": "Call file_read with this fileRef; continue with offset=nextOffset until eof."
     })
 }
 

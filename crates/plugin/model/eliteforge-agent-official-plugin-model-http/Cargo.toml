@@ -3,7 +3,7 @@ name = "eliteforge-agent-official-plugin-model-http"
 description = "Explicit single-attempt HTTP model protocols and host-configured connections"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

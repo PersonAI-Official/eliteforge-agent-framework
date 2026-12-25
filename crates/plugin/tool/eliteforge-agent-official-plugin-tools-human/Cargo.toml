@@ -2,7 +2,7 @@
 name = "eliteforge-agent-official-plugin-tools-human"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Structured user questions and default human interaction tools"
 

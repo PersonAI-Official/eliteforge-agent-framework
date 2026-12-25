@@ -3,7 +3,7 @@ name = "eliteforge-agent-remote-protocol"
 description = "Wire protocol, pairing, identity and frames for PersonAI remote access"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 publish = false
 

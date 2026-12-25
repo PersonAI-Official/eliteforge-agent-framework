@@ -3,7 +3,7 @@ name = "eliteforge-agent-official-plugin-auto-routing"
 description = "Provider-neutral automatic routing plugin implementations for chat, text generation, embedding, and rerank"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

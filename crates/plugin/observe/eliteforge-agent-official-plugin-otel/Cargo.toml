@@ -3,7 +3,7 @@ name = "eliteforge-agent-official-plugin-otel"
 description = "Privacy-preserving OpenTelemetry middleware for eliteforge-agent-framework"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 [features]
 default = []

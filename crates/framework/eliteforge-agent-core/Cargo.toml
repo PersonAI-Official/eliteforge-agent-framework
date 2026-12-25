@@ -3,7 +3,7 @@ name = "eliteforge-agent-core"
 description = "Shared contracts and runtime primitives for pluggable multimodal agents"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

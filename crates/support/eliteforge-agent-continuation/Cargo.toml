@@ -2,7 +2,7 @@
 name = "eliteforge-agent-continuation"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Policy-neutral continuation driver and durable journal support"
 

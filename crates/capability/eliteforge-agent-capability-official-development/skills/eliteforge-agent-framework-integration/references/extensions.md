@@ -76,7 +76,7 @@ let selection = eliteforge_agent_framework::AgentSelection {
 
 输入“查询 A100”后，支持工具调用的模型可发出 `lookup_order({"order_id":"A100"})`；Framework 校验 schema、策略和预算，再调用 `Tool::call`，将结果交回模型继续生成答复。不能仅看最终自然语言就断定工具执行过，应从运行事件/历史确认工具调用与结果。
 
-只读声明用 `Query`，写数据/启动进程用 `Command`；不标记默认为 `Unknown`。`ToolOutput::error` 是模型可见的业务失败；`ToolError` 表示调用本身未能可靠完成。真实 HTTP/数据库调用要响应 `context.cancelled()`、限制时间，并把账号权限绑定在宿主服务中。写工具使用业务幂等键；网络断开不能当成“肯定没执行”。
+每个自研工具的 `ToolDescriptor` **必须**显式调用 `.with_operation_kind(...)`，禁止留空默认为 `Unknown`：纯读取/列表/检索标 `Query`；写数据、发消息、启动进程或持久化记录（即使仅写入会话目录或交付记录）标 `Command`。仅在转发外部不可控元数据且上游未提供只读提示（例如未携带 `readOnlyHint` 的远程 MCP 或第三方 SDK 工具）时允许保留 `Unknown`。`ToolOutput::error` 是模型可见的业务失败；`ToolError` 表示调用本身未能可靠完成。真实 HTTP/数据库调用要响应 `context.cancelled()`、限制时间，并把账号权限绑定在宿主服务中。写工具使用业务幂等键；网络断开不能当成“肯定没执行”。
 
 ## 3. 将工具和指令封装为业务能力包
 

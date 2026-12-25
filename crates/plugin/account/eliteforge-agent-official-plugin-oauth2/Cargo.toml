@@ -3,7 +3,7 @@ name = "eliteforge-agent-official-plugin-oauth2"
 description = "Default in-process OAuth 2.0/2.1 engine with MCP authorization discovery"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

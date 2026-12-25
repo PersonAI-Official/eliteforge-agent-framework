@@ -3,7 +3,7 @@ name = "eliteforge-agent-official-plugin-tools-http"
 description = "Tier 1 declarative HTTP tools materialized from capability manifest http_tools"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

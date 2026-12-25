@@ -80,7 +80,6 @@ impl GenaiChatAdapter {
         match self.adapter {
             AdapterKind::OpenAI => "openai/chat-completions",
             AdapterKind::OpenAIResp => "openai/responses",
-            AdapterKind::Anthropic => "anthropic/messages",
             AdapterKind::Gemini => "gemini/generate-content",
             AdapterKind::Ollama => "ollama/chat",
             AdapterKind::Cohere => "cohere/chat",
@@ -99,7 +98,6 @@ impl GenaiChatAdapter {
             ],
             AdapterKind::OpenAI
             | AdapterKind::OpenAIResp
-            | AdapterKind::Anthropic
             | AdapterKind::Ollama => vec![Modality::Text, Modality::Image],
             _ => vec![Modality::Text],
         }

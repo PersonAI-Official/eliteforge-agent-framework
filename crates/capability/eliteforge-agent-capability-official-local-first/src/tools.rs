@@ -14,19 +14,22 @@ pub use eliteforge_agent_official_plugin_tools_mcp::{
 
 pub use eliteforge_agent_context::{
     ArtifactChunk, ArtifactError, ArtifactId, ArtifactMetadata, ArtifactStore, ArtifactStorePlugin,
-    ArtifactStoreService, AuthorizedArtifactSessions, DEFAULT_ARTIFACT_READ_CALL_NAME,
-    DEFAULT_ARTIFACT_READ_TOOL_ID, DEFAULT_OFFLOAD_MAX_TOKENS, DEFAULT_SESSION_FILE_READ_CALL_NAME,
-    DEFAULT_SESSION_FILE_READ_MAX_BYTES, DEFAULT_SESSION_FILE_READ_TOOL_ID,
-    MAX_SESSION_FILE_READ_MAX_BYTES, SessionAutoArtifactQuota, TOOL_OUTPUT_OFFLOAD_PLUGIN_ID,
-    ToolOutputOffloadConfig, ToolOutputOffloadPlugin, approximate_token_count,
+    ArtifactStoreService, AuthorizedArtifactSessions, DEFAULT_FILE_READ_MAX_BYTES,
+    DEFAULT_OFFLOAD_MAX_TOKENS, MAX_FILE_READ_MAX_BYTES, SessionAutoArtifactQuota,
+    TOOL_OUTPUT_OFFLOAD_PLUGIN_ID, ToolOutputOffloadConfig, ToolOutputOffloadPlugin,
+    approximate_token_count,
 };
-pub use eliteforge_agent_core::{SessionLifecycleStore, SessionLifecycleStoreService};
+pub use eliteforge_agent_core::{
+    FILE_READ_CALL_NAME, FILE_READ_TOOL_ID, FileFormatDecoder, FileFormatDecoderPlugin,
+    SessionLifecycleStore, SessionLifecycleStoreService, WorkspaceFileAccess,
+    WorkspaceFileAccessService,
+};
 #[cfg(feature = "discovery")]
 pub use eliteforge_agent_official_plugin_tools_discovery::ToolDiscoveryPlugin;
 #[cfg(feature = "media")]
 pub use eliteforge_agent_official_plugin_tools_media::{
     MediaScopeProvider, MediaToolsConfig, MediaToolsPlugin, local_media_resolver,
-    scoped_local_media_resolver,
+    media_format_decoders, scoped_local_media_resolver,
 };
 #[cfg(feature = "web")]
 pub use eliteforge_agent_official_plugin_tools_web::WebToolsPlugin;

@@ -2,7 +2,7 @@
 name = "eliteforge-agent-official-plugin-react"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Official ReAct loop plugin for EliteForge Agent Framework"
 

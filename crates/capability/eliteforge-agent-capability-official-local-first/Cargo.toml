@@ -3,7 +3,7 @@ name = "eliteforge-agent-capability-official-local-first"
 description = "Local-first Agent defaults, standalone tools and optional external execution"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [features]

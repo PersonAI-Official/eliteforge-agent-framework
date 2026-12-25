@@ -432,3 +432,194 @@ impl Plugin for ScopedLocalToolsPlugin {
         Ok(())
     }
 }
+
+/// Build a run-scoped [`eliteforge_agent_core::WorkspaceFileAccess`] backed by
+/// the dynamic [`LocalToolScopeProvider`] and the host's shared
+/// [`crate::coordination::FileCoordinationBackend`].
+pub fn scoped_workspace_file_access(
+    provider: Arc<dyn LocalToolScopeProvider>,
+    backend: Arc<dyn crate::coordination::FileCoordinationBackend>,
+) -> Arc<dyn eliteforge_agent_core::WorkspaceFileAccess> {
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let _ = slot.set(backend);
+    Arc::new(ScopedWorkspaceFileAccess {
+        provider,
+        coordination: crate::coordination::CoordinationSelection(slot),
+    })
+}
+
+struct ScopedWorkspaceFileAccess {
+    provider: Arc<dyn LocalToolScopeProvider>,
+    coordination: crate::coordination::CoordinationSelection,
+}
+
+impl ScopedWorkspaceFileAccess {
+    async fn snapshot_root(
+        &self,
+        context: &RunContext,
+    ) -> Result<(filesystem::FileSystemRoot, LocalToolScopeSnapshot), ToolError> {
+        let snapshot = tokio::select! {
+            biased;
+            _ = context.cancelled() => return Err(ToolError::Failed("workspace scope cancelled".into())),
+            _ = tokio::time::sleep_until(context.deadline) => return Err(ToolError::Failed("workspace scope deadline exceeded".into())),
+            snapshot = self.provider.snapshot(context) => snapshot.map_err(|e| ToolError::Failed(e.to_string()))?,
+        };
+        let root = filesystem::FileSystemRoot::new(snapshot.grant.filesystem.clone())
+            .with_coordination(self.coordination.clone());
+        Ok((root, snapshot))
+    }
+}
+
+struct WorkspaceFileHandle {
+    resolved_path: std::path::PathBuf,
+    display_path: String,
+    file_name: Option<String>,
+    size_bytes: u64,
+}
+
+#[async_trait]
+impl eliteforge_agent_core::ResolvedFileHandle for WorkspaceFileHandle {
+    fn file_name(&self) -> Option<&str> {
+        self.file_name.as_deref()
+    }
+
+    fn canonical_reference(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "workspace_path",
+            "path": self.display_path,
+        })
+    }
+
+    fn workspace_path(&self) -> Option<&str> {
+        Some(&self.display_path)
+    }
+
+    fn media_uri_hint(&self) -> Option<String> {
+        Some(format!("local-media:path:{}", self.display_path))
+    }
+
+    fn known_size_bytes(&self) -> Option<u64> {
+        Some(self.size_bytes)
+    }
+
+    async fn read_range(
+        &self,
+        offset: u64,
+        max_bytes: usize,
+        context: &RunContext,
+    ) -> Result<eliteforge_agent_core::FileHandleRange, ToolError> {
+        use std::io::{Read, Seek, SeekFrom};
+        if context.cancellation.is_cancelled() {
+            return Err(ToolError::Failed("workspace file read cancelled".into()));
+        }
+        let path = self.resolved_path.clone();
+        let size_bytes = self.size_bytes;
+        let bytes = tokio::task::spawn_blocking(move || {
+            let mut file = std::fs::File::open(&path)
+                .map_err(|e| ToolError::Failed(format!("failed to open file: {e}")))?;
+            let actual_size = file
+                .metadata()
+                .map_err(|e| ToolError::Failed(format!("failed to stat file: {e}")))?
+                .len();
+            if offset >= actual_size || max_bytes == 0 {
+                return Ok::<_, ToolError>((actual_size, Vec::new()));
+            }
+            file.seek(SeekFrom::Start(offset))
+                .map_err(|e| ToolError::Failed(format!("failed to seek file: {e}")))?;
+            let mut buf = Vec::new();
+            file.take(max_bytes as u64)
+                .read_to_end(&mut buf)
+                .map_err(|e| ToolError::Failed(format!("failed to read file: {e}")))?;
+            Ok((actual_size, buf))
+        })
+        .await
+        .map_err(|e| ToolError::Failed(format!("workspace file read worker failed: {e}")))??;
+        let _ = size_bytes;
+        Ok(eliteforge_agent_core::FileHandleRange {
+            size_bytes: bytes.0,
+            offset,
+            bytes: bytes.1,
+        })
+    }
+}
+
+#[async_trait]
+impl eliteforge_agent_core::WorkspaceFileAccess for ScopedWorkspaceFileAccess {
+    async fn open_workspace_file(
+        &self,
+        path: &str,
+        context: &RunContext,
+    ) -> Result<Box<dyn eliteforge_agent_core::ResolvedFileHandle>, ToolError> {
+        let (root, snapshot) = self.snapshot_root(context).await?;
+        if snapshot.grant.filesystem.authorized_roots.as_ref().is_some_and(|roots| roots.is_empty()) {
+            return Err(ToolError::Failed(
+                "this run does not have workspace directory access".into(),
+            ));
+        }
+        let path_owned = path.to_owned();
+        let handle = tokio::task::spawn_blocking(move || {
+            let resolved = root.resolve(&path_owned)?;
+            let metadata = std::fs::metadata(&resolved.path)
+                .map_err(|e| ToolError::Failed(format!("failed to stat file: {e}")))?;
+            if !metadata.is_file() {
+                return Err(ToolError::Failed("target path is not a regular file".into()));
+            }
+            let display_path = root.display(&resolved.root, &resolved.path);
+            let file_name = resolved
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            Ok::<_, ToolError>(WorkspaceFileHandle {
+                resolved_path: resolved.path,
+                display_path,
+                file_name,
+                size_bytes: metadata.len(),
+            })
+        })
+        .await
+        .map_err(|e| ToolError::Failed(format!("workspace file open worker failed: {e}")))??;
+        Ok(Box::new(handle))
+    }
+
+    async fn read_coordinated_text(
+        &self,
+        path: &str,
+        start_line: usize,
+        end_line: Option<usize>,
+        max_bytes: Option<usize>,
+        context: &RunContext,
+    ) -> Result<eliteforge_agent_core::ToolOutput, ToolError> {
+        let (root, snapshot) = self.snapshot_root(context).await?;
+        if snapshot.grant.filesystem.authorized_roots.as_ref().is_some_and(|roots| roots.is_empty()) {
+            return Err(ToolError::Failed(
+                "this run does not have workspace directory access".into(),
+            ));
+        }
+        let binding = tools::coordinated_text_binding(root);
+        let mut args = serde_json::Map::new();
+        args.insert("path".into(), serde_json::Value::String(path.to_owned()));
+        args.insert("startLine".into(), serde_json::json!(start_line));
+        if let Some(end_line) = end_line {
+            args.insert("endLine".into(), serde_json::json!(end_line));
+        }
+        if let Some(max_bytes) = max_bytes {
+            args.insert("maxBytes".into(), serde_json::json!(max_bytes));
+        }
+        let mut invocation = context.clone();
+        invocation
+            .extensions
+            .insert(LocalToolScopeRevision(snapshot.revision));
+        invocation
+            .extensions
+            .insert(LocalToolAuthorityRevision::from_grant(&snapshot.grant));
+        binding
+            .executor
+            .call(serde_json::Value::Object(args), &invocation)
+            .await
+    }
+
+    async fn media_uri_hint(&self, path: &str, context: &RunContext) -> Option<String> {
+        let handle = self.open_workspace_file(path, context).await.ok()?;
+        handle.media_uri_hint()
+    }
+}

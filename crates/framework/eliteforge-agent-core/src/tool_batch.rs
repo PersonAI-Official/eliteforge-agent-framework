@@ -11,16 +11,16 @@ use tokio_util::sync::CancellationToken;
 
 pub const MAX_TOOL_BATCH_ITEMS: usize = 32;
 
-/// Trusted identity of the unified session file reader infrastructure tool.
+/// Trusted identity of the unified `file_read` infrastructure tool.
 /// Budget exemptions must key off this identity (from `ToolExecution.tool_id`),
 /// never off the shape of an output.
-pub const SESSION_FILE_READ_TOOL_ID: &str = "session.file.read";
-/// Model-facing call name of the unified session file reader.
-pub const SESSION_FILE_READ_CALL_NAME: &str = "session_file_read";
+pub const FILE_READ_TOOL_ID: &str = "file.read";
+/// Model-facing call name of the unified file reader.
+pub const FILE_READ_CALL_NAME: &str = "file_read";
 
-/// True when a trusted tool identity is the unified session file reader.
-pub fn is_session_file_read_tool(tool_id: &str) -> bool {
-    tool_id == SESSION_FILE_READ_TOOL_ID
+/// True when a trusted tool identity is the unified file reader.
+pub fn is_file_read_tool(tool_id: &str) -> bool {
+    tool_id == FILE_READ_TOOL_ID
 }
 
 /// Default model-visible budget for one batch result: 64 KiB.
@@ -837,14 +837,14 @@ mod tests {
     }
 
     #[test]
-    fn session_file_read_identity_is_a_trusted_constant() {
-        assert_eq!(SESSION_FILE_READ_TOOL_ID, "session.file.read");
-        assert_eq!(SESSION_FILE_READ_CALL_NAME, "session_file_read");
-        assert!(is_session_file_read_tool(SESSION_FILE_READ_TOOL_ID));
+    fn file_read_identity_is_a_trusted_constant() {
+        assert_eq!(FILE_READ_TOOL_ID, "file.read");
+        assert_eq!(FILE_READ_CALL_NAME, "file_read");
+        assert!(is_file_read_tool(FILE_READ_TOOL_ID));
         // Identity, not a model-supplied call name.
-        assert!(!is_session_file_read_tool(SESSION_FILE_READ_CALL_NAME));
-        assert!(!is_session_file_read_tool("artifact.read"));
-        assert!(!is_session_file_read_tool("filesystem.read_text"));
+        assert!(!is_file_read_tool(FILE_READ_CALL_NAME));
+        assert!(!is_file_read_tool("artifact.read"));
+        assert!(!is_file_read_tool("filesystem.read_text"));
     }
 
     #[test]

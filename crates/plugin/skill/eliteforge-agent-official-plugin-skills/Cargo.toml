@@ -3,7 +3,7 @@ name = "eliteforge-agent-official-plugin-skills"
 description = "Standard progressive-disclosure Agent Skills plugin for EliteForge agents"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

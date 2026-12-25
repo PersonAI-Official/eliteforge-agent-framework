@@ -289,6 +289,11 @@ contribution_plugin!(
     MediaSourceResolver,
     MediaSourceResolverService
 );
+contribution_plugin!(
+    FileFormatDecoderPlugin,
+    FileFormatDecoder,
+    FileFormatDecoderService
+);
 pub struct ContextContributorPlugin {
     id: String,
     implementation: Arc<dyn ContextContributor>,

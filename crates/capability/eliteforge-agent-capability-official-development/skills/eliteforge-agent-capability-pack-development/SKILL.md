@@ -79,6 +79,7 @@ Rules that prevent most pack failures:
 - Use dependency arguments only for ordering. `depends_on = ["acme.notes.tools"]` requires that ID to exist in the selected graph; it never enables a pack or plugin. Use `.include(...)` to select a child pack.
 - The pack has one configuration type `C`. Every `config = ...` attribute in that pack must name that same concrete type; otherwise `FrameworkBuilder::build()` returns a configuration-type error.
 - Factories run once per Framework build, before any Agent exists. Share per-pack state with `Arc`, not global mutables. Installing a pack is not a permission grant: an Agent must still select `tool_providers`, `tools`, `context_sources`, or `skills` in `AgentSelection`.
+- Every self-authored tool descriptor must explicitly call `.with_operation_kind(ToolOperationKind::Query)` or `.with_operation_kind(ToolOperationKind::Command)`; never leave it as the default `Unknown`. Mark pure reads, listings, and searches as `Query`. Mark file writes, state changes, messages, process starts, and persisted records (including session-scoped plans or artifact delivery records) as `Command`. Reserve `Unknown` only when forwarding untrusted external metadata that omits a read-only hint (such as remote MCP tools or third-party SDK inventories).
 
 The complete attribute and lifecycle contract, including shared instances and extension points, is in the [capability pack contract](references/capability-pack-contract.md).
 
@@ -110,7 +111,7 @@ A pack can contribute a dynamic `SkillProvider` through `#[capability]`. A host 
 
 1. Run the target project's formatting, compile, and Clippy checks for the new crate; for a workspace member, add it to `members` and include it in the workspace check.
 2. Build a host with `FrameworkBuilder::new().capability_pack(capability_pack(config)).build().await?` and confirm the build succeeds. This exercises descriptor validation, factories, and plugin installation.
-3. Check each selection path the host exposes: `tool_providers` and `tools` use plugin and internal tool IDs, not the model call name; `context_sources` uses the contributor plugin ID; `skills` uses the skill name.
+3. Check each selection path the host exposes: `tool_providers` and `tools` use plugin and internal tool IDs, not the model call name; `context_sources` uses the contributor plugin ID; `skills` uses the skill name. Also verify every tool descriptor your pack exposes declares `ToolOperationKind::Query` or `ToolOperationKind::Command` (no self-authored `Unknown`).
 4. Fix failures from the [failure diagnostics](references/capability-pack-contract.md#failure-diagnostics) instead of weakening validation or renaming an identity consumers depend on.
 5. Follow the target repository's test policy: do not add test code unless the user asks. Run a runtime smoke check within the task's authorization; do not call real external services or models just to compile.
 

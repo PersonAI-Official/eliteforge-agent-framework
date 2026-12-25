@@ -2,7 +2,7 @@
 name = "eliteforge-agent-model-protocols"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Shared genai protocol adapters and HTTP transport for model plugins"
 

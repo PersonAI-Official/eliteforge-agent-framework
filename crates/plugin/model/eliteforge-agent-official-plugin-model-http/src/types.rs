@@ -6,7 +6,6 @@ pub enum AgentModelProtocol {
     ChatCompletions,
     Responses,
     Embeddings,
-    Anthropic,
     Gemini,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

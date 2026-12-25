@@ -2,7 +2,7 @@
 name = "eliteforge-agent-official-plugin-agent-external"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "External Agent CLI and JSON bridge transports"
 

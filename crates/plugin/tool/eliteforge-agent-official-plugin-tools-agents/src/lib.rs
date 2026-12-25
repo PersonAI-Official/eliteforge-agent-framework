@@ -900,14 +900,17 @@ impl Default for AgentToolsPlugin {
     }
 }
 
-#[async_trait]
-impl Plugin for AgentToolsPlugin {
-    fn id(&self) -> &str {
-        "tools.agents"
+impl AgentToolsPlugin {
+    /// Static tool catalog metadata exposed by this plugin without building a
+    /// plugin container or running async initialization.
+    pub fn catalog_metadata() -> Vec<eliteforge_agent_core::ToolCatalogEntry> {
+        StaticToolProvider::new(Self::tool_bindings())
+            .catalog_metadata()
+            .unwrap_or_default()
     }
 
-    async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
-        let tools = vec![
+    fn tool_bindings() -> Vec<ToolBinding> {
+        vec![
             ToolBinding::new(AskCallerTool::descriptor(), AskCallerTool),
             ToolBinding::new(AgentGetTool::descriptor(), AgentGetTool),
             ToolBinding::new(AgentSpawnTool::descriptor(), AgentSpawnTool),
@@ -938,7 +941,18 @@ impl Plugin for AgentToolsPlugin {
                     "Collaboration tools",
                 ))
         })
-        .collect();
+        .collect()
+    }
+}
+
+#[async_trait]
+impl Plugin for AgentToolsPlugin {
+    fn id(&self) -> &str {
+        "tools.agents"
+    }
+
+    async fn install(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
+        let tools = Self::tool_bindings();
         let provider: Arc<dyn ToolProvider> =
             Arc::new(CallerAwareProvider(StaticToolProvider::new(tools)));
         context.contribute(ToolProviderService(provider.clone()))?;

@@ -3,7 +3,7 @@ name = "eliteforge-agent-remote-server"
 description = "Axum remote listener, pairing, device registry, Noise tunnel and RPC dispatch"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 publish = false
 

@@ -3,7 +3,7 @@ name = "eliteforge-agent-connector"
 description = "Portable external platform connector contracts"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

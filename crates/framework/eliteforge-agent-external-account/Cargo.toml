@@ -3,7 +3,7 @@ name = "eliteforge-agent-external-account"
 description = "Portable OAuth2 engine and external account broker contracts"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

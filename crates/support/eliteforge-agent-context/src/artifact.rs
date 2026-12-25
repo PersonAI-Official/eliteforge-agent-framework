@@ -11,34 +11,22 @@ use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use eliteforge_agent_core::{
     AgentError, BatchOutputBudget, ChatRequest, ChatResponse, Content, ContentBlock,
-    FileReferenceReaderService, MediaContent, MediaSource, MediaSourceResolver,
-    MediaSourceResolverPlugin, Modality, ModelError, ModelInvocationContext, ModelMiddleware,
-    ModelMiddlewarePlugin, ModelNext, Plugin, PluginContext, PluginError, PluginReadyContext,
-    ResourceReference, RunContext, SessionLifecycleStore, SessionLifecycleStoreService, StateError,
-    Tool, ToolBatchItemResult, ToolBatchResult, ToolBatchStatus, ToolBinding, ToolCatalogEntry,
-    ToolCategory, ToolDescriptor, ToolError, ToolInvocationContext, ToolLease, ToolMiddleware,
-    ToolMiddlewarePlugin, ToolNext, ToolOperationKind, ToolOutput, ToolOutputBudgetGuard,
-    ToolOutputBudgetService, ToolProvider, ToolProviderPlugin, TurnOutputBudget,
-    artifact_access_granted, compact_batch_output, model_output_bytes,
+    FILE_READ_CALL_NAME, FILE_READ_TOOL_ID, FileFormatDecoder, MediaContent, MediaSource,
+    MediaSourceResolver, MediaSourceResolverPlugin, Modality, ModelError, ModelInvocationContext,
+    ModelMiddleware, ModelMiddlewarePlugin, ModelNext, Plugin, PluginContext, PluginError,
+    PluginReadyContext, ResourceReference, RunContext, SessionLifecycleStore,
+    SessionLifecycleStoreService, StateError, ToolBatchItemResult, ToolBatchResult,
+    ToolBatchStatus, ToolError, ToolInvocationContext, ToolMiddleware, ToolMiddlewarePlugin,
+    ToolNext, ToolOutput, ToolOutputBudgetGuard, ToolOutputBudgetService, ToolProviderPlugin,
+    TurnOutputBudget, artifact_access_granted, compact_batch_output, model_output_bytes,
     tool_batch_output_with_offload,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 const TOOL_OUTPUT_MIME: &str = "application/vnd.eliteforge-agent-framework.tool-output+json";
 pub const TOOL_OUTPUT_OFFLOAD_PLUGIN_ID: &str = "framework.context.artifact-offload";
-/// Legacy artifact reader identity, retained as a hidden alias for persisted
-/// histories and old scripts. New sessions should use the session file reader.
-pub const DEFAULT_ARTIFACT_READ_TOOL_ID: &str = "artifact.read";
-pub const DEFAULT_ARTIFACT_READ_CALL_NAME: &str = "artifact_read";
-/// Unified session file reader identity for `offloaded_output` and
-/// `session_attachment` references.
-pub const DEFAULT_SESSION_FILE_READ_TOOL_ID: &str = "session.file.read";
-pub const DEFAULT_SESSION_FILE_READ_CALL_NAME: &str = "session_file_read";
-/// Default and maximum `maxBytes` pages accepted by `session_file_read`.
-pub const DEFAULT_SESSION_FILE_READ_MAX_BYTES: usize = 64 * 1024;
-pub const MAX_SESSION_FILE_READ_MAX_BYTES: usize = 128 * 1024;
+
 /// Default approximate token bound paired with the 64 KiB byte threshold.
 pub const DEFAULT_OFFLOAD_MAX_TOKENS: usize = 16 * 1024;
 
@@ -97,10 +85,10 @@ impl Default for ToolOutputOffloadConfig {
             preview_bytes: 4 * 1024,
             max_tokens: DEFAULT_OFFLOAD_MAX_TOKENS,
             media_threshold_bytes: Some(0),
-            session_file_read_tool_id: DEFAULT_SESSION_FILE_READ_TOOL_ID.into(),
-            session_file_read_call_name: DEFAULT_SESSION_FILE_READ_CALL_NAME.into(),
-            read_tool_id: DEFAULT_ARTIFACT_READ_TOOL_ID.into(),
-            read_tool_call_name: DEFAULT_ARTIFACT_READ_CALL_NAME.into(),
+            session_file_read_tool_id: FILE_READ_TOOL_ID.into(),
+            session_file_read_call_name: FILE_READ_CALL_NAME.into(),
+            read_tool_id: String::new(),
+            read_tool_call_name: String::new(),
             excluded_tools: HashSet::new(),
             auto_artifact_quota: SessionAutoArtifactQuota::default(),
             batch_output_budget: BatchOutputBudget::default(),
@@ -457,7 +445,7 @@ impl ToolOutputOffloader {
             "arguments": {
                 "fileRef": file_ref.clone(),
                 "offset": 0,
-                "maxBytes": DEFAULT_SESSION_FILE_READ_MAX_BYTES,
+                "maxBytes": crate::file_read::DEFAULT_FILE_READ_MAX_BYTES,
             },
             "description": format!(
                 "Call {} with this fileRef; continue with offset=nextOffset until eof.",
@@ -1522,7 +1510,7 @@ impl ToolMiddleware for ToolOutputOffloader {
 /// injects `Arc<dyn SessionLifecycleStore>` into run extensions; hosts may also
 /// insert the `SessionLifecycleStoreService` newtype. Falls back to the plugin
 /// slot when neither is present.
-fn run_lifecycle(
+pub(crate) fn run_lifecycle(
     run: &RunContext,
     fallback: Option<&Arc<dyn SessionLifecycleStore>>,
 ) -> Option<Arc<dyn SessionLifecycleStore>> {
@@ -1535,7 +1523,7 @@ fn run_lifecycle(
     fallback.cloned()
 }
 
-const ARTIFACT_NOT_FOUND: &str = "artifact does not exist in this store or has expired";
+pub(crate) const ARTIFACT_NOT_FOUND: &str = "artifact does not exist in this store or has expired";
 
 /// Resolves `artifact:<uuid>` media URIs back into bytes from `ArtifactStore`.
 ///
@@ -1772,59 +1760,6 @@ impl MediaSourceResolver for LateBoundArtifactMediaResolver {
     }
 }
 
-struct SessionFileReadToolProvider {
-    config: ToolOutputOffloadConfig,
-    store_slot: Arc<OnceLock<Arc<dyn ArtifactStore>>>,
-    lifecycle_slot: Arc<OnceLock<Arc<dyn SessionLifecycleStore>>>,
-}
-
-impl SessionFileReadToolProvider {
-    fn descriptor(&self) -> ToolDescriptor {
-        session_file_read_descriptor(
-            &self.config.session_file_read_tool_id,
-            &self.config.session_file_read_call_name,
-        )
-    }
-}
-
-#[async_trait]
-impl ToolProvider for SessionFileReadToolProvider {
-    fn descriptors(&self) -> Option<Vec<ToolDescriptor>> {
-        Some(vec![self.descriptor()])
-    }
-
-    fn catalog_metadata(&self) -> Option<Vec<ToolCatalogEntry>> {
-        Some(vec![ToolCatalogEntry {
-            descriptor: self.descriptor(),
-            domain_code: Some("context".into()),
-            category: Some(ToolCategory::named("context.files", "Session file reader")),
-        }])
-    }
-
-    async fn lease(&self, _context: &RunContext) -> Result<ToolLease, AgentError> {
-        let Some(store) = self.store_slot.get().cloned() else {
-            return Ok(ToolLease::new(Vec::new()));
-        };
-        let mut reader = SessionFileReadTool::new(store.clone());
-        let mut legacy = ArtifactReadTool::new(store);
-        if let Some(lifecycle) = self.lifecycle_slot.get().cloned() {
-            reader = reader.with_lifecycle(lifecycle.clone());
-            legacy = legacy.with_lifecycle(lifecycle);
-        }
-        // Primary reader first; `ArtifactReadTool::binding` marks the legacy
-        // alias hidden so it stays callable for persisted histories without
-        // entering descriptors, search or the native whitelist.
-        let tools = vec![
-            reader.binding(
-                &self.config.session_file_read_tool_id,
-                &self.config.session_file_read_call_name,
-            ),
-            legacy.binding(&self.config.read_tool_id, &self.config.read_tool_call_name),
-        ];
-        Ok(ToolLease::new(tools))
-    }
-}
-
 /// Framework plugin wiring automatic tool output offloading,
 /// `session_file_read` (+ hidden `artifact_read` alias), `ArtifactMediaResolver`,
 /// and `MediaHydrator` across any installation order.
@@ -1833,6 +1768,7 @@ pub struct ToolOutputOffloadPlugin {
     store_slot: Arc<OnceLock<Arc<dyn ArtifactStore>>>,
     lifecycle_slot: Arc<OnceLock<Arc<dyn SessionLifecycleStore>>>,
     offloader_slot: Arc<OnceLock<Arc<ToolOutputOffloader>>>,
+    decoders_slot: Arc<OnceLock<Vec<Arc<dyn FileFormatDecoder>>>>,
     hydrator: MediaHydrator,
 }
 
@@ -1855,8 +1791,15 @@ impl ToolOutputOffloadPlugin {
             store_slot: Arc::new(OnceLock::new()),
             lifecycle_slot: Arc::new(OnceLock::new()),
             offloader_slot: Arc::new(OnceLock::new()),
+            decoders_slot: Arc::new(OnceLock::new()),
             hydrator: MediaHydrator::new(),
         }
+    }
+
+    /// Static tool catalog metadata exposed by this plugin without building a
+    /// plugin container or running async initialization.
+    pub fn catalog_metadata() -> Vec<eliteforge_agent_core::ToolCatalogEntry> {
+        crate::file_read::catalog_metadata()
     }
 }
 
@@ -1971,11 +1914,11 @@ impl Plugin for ToolOutputOffloadPlugin {
         .await?;
         ToolProviderPlugin::new(
             TOOL_OUTPUT_OFFLOAD_PLUGIN_ID,
-            SessionFileReadToolProvider {
-                config: self.config.clone(),
-                store_slot: self.store_slot.clone(),
-                lifecycle_slot: self.lifecycle_slot.clone(),
-            },
+            crate::file_read::UnifiedFileReadToolProvider::new(
+                self.store_slot.clone(),
+                self.lifecycle_slot.clone(),
+                self.decoders_slot.clone(),
+            ),
         )
         .install(context)
         .await?;
@@ -2018,102 +1961,29 @@ impl Plugin for ToolOutputOffloadPlugin {
         }
         self.hydrator
             .set_resolvers(context.extensions::<dyn MediaSourceResolver>());
+        let mut decoders = context.extensions::<dyn FileFormatDecoder>();
+        decoders.sort_by_key(|decoder| std::cmp::Reverse(decoder.priority()));
+        let _ = self.decoders_slot.set(decoders);
         Ok(())
     }
 }
 
-fn session_file_read_descriptor(
-    id: impl Into<String>,
-    call_name: impl Into<String>,
-) -> ToolDescriptor {
-    ToolDescriptor::new(
-        id,
-        call_name,
-        "Read a bounded byte range from a session file reference. Accepts `offloaded_output` (large tool output, preview, batch spillover or command overflow) and `session_attachment` (user chat attachment). It does not accept workspace paths; use fs_read_text for those. Start at offset 0 (default) and page with offset=nextOffset until eof. UTF-8 content is returned as `utf8` text (a trailing split codepoint is kept for the next page); non-UTF-8 pages are returned as `base64` (decode before use).",
-        json!({
-            "type": "object",
-            "properties": {
-                "fileRef": {
-                    "type": "object",
-                    "description": "Session file reference: offloaded_output {kind,id} or session_attachment {kind,attachmentCode}.",
-                    "oneOf": [
-                        {
-                            "type": "object",
-                            "properties": {
-                                "kind": {"type": "string", "enum": ["offloaded_output"]},
-                                "id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}
-                            },
-                            "required": ["kind", "id"],
-                            "additionalProperties": false
-                        },
-                        {
-                            "type": "object",
-                            "properties": {
-                                "kind": {"type": "string", "enum": ["session_attachment"]},
-                                "attachmentCode": {"type": "string", "minLength": 1}
-                            },
-                            "required": ["kind", "attachmentCode"],
-                            "additionalProperties": false
-                        }
-                    ]
-                },
-                "offset": {"type": "integer", "minimum": 0},
-                "maxBytes": {"type": "integer", "minimum": 1, "maximum": MAX_SESSION_FILE_READ_MAX_BYTES}
-            },
-            "required": ["fileRef"],
-            "additionalProperties": false
-        }),
-    )
-    // `session_file_read` takes one flat `{fileRef, offset, maxBytes}` call
-    // (as the retrievalHint shows) and must never be batch-wrapped: a wrapped
-    // 64 KiB page would exceed the 64 KiB batch budget by wrapper overhead.
-    .with_single_input()
-    .with_operation_kind(ToolOperationKind::Query)
-}
-
-fn artifact_read_descriptor(
-    id: impl Into<String>,
-    call_name: impl Into<String>,
-    max_read_bytes: Option<usize>,
-) -> ToolDescriptor {
-    let mut length_schema = json!({"type": "integer", "minimum": 1});
-    if let Some(max) = max_read_bytes {
-        length_schema["maximum"] = json!(max);
-    }
-    ToolDescriptor::new(
-        id,
-        call_name,
-        "Legacy alias: read a bounded byte range from an authorized artifact. Use session_file_read for new work; next_offset continues and encoding is utf8 or base64.",
-        json!({
-            "type": "object",
-            "properties": {
-                "id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
-                "offset": {"type": "integer", "minimum": 0},
-                "length": length_schema
-            },
-            "required": ["id", "length"],
-            "additionalProperties": false
-        }),
-    )
-    .with_operation_kind(ToolOperationKind::Query)
-}
-
 /// One decoded page of a session file range.
-struct DecodedFilePage {
-    offset: u64,
-    size_bytes: u64,
-    returned_bytes: usize,
-    next_offset: u64,
-    eof: bool,
-    encoding: &'static str,
-    content: String,
+pub(crate) struct DecodedFilePage {
+    pub(crate) offset: u64,
+    pub(crate) size_bytes: u64,
+    pub(crate) returned_bytes: usize,
+    pub(crate) next_offset: u64,
+    pub(crate) eof: bool,
+    pub(crate) encoding: &'static str,
+    pub(crate) content: String,
 }
 
 /// Decode a byte range without ever losing bytes: valid UTF-8 (including a
 /// prefix whose trailing codepoint is split by the page boundary) is returned
 /// as text and the split tail is left for the next page; invalid UTF-8 is
 /// returned verbatim as base64.
-fn decode_file_page(bytes: Vec<u8>, offset: u64, size_bytes: u64) -> DecodedFilePage {
+pub(crate) fn decode_file_page(bytes: Vec<u8>, offset: u64, size_bytes: u64) -> DecodedFilePage {
     match std::str::from_utf8(&bytes) {
         Ok(text) => {
             let returned_bytes = bytes.len();
@@ -2160,7 +2030,7 @@ fn decode_file_page(bytes: Vec<u8>, offset: u64, size_bytes: u64) -> DecodedFile
 /// Read an authorized `offloaded_output` range. Authorization happens before
 /// any artifact bytes are touched; an unauthorized read is reported as
 /// `ArtifactError::NotFound` (indistinguishable from a missing artifact).
-async fn read_artifact_page(
+pub(crate) async fn read_artifact_page(
     store: &dyn ArtifactStore,
     lifecycle: Option<&Arc<dyn SessionLifecycleStore>>,
     id: &ArtifactId,
@@ -2200,281 +2070,6 @@ async fn read_artifact_page(
         }
     }
     Ok(decode_file_page(bytes, offset, size_bytes))
-}
-
-/// Unified session file reader.
-///
-/// `offloaded_output` references go through `ArtifactStore` and session
-/// ownership (`SessionLifecycleStore::has_artifact` for the current run's
-/// session plus trusted `AuthorizedArtifactSessions`). `session_attachment`
-/// references go through the host's `FileReferenceReader::read_range`, which
-/// owns their authorization. Workspace paths are deliberately rejected.
-#[derive(Clone)]
-pub struct SessionFileReadTool {
-    store: Arc<dyn ArtifactStore>,
-    lifecycle: Option<Arc<dyn SessionLifecycleStore>>,
-}
-
-impl SessionFileReadTool {
-    pub fn new(store: Arc<dyn ArtifactStore>) -> Self {
-        Self {
-            store,
-            lifecycle: None,
-        }
-    }
-
-    pub fn with_lifecycle(mut self, lifecycle: Arc<dyn SessionLifecycleStore>) -> Self {
-        self.lifecycle = Some(lifecycle);
-        self
-    }
-
-    pub fn binding(self, id: impl Into<String>, call_name: impl Into<String>) -> ToolBinding {
-        ToolBinding::new(session_file_read_descriptor(id, call_name), self).parallel_safe()
-    }
-
-    /// Prefer the host-injected store in run extensions, then the plugin slot.
-    fn effective_store(&self, context: &RunContext) -> Arc<dyn ArtifactStore> {
-        if let Some(service) = context.extensions.get::<ArtifactStoreService>() {
-            return service.0.clone();
-        }
-        if let Some(store) = context.extensions.get::<Arc<dyn ArtifactStore>>() {
-            return (*store).clone();
-        }
-        self.store.clone()
-    }
-
-    async fn read_page(
-        &self,
-        file_ref: Value,
-        offset: u64,
-        max_bytes: usize,
-        context: &RunContext,
-        token: CancellationToken,
-    ) -> Result<ToolOutput, ToolError> {
-        let kind = file_ref
-            .get("kind")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                ToolError::Failed(
-                    "fileRef.kind must be offloaded_output or session_attachment".into(),
-                )
-            })?;
-        let page = match kind {
-            "offloaded_output" => {
-                let raw_id = file_ref.get("id").and_then(Value::as_str).ok_or_else(|| {
-                    ToolError::Failed("offloaded_output fileRef requires a string id".into())
-                })?;
-                let id = ArtifactId::parse(raw_id).map_err(|error| {
-                    ToolError::Failed(format!("invalid offloaded_output id: {error}"))
-                })?;
-                let store = self.effective_store(context);
-                let lifecycle = run_lifecycle(context, self.lifecycle.as_ref());
-                read_artifact_page(
-                    store.as_ref(),
-                    lifecycle.as_ref(),
-                    &id,
-                    offset,
-                    max_bytes,
-                    context,
-                    &token,
-                )
-                .await?
-            }
-            "session_attachment" => {
-                let code = file_ref.get("attachmentCode").and_then(Value::as_str);
-                if code.is_none_or(|code| code.trim().is_empty()) {
-                    return Err(ToolError::Failed(
-                        "session_attachment fileRef requires a nonempty attachmentCode".into(),
-                    ));
-                }
-                let reader = context
-                    .extensions
-                    .get::<FileReferenceReaderService>()
-                    .ok_or_else(|| {
-                        ToolError::Failed(
-                            "this host does not provide a file reference reader for session attachments"
-                                .into(),
-                        )
-                    })?;
-                let range = reader
-                    .0
-                    .read_range(file_ref.clone(), offset, max_bytes, context)
-                    .await?;
-                let bytes = if range.bytes.len() > max_bytes {
-                    range.bytes[..max_bytes].to_vec()
-                } else {
-                    range.bytes
-                };
-                decode_file_page(bytes, range.offset, range.size_bytes)
-            }
-            "workspace_path" => {
-                return Err(ToolError::Failed(
-                    "session_file_read does not accept workspace_path fileRefs; use fs_read_text for workspace files"
-                        .into(),
-                ));
-            }
-            other => {
-                return Err(ToolError::Failed(format!(
-                    "unsupported fileRef kind `{other}`; expected offloaded_output or session_attachment"
-                )));
-            }
-        };
-        if page.returned_bytes == 0 && !page.eof {
-            return Err(ToolError::Failed(
-                "file reader returned no bytes before the end of the file".into(),
-            ));
-        }
-        let value = json!({
-            "fileRef": file_ref,
-            "sizeBytes": page.size_bytes,
-            "offset": page.offset,
-            "returnedBytes": page.returned_bytes,
-            "nextOffset": page.next_offset,
-            "eof": page.eof,
-            "encoding": page.encoding,
-            "content": page.content,
-        });
-        Ok(ToolOutput {
-            structured: Some(value.clone()),
-            content: Content(vec![ContentBlock::Json { value }]),
-            ..ToolOutput::default()
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct SessionFileReadArguments {
-    file_ref: Value,
-    #[serde(default)]
-    offset: u64,
-    #[serde(default)]
-    max_bytes: Option<usize>,
-}
-
-#[async_trait]
-impl Tool for SessionFileReadTool {
-    async fn call(&self, arguments: Value, context: &RunContext) -> Result<ToolOutput, ToolError> {
-        let arguments: SessionFileReadArguments =
-            serde_json::from_value(arguments).map_err(|error| {
-                ToolError::Failed(format!("invalid session_file_read arguments: {error}"))
-            })?;
-        let max_bytes = arguments
-            .max_bytes
-            .unwrap_or(DEFAULT_SESSION_FILE_READ_MAX_BYTES);
-        if max_bytes == 0 || max_bytes > MAX_SESSION_FILE_READ_MAX_BYTES {
-            return Err(ToolError::Failed(format!(
-                "maxBytes must be between 1 and {MAX_SESSION_FILE_READ_MAX_BYTES}"
-            )));
-        }
-        let token = CancellationToken::new();
-        let _cancel_on_drop = CancelOnDrop(token.clone());
-        tokio::select! {
-            biased;
-            _ = context.cancelled() => {
-                token.cancel();
-                Err(ToolError::Failed("session file read cancelled".into()))
-            }
-            result = self.read_page(arguments.file_ref, arguments.offset, max_bytes, context, token.clone()) => result,
-        }
-    }
-}
-
-/// Legacy `artifact_read` alias: accepts the old `{id, offset, length}` schema
-/// and emits the old snake_case result shape, but shares the authorized read
-/// path and UTF-8-safe page decoding of [`SessionFileReadTool`]. Providers must
-/// expose it as a hidden legacy binding.
-#[derive(Clone)]
-pub struct ArtifactReadTool {
-    reader: SessionFileReadTool,
-}
-
-impl ArtifactReadTool {
-    pub fn new(store: Arc<dyn ArtifactStore>) -> Self {
-        Self {
-            reader: SessionFileReadTool::new(store),
-        }
-    }
-
-    pub fn with_lifecycle(mut self, lifecycle: Arc<dyn SessionLifecycleStore>) -> Self {
-        self.reader = self.reader.with_lifecycle(lifecycle);
-        self
-    }
-
-    pub fn binding(self, id: impl Into<String>, call_name: impl Into<String>) -> ToolBinding {
-        let max_read_bytes = self.reader.store.max_read_bytes();
-        ToolBinding::new(
-            artifact_read_descriptor(id, call_name, Some(max_read_bytes)),
-            self,
-        )
-        .parallel_safe()
-        .hidden_legacy()
-    }
-
-    async fn read_arguments(
-        &self,
-        arguments: Value,
-        context: &RunContext,
-        token: CancellationToken,
-    ) -> Result<ToolOutput, ToolError> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Arguments {
-            id: ArtifactId,
-            #[serde(default)]
-            offset: u64,
-            length: usize,
-        }
-        let arguments: Arguments = serde_json::from_value(arguments).map_err(|error| {
-            ToolError::Failed(format!("invalid artifact_read arguments: {error}"))
-        })?;
-        let store = self.reader.effective_store(context);
-        let max_read_bytes = store.max_read_bytes();
-        if arguments.length == 0 || arguments.length > max_read_bytes {
-            return Err(ToolError::Failed(ArtifactError::InvalidRange.to_string()));
-        }
-        let lifecycle = run_lifecycle(context, self.reader.lifecycle.as_ref());
-        let page = read_artifact_page(
-            store.as_ref(),
-            lifecycle.as_ref(),
-            &arguments.id,
-            arguments.offset,
-            arguments.length,
-            context,
-            &token,
-        )
-        .await?;
-        let value = json!({
-            "id": arguments.id.as_str(),
-            "size_bytes": page.size_bytes,
-            "offset": page.offset,
-            "next_offset": page.next_offset,
-            "eof": page.eof,
-            "encoding": page.encoding,
-            "data": page.content,
-        });
-        Ok(ToolOutput {
-            structured: Some(value.clone()),
-            content: Content(vec![ContentBlock::Json { value }]),
-            ..ToolOutput::default()
-        })
-    }
-}
-
-#[async_trait]
-impl Tool for ArtifactReadTool {
-    async fn call(&self, arguments: Value, context: &RunContext) -> Result<ToolOutput, ToolError> {
-        let token = CancellationToken::new();
-        let _cancel_on_drop = CancelOnDrop(token.clone());
-        tokio::select! {
-            biased;
-            _ = context.cancelled() => {
-                token.cancel();
-                Err(ToolError::Failed("artifact read cancelled".into()))
-            }
-            result = self.read_arguments(arguments, context, token.clone()) => result,
-        }
-    }
 }
 
 #[cfg(test)]

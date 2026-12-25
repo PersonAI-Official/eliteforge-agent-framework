@@ -3,7 +3,7 @@ name = "eliteforge-agent-framework"
 description = "Host-neutral pluggable Agent runtime with persistent execution and user interactions"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

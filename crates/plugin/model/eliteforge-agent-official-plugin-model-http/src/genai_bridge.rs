@@ -9,10 +9,7 @@ use std::sync::Arc;
 pub(crate) const CONTINUATION: &str = "framework_genai_continuation_v1";
 
 pub(crate) fn supported(protocol: AgentModelProtocol) -> bool {
-    matches!(
-        protocol,
-        AgentModelProtocol::Anthropic | AgentModelProtocol::Gemini
-    )
+    matches!(protocol, AgentModelProtocol::Gemini)
 }
 
 pub(crate) async fn generate(
@@ -23,7 +20,6 @@ pub(crate) async fn generate(
 ) -> Result<ModelResponse, fw::ModelError> {
     validate_request_headers(&config.request_headers)?;
     let adapter = match config.protocol {
-        AgentModelProtocol::Anthropic => AdapterKind::Anthropic,
         AgentModelProtocol::Gemini => AdapterKind::Gemini,
         _ => return Err(fw::ModelError::Fatal("unsupported genai protocol".into())),
     };

@@ -13,13 +13,6 @@ use crate::tasks::{
 
 pub(crate) fn read_only_bindings(filesystem: FileSystemRoot) -> Vec<ToolBinding> {
     vec![
-        crate::coordinated_tools::binding(
-            read_text_descriptor(),
-            filesystem.clone(),
-            Some(std::sync::Arc::new(ReadTextTool {
-                filesystem: filesystem.clone(),
-            })),
-        ),
         ToolBinding::new(
             list_descriptor(),
             ListTool {
@@ -37,6 +30,15 @@ pub(crate) fn read_only_bindings(filesystem: FileSystemRoot) -> Vec<ToolBinding>
     .map(|tool| tool.with_domain_code("fs"))
     .chain(crate::search::bindings(filesystem))
     .collect()
+}
+
+pub(crate) fn coordinated_text_binding(filesystem: FileSystemRoot) -> ToolBinding {
+    crate::coordinated_tools::binding(
+        read_text_descriptor(),
+        filesystem.clone(),
+        Some(std::sync::Arc::new(ReadTextTool { filesystem })),
+    )
+    .with_domain_code("fs")
 }
 
 pub(crate) fn write_bindings(filesystem: FileSystemRoot) -> Vec<ToolBinding> {

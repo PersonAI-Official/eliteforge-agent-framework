@@ -36,7 +36,11 @@ use eliteforge_agent_core::{
     ToolProviderPlugin,
 };
 
-pub use eliteforge_agent_core::{FileReferenceReader, FileReferenceReaderService, ReferencedFile};
+pub use eliteforge_agent_core::{
+    FileHandleRange, FileReferenceReader, FileReferenceReaderService, ReferencedFile,
+    ResolvedFileHandle, WorkspaceFileAccess, WorkspaceFileAccessService,
+};
+pub use scope::scoped_workspace_file_access;
 pub use eliteforge_agent_file_access::{ConfinedFile, ConfinedFileReader, FileSystemToolsConfig};
 pub use filesystem::SystemCommandConfig;
 mod command_shell;

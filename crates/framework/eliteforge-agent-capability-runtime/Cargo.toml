@@ -3,7 +3,7 @@ name = "eliteforge-agent-capability-runtime"
 description = "Versioned capability packages, process RPC and page sessions"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [features]

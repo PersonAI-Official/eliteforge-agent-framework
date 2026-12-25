@@ -24,7 +24,6 @@ fn chat_plugin(model: &str, endpoint: &str, auth: AuthData) -> GenaiPlugin {
 | --- | --- | --- |
 | OpenAI Chat Completions 兼容 | `OpenAI` | 服务根地址通常含 `/v1/` |
 | OpenAI Responses | `OpenAIResp` | 不要以为名称相近就能与 Chat Completions 互换 |
-| Anthropic 原生协议 | `Anthropic` | 使用该协议对应端点和凭据 |
 | Gemini 原生协议 | `Gemini` | 使用对应 API 版本前缀 |
 | Ollama | `Ollama` | 本地无认证服务可用 `AuthData::None` |
 | Cohere | `Cohere` | 核对模型实际支持的操作 |
