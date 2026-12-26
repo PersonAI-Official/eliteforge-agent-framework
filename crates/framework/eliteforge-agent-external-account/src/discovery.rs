@@ -269,6 +269,7 @@ impl OAuth2McpDiscovery {
             userinfo_url: self.authorization_server.userinfo_endpoint.clone(),
             client_id: self.client.client_id.clone(),
             client_secret: self.client.client_secret.clone(),
+            client_secret_required: false,
             use_pkce: true,
             default_scopes,
             extra_auth_params: BTreeMap::new(),

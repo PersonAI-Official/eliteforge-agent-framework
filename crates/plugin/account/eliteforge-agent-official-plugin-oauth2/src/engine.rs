@@ -140,21 +140,13 @@ impl HttpOAuth2Engine {
         })
     }
 
-    /// Validates one outbound endpoint: absolute `https://` URL with no
-    /// embedded credentials and no loopback / private / metadata destination.
-    ///
-    /// Domain names are resolved once here and the resulting socket addresses
-    /// are returned for DNS pinning on the reqwest client. Loopback addresses
-    /// are permitted only when the host is an explicit loopback host
-    /// (`localhost`, a `.localhost` name, or a loopback literal) and the
-    /// explicit [`OAuth2EngineConfig::allow_loopback_http`] opt-in is set; an
-    /// arbitrary domain that merely resolves to loopback is rejected.
-    /// IPv4-mapped IPv6 addresses are classified by their IPv4 target.
-    async fn validate_endpoint(
+    /// Validates URL syntax, scheme, embedded credentials, blocked hostnames
+    /// and literal IP targets without performing DNS resolution.
+    fn validate_endpoint_syntax(
         &self,
         raw: &str,
         role: &str,
-    ) -> Result<ValidatedEndpoint, ExternalAccountError> {
+    ) -> Result<(Url, String, String, u16, bool), ExternalAccountError> {
         let url = Url::parse(raw).map_err(|error| {
             ExternalAccountError::Invalid(format!("{role} is not a valid URL: {error}"))
         })?;
@@ -187,12 +179,46 @@ impl HttpOAuth2Engine {
         let port = url
             .port_or_known_default()
             .unwrap_or(if url.scheme() == "https" { 443 } else { 80 });
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            if is_forbidden_ip(ip, allow_loopback) {
-                return Err(ExternalAccountError::Invalid(format!(
-                    "{role} must not target a private, loopback or metadata address"
-                )));
-            }
+        if let Ok(ip) = host.parse::<IpAddr>()
+            && is_forbidden_ip(ip, allow_loopback)
+        {
+            return Err(ExternalAccountError::Invalid(format!(
+                "{role} must not target a private, loopback or metadata address"
+            )));
+        }
+        let raw_host_owned = raw_host.to_owned();
+        Ok((url, raw_host_owned, host, port, allow_loopback))
+    }
+
+    /// Validates a browser-facing authorization URL without resolving DNS.
+    ///
+    /// The host never connects to the authorization endpoint (the system
+    /// browser opens it), so DNS resolution adds latency and breaks under
+    /// Fake-IP TUN proxies (e.g. `198.18.0.0/15`) without protecting the host
+    /// from SSRF.
+    fn validate_browser_url(&self, raw: &str, role: &str) -> Result<Url, ExternalAccountError> {
+        let (url, _, _, _, _) = self.validate_endpoint_syntax(raw, role)?;
+        Ok(url)
+    }
+
+    /// Validates one outbound endpoint: absolute `https://` URL with no
+    /// embedded credentials and no loopback / private / metadata destination.
+    ///
+    /// Domain names are resolved once here and the resulting socket addresses
+    /// are returned for DNS pinning on the reqwest client. Loopback addresses
+    /// are permitted only when the host is an explicit loopback host
+    /// (`localhost`, a `.localhost` name, or a loopback literal) and the
+    /// explicit [`OAuth2EngineConfig::allow_loopback_http`] opt-in is set; an
+    /// arbitrary domain that merely resolves to loopback is rejected.
+    /// IPv4-mapped IPv6 addresses are classified by their IPv4 target.
+    async fn validate_endpoint(
+        &self,
+        raw: &str,
+        role: &str,
+    ) -> Result<ValidatedEndpoint, ExternalAccountError> {
+        let (url, raw_host, host, port, allow_loopback) =
+            self.validate_endpoint_syntax(raw, role)?;
+        if host.parse::<IpAddr>().is_ok() {
             return Ok(ValidatedEndpoint { url, pinned: None });
         }
         // Resolve every candidate address and reject the host if any of them
@@ -221,11 +247,9 @@ impl HttpOAuth2Engine {
                 "{role} resolves to a private, loopback or metadata address"
             )));
         }
-        // `raw_host` borrows `url`; clone the DNS-pin key before moving the URL.
-        let pinned_host = raw_host.to_owned();
         Ok(ValidatedEndpoint {
             url,
-            pinned: Some((pinned_host, addrs)),
+            pinned: Some((raw_host, addrs)),
         })
     }
 
@@ -492,8 +516,7 @@ impl HttpOAuth2Engine {
                     Some("authorization server metadata declares a different issuer".into());
                 continue;
             }
-            self.validate_endpoint(&metadata.authorization_endpoint, "authorization endpoint")
-                .await?;
+            self.validate_browser_url(&metadata.authorization_endpoint, "authorization endpoint")?;
             self.validate_endpoint(&metadata.token_endpoint, "token endpoint")
                 .await?;
             if let Some(endpoint) = metadata.revocation_endpoint.as_deref() {
@@ -663,10 +686,9 @@ impl OAuth2Engine for HttpOAuth2Engine {
         request: &OAuth2BeginRequest,
     ) -> Result<OAuth2BeginResult, ExternalAccountError> {
         let provider = &request.provider;
-        let authorization_url = self
-            .validate_endpoint(&provider.authorization_url, "authorization endpoint")
-            .await?
-            .url;
+        let client_id = require_client_id(provider)?;
+        let authorization_url =
+            self.validate_browser_url(&provider.authorization_url, "authorization endpoint")?;
         // Reuse a caller-supplied state only when it is usable; an empty one
         // would defeat CSRF protection.
         let state = match request.state.as_deref().filter(|state| !state.is_empty()) {
@@ -683,7 +705,7 @@ impl OAuth2Engine for HttpOAuth2Engine {
         {
             let mut params = url.query_pairs_mut();
             params.append_pair("response_type", "code");
-            params.append_pair("client_id", &provider.client_id);
+            params.append_pair("client_id", client_id);
             params.append_pair("redirect_uri", &request.redirect_uri);
             let scopes = if request.scopes.is_empty() {
                 &provider.default_scopes
@@ -729,6 +751,7 @@ impl OAuth2Engine for HttpOAuth2Engine {
         request: &OAuth2ExchangeRequest,
     ) -> Result<ExternalAccountGrant, ExternalAccountError> {
         let provider = &request.provider;
+        let client_id = require_client_id(provider)?;
         let token_url = self
             .validate_endpoint(&provider.token_url, "token endpoint")
             .await?;
@@ -736,7 +759,7 @@ impl OAuth2Engine for HttpOAuth2Engine {
             ("grant_type", "authorization_code".to_owned()),
             ("code", request.code.clone()),
             ("redirect_uri", request.redirect_uri.clone()),
-            ("client_id", provider.client_id.clone()),
+            ("client_id", client_id.to_owned()),
         ];
         push_client_secret(&mut form, provider);
         if provider.use_pkce {
@@ -772,13 +795,14 @@ impl OAuth2Engine for HttpOAuth2Engine {
         request: &OAuth2RefreshRequest,
     ) -> Result<ExternalAccountGrant, ExternalAccountError> {
         let provider = &request.provider;
+        let client_id = require_client_id(provider)?;
         let token_url = self
             .validate_endpoint(&provider.token_url, "token endpoint")
             .await?;
         let mut form = vec![
             ("grant_type", "refresh_token".to_owned()),
             ("refresh_token", request.refresh_token.expose().to_owned()),
-            ("client_id", provider.client_id.clone()),
+            ("client_id", client_id.to_owned()),
         ];
         push_client_secret(&mut form, provider);
         if let Some(scopes) = request.scopes.as_ref().filter(|scopes| !scopes.is_empty()) {
@@ -835,6 +859,7 @@ impl OAuth2Engine for HttpOAuth2Engine {
         request: &OAuth2RevokeRequest,
     ) -> Result<(), ExternalAccountError> {
         let provider = &request.provider;
+        let client_id = require_client_id(provider)?;
         let raw_url = provider.revocation_url.as_deref().ok_or_else(|| {
             ExternalAccountError::Invalid("provider declares no revocation_url".into())
         })?;
@@ -843,10 +868,7 @@ impl OAuth2Engine for HttpOAuth2Engine {
             .await?;
         // RFC 7009: an unknown or already revoked token is reported as 400 and
         // still counts as revoked.
-        let mut form = vec![
-            ("token", request.token.expose()),
-            ("client_id", provider.client_id.as_str()),
-        ];
+        let mut form = vec![("token", request.token.expose()), ("client_id", client_id)];
         if let Some(secret) = client_secret(provider) {
             form.push(("client_secret", secret));
         }
@@ -936,6 +958,17 @@ fn preconfigured_client(
         client_secret_expires_at: None,
         client_id_issued_at: None,
     })
+}
+
+fn require_client_id(provider: &OAuth2ProviderSpec) -> Result<&str, ExternalAccountError> {
+    let client_id = provider.client_id.trim();
+    if client_id.is_empty() {
+        return Err(ExternalAccountError::Invalid(format!(
+            "OAuth2 provider `{}` is missing client_id from the host",
+            provider.id
+        )));
+    }
+    Ok(client_id)
 }
 
 fn client_secret(provider: &OAuth2ProviderSpec) -> Option<&str> {

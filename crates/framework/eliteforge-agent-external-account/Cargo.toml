@@ -12,3 +12,4 @@ async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+zeroize = { version = "1.8", features = ["derive"] }

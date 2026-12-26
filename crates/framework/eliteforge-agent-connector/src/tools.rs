@@ -24,11 +24,11 @@ pub enum ConnectorCapability {
 impl ConnectorCapability {
     pub fn call_name(self) -> &'static str {
         match self {
-            Self::RepositoryRead => "connector_repository_read",
-            Self::TaskRead => "connector_task_read",
-            Self::TaskWrite => "connector_task_write",
-            Self::ReviewRead => "connector_review_read",
-            Self::ReviewWrite => "connector_review_write",
+            Self::RepositoryRead => "code_repo_repository_read",
+            Self::TaskRead => "code_repo_task_read",
+            Self::TaskWrite => "code_repo_task_write",
+            Self::ReviewRead => "code_repo_review_read",
+            Self::ReviewWrite => "code_repo_review_write",
         }
     }
     fn actions(self) -> &'static [&'static str] {
@@ -128,7 +128,7 @@ pub fn connector_tool_catalog() -> Vec<ToolCatalogEntry> {
         .into_iter()
         .map(|capability| ToolCatalogEntry {
             descriptor: descriptor(capability),
-            domain_code: Some("connectors".into()),
+            domain_code: Some("code_repo".into()),
             category: None,
         })
         .collect()
@@ -151,7 +151,7 @@ impl ToolProvider for ConnectorTools {
                         authority: self.authority.clone(),
                     },
                 )
-                .with_domain_code("connectors");
+                .with_domain_code("code_repo");
                 binding.parallel_safe = !capability.is_write();
                 bindings.push(binding);
             }

@@ -1,14 +1,15 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 fn default_true() -> bool {
     true
 }
 
-/// Secret material that crosses the RPC boundary as a plain string but never
-/// appears in diagnostic output. Zeroing on drop is not required.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Secret material that crosses the RPC boundary as a plain string, never
+/// appears in diagnostic output, and is zeroized from memory when dropped.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(transparent)]
 pub struct SecretValue(String);
 
@@ -22,8 +23,8 @@ impl SecretValue {
         &self.0
     }
 
-    pub fn into_exposed(self) -> String {
-        self.0
+    pub fn into_exposed(mut self) -> String {
+        std::mem::take(&mut self.0)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -80,9 +81,16 @@ pub struct OAuth2ProviderSpec {
     pub revocation_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub userinfo_url: Option<String>,
+    /// Supplied by the host at runtime (or by MCP OAuth 2.1 discovery).
+    /// Capability pack manifests must not embed client credentials.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<SecretValue>,
+    /// True when the provider requires a confidential client secret from the
+    /// host (for example Google Workspace AI Agent Web OAuth clients).
+    #[serde(default)]
+    pub client_secret_required: bool,
     #[serde(default = "default_true")]
     pub use_pkce: bool,
     #[serde(default)]

@@ -744,9 +744,16 @@ impl CapabilityPackManifest {
                     "duplicate OAuth2 provider declaration".into(),
                 ));
             }
-            if provider.client_id.trim().is_empty() {
+            if !provider.client_id.trim().is_empty() {
                 return Err(RuntimeError::Invalid(
-                    "OAuth2 provider must declare a client id".into(),
+                    "OAuth2 provider manifests must not embed clientId; credentials are supplied by the host"
+                        .into(),
+                ));
+            }
+            if provider.client_secret.is_some() {
+                return Err(RuntimeError::Invalid(
+                    "OAuth2 provider manifests must not embed clientSecret; credentials are supplied by the host"
+                        .into(),
                 ));
             }
             for url in [

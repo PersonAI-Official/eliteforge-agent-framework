@@ -353,14 +353,14 @@ backend.oauth2_engine("pack.oauth2", std::sync::Arc::new(Engine))?;
     "id": "github", "accountKind": "github", "displayName": "GitHub",
     "authorizationUrl": "https://github.com/login/oauth/authorize",
     "tokenUrl": "https://github.com/login/oauth/access_token",
-    "clientId": "<client id>", "usePkce": true, "defaultScopes": ["read:user"],
+    "clientSecretRequired": true, "usePkce": true, "defaultScopes": ["read:user"],
     "scopes": [{"id": "read:user", "name": "读取用户信息"}],
     "extraAuthParams": {"prompt": "consent"}
   }
 ]
 ```
 
-安装校验：`authorizationUrl`、`tokenUrl` 及可选的 `revocationUrl`、`userinfoUrl` 必须是 `https`，且不得携带 userinfo（拒绝 `https://user:pass@host` 这类把凭据写进 URL 的写法）；`clientId` 不能为空；`id` 与 `accountKind` 遵循能力包 ID 规则（非空、≤128、仅字母数字与 `.-_`）；`id` 不得重复。`clientSecret`、`revocationUrl`、`userinfoUrl` 可省略。引擎错误以 `ExternalAccountError` 序列化到 `RpcFault.data`，宿主侧按原变体还原。
+安装校验：`authorizationUrl`、`tokenUrl` 及可选的 `revocationUrl`、`userinfoUrl` 必须是 `https`，且不得携带 userinfo（拒绝 `https://user:pass@host` 这类把凭据写进 URL 的写法）；**禁止在 manifest 中写入 `clientId` 或 `clientSecret`**（两者统一由宿主在运行期注入，可用 `clientSecretRequired: true` 声明该提供商需要机密客户端密钥）；`id` 与 `accountKind` 遵循能力包 ID 规则（非空、≤128、仅字母数字与 `.-_`）；`id` 不得重复。`revocationUrl`、`userinfoUrl` 可省略。引擎错误以 `ExternalAccountError` 序列化到 `RpcFault.data`，宿主侧按原变体还原。
 
 ### 包侧：Host API
 
