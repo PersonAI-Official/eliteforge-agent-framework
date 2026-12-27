@@ -1,6 +1,6 @@
 # 能力包约定
 
-`manifest.json` 位于 ZIP 根目录，使用 `manifest_version: 1`。版本遵循 SemVer；模板默认 `framework: ^1.1.0`（`platform` / `runtime` / `http_tools` 等 1.1.0 字段要求这个最低版本），Rust 依赖固定到包含 1.1.0 manifest 字段的 Framework 提交 `b18622621e1303aaafa60cb83f945335b2ba5d04`。每次升级 Framework 都应重新校验生成包。模板生成的是 Tier 3 原生包；`make build` 会在归档 manifest 中写入 `platform` 与 `runtime`。
+`manifest.json` 位于 ZIP 根目录，使用 `manifest_version: 1`。版本遵循 SemVer；模板默认 `framework: ^1.1.0`（`platform` / `runtime` / `http_tools` 等 1.1.0 字段要求这个最低版本），Rust 依赖固定到包含 1.1.0 manifest 字段的 Framework 提交 `e5027f1d2245a9968a4927818a582ca380edec82`。每次升级 Framework 都应重新校验生成包。模板生成的是 Tier 3 原生包；`make build` 会在归档 manifest 中写入 `platform` 与 `runtime`。
 
 ```mermaid
 flowchart LR
