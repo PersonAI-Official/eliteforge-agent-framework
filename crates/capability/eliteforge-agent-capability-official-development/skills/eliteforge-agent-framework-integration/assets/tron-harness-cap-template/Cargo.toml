@@ -7,7 +7,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-eliteforge-agent-capability-runtime = { git = "https://gitee.com/person-ai/eliteforge-agent-framework.git", rev = "e4e53e9072160925c178f81bf7989cefb07c018f" }
+eliteforge-agent-capability-runtime = { git = "https://gitee.com/person-ai/eliteforge-agent-framework.git", rev = "b18622621e1303aaafa60cb83f945335b2ba5d04" }
 tempfile = "3"
 
 [[bin]]

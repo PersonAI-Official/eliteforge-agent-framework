@@ -1,8 +1,8 @@
 ---
 name: eliteforge-agent-framework-integration
-description: 使用 EliteForge Agent Framework 构建 Rust Agent 应用、插件、工具与能力包。新建 Tron 能力包时先调用随技能提供的生成器创建完整骨架，再填写业务内容；提供模型、上下文、Skills、MCP、OAuth2 内置引擎、三层能力包（声明式/WASM/原生）、审批、持久化、流式输出教程，以及 Tron 菜单编码与导航校验。
+description: 使用 EliteForge Agent Framework 构建 Rust Agent 应用、插件、工具与能力包。新建 Tron 能力包时先调用随技能提供的生成器创建完整骨架，再填写业务内容；提供模型、上下文、Skills、MCP、OAuth2 内置引擎、三层能力包（声明式/WASM/原生）、Tron 原生组件插槽与专属 Agent、审批、持久化、流式输出教程，以及 Tron 菜单编码与导航校验。
 metadata:
-  version: 1.7.0
+  version: 1.8.2
 ---
 
 # EliteForge Agent Framework 使用手册
@@ -24,8 +24,10 @@ metadata:
    node "<skill-dir>/assets/tron-harness-cap-template/scripts/tron-cap.mjs" create --id com.example.assistant --name "示例助手" --version 0.1.0 --out "<用户工作目录>/example-assistant"
    ```
 
-3. 生成器一次建立 `skills/`、`native/`、`ui/`、`tron/`、`mcp/`、`resources/`、`scripts/`，以及清单、Makefile 和开发说明。不分类型，不覆盖已有目录。若生成器文件缺失，说明技能资源不完整并修复分发，不能悄悄改成让模型重写模板。
-4. 读取生成项目的 `AGENTS.md`、`README.md` 和需求相关文件，填写业务工具、页面、技能、导航、MCP 配置和资源。根据实际贡献调整清单，保留完整目录结构。示例 echo 工具与页面仅是骨架，不代表任务完成。
+   生成的是带原生插槽界面的 Tier 3 原生包：`tron/surfaces.json` 声明 `page` 等插槽，`ui/client.js` 导出 `apply(ctx)` 注册组件。需要专属内部 Agent 时给命令加 `--with-agent`，会同时生成 `tron/agents.json`。
+
+3. 生成器一次建立 `skills/`、`native/`、`ui/`、`tron/`、`mcp/`、`resources/`、`scripts/`，以及清单、Makefile 和开发说明。不再生成旧的 `tron/pages.json`。不分类型，不覆盖已有目录。若生成器文件缺失，说明技能资源不完整并修复分发，不能悄悄改成让模型重写模板。
+4. 读取生成项目的 `AGENTS.md`、`README.md` 和需求相关文件，填写业务工具、插槽界面、技能、导航、MCP 配置和资源。根据实际贡献调整清单，保留完整目录结构。示例 echo 工具与概览插槽仅是骨架，不代表任务完成。
 5. 按项目命令执行 `make install`、`make lint`、`make build`；原生构建另需 Rust 2024 工具链。核对业务行为与最终 ZIP，说明未验证的安装或外部服务环节。是否写测试遵循用户要求。
 
 ```mermaid
@@ -38,6 +40,13 @@ flowchart LR
 ```
 
 模板与打包契约见[能力包约定](assets/tron-harness-cap-template/docs/pack-contract.md)。只按需读取；普通 Framework 应用仍使用下方入门程序或订单助手模板。
+
+## 1.8.0 新增能力入口
+
+- **Tron 原生组件插槽**：`tron/surfaces.json`（version 1）声明 11 个标准插槽，`ui/client.js` 是单个 ES module，`export function apply(ctx)` 后通过 `ctx.slots.register(surfaceId, Component)` 注册组件；React 复用宿主 `window.__TRON_UI_RUNTIME__.React`，不打包第二份。支持 `ctx.api.request/stream`、SSE 订阅、`ctx.chat.*`、`context.setPageContext`、`onDispose`；可选整页 `iframe` 沙箱（允许无 `action` 的普通 `<form>`）。详见[Tron 原生插槽与能力包界面声明](references/tron-surfaces.md)。
+- **能力包专属内部 Agent**：可选 `tron/agents.json`（最多 8 个、`code` 规则 `^[a-z0-9_-]{1,32}$`、最终编码 `pack-<sanitized-packId>-<code>`，包 ID 中的 `.` 等字符替换为 `-`）；不要手写最终编码，从 `ctx.packAgents[].code` 读取实际值。`isolatePackCapabilities` 默认 `true`，本包工具与技能不自动进入其他通用 Agent。详见[Tron 原生插槽与能力包界面声明](references/tron-surfaces.md#4-可选-tronagentsjson)。
+- **权限语法**：`manifest.permissions` 与 `surfaces.json.permissions` 由 crate 根 `validate_permission_entry` 统一校验（非空、≤128 字节、无空白/控制字符与 `*` 通配符；`wasm::validate_permission_entry` 旧路径已移除）。WASM 权限：`http.request`、`http.host:<bare-host>`、`variable.use:<key>`、`external_account.list` / `external_account.acquire`、`storage.read` / `storage.write`、`log.write`；界面标准权限：`tools.call`、`backend.call`、`agent.read`；宿主 RPC 权限（manifest 精确声明）：`tools.list`、`tools.invoke`、`agent.spawn_child`、`thread.create` / `thread.wait` / `thread.close`、`context.identity`、`estimator.message`、`model.invoke`、`conversation.snapshot` / `conversation.append`、`extension.invoke`、`output`、`interaction.publish` / `interaction.get`、`state.load` / `state.create` / `state.claim` / `state.commit` / `state.release` / `state.renew`。合法 `host.<segment>(.<segment>)*`（段仅小写 ASCII 字母、数字、`_`、`-`）为开放扩展命名空间，`host.*` 可随时在能力包详情页授权/撤销；已知命名空间中的未知条目或拼写错误会被拒绝，未知命名空间仍按兼容性接受。`runtime: wasm` 的 manifest 若声明 `implementations` 会在 `validate()` 阶段被拒绝。
+- **宿主侧能力插槽原语**：`CapabilityInstanceDirectory::from_services(&ServiceRegistry)` / `find_by_pack_id(&str)`、`CapabilityInstanceService::find_by_pack_id(&str)`、`invoke_tool_for_host(...)`（位于 crate 根与 `wasm::`，与 `BackendInstance::wasm_call_tool` 共用入口，复刻 fuel/epoch/内存/HttpGuardPolicy 沙箱；可用 `wasm::set_wasm_log_sink` 或 `RunContext.extensions` 覆盖单次运行日志 sink）、`PageSession::new_for_pack(instance, PageDescriptor, PageContext, grants, host)`（默认 `PageSessionOptions::for_descriptor`：空 `topics` → `AnyNonEmpty`，非空 → `DeclaredOnly`；`new_for_pack_with_options` 接受 `PageSessionOptions { topic_policy: TopicPolicy::{DeclaredOnly, AnyNonEmpty, Custom(...)}}`）。详见[三层能力包](references/capability-tiers.md#6-宿主侧能力插槽原语)。
 
 ## 1.7.0 新增能力入口
 
@@ -53,7 +62,7 @@ flowchart LR
 - `tron/navigation.json` 的 `domains[].code`、`menus[].code` 必须原样匹配 `^[A-Z0-9_]{1,64}$`：仅 ASCII 大写字母、数字和下划线，长度 1–64。禁止小写、点、连字符、空白、中文及其他符号；不能依赖导入时自动 trim 或转大写。
 - `layouts` 的键必须精确引用本包声明的领域编码，`menuCode` 必须精确引用本包声明的菜单编码；非空 `parentMenuCode` 必须引用同一布局中的 `Group` 菜单。修改编码时必须同步全部引用。
 - 领域编码和菜单编码分别在各自全局空间内唯一；不能覆盖内置、用户自建或其他包的同类编码。生成时使用稳定的包专属大写下划线前缀，包内也不得重复。正常升级保持编码稳定，不把版本号加入编码。
-- 不混淆包 ID、菜单编码与页面 ID：包 `example.page-demo` 的菜单可为 `EXAMPLE_PAGE_DEMO_OVERVIEW`，`PackPage.pageCode` 则填写本包 `tron/pages.json` 中的原始页面 ID（如 `overview`），不得改成菜单编码、URL 或手工拼上包 ID。
+- 不混淆包 ID、菜单编码与页面 ID：包 `example.page-demo` 的菜单可为 `EXAMPLE_PAGE_DEMO_OVERVIEW`，`PackPage.pageCode` 则填写本包 `tron/surfaces.json` 中某个 `page` 插槽 surface 的 `id`（如 `overview`），不得改成菜单编码、URL 或手工拼上包 ID。旧的 `tron/pages.json` 已不再解析。
 - 打包、上传或声称可安装前，必须核对最终 ZIP 中的编码、引用、资源声明与宿主校验结果。仅 JSON 可解析或 Framework 通用 ZIP 校验通过，不代表 Tron 菜单可安装。失败时先修复，不能通过删除菜单或改包 ID 绕过问题；未执行实际导入/升级时明确说明未验证。
 
 ## 1. 五个核心对象
@@ -162,6 +171,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 模型端点、多连接、Embedding、自定义模型 | [模型接入](references/models.md) | 配置、ModelRef、策略、直接调用 |
 | 自定义工具、插件、业务能力包、外部账号与 OAuth2 | [扩展开发](references/extensions.md) | 订单实现、宏、配置、服务与生命周期、默认 OAuth2 引擎、发现 API、`host.external_account.*` |
 | 三层能力包、WASM SDK、`http_tools`、MCP 声明 | [三层能力包与声明](references/capability-tiers.md) | `platform`/`runtime` 校验、Wasm 沙箱与权限、声明式 HTTP、MCP auth/elicitation/skills |
+| Tron 原生组件插槽、iframe、专属 Agent | [Tron 原生插槽与能力包界面声明](references/tron-surfaces.md) | `tron/surfaces.json` 11 个插槽、`ui/client.js` 的 `apply(ctx)`、`window.__TRON_UI_RUNTIME__`、`ctx.api`、`tron/agents.json` |
 | 文件/命令、MCP、Skills、Web/Media | [官方工具与技能](references/tools.md) | 启用代码、MCP 认证/Elicitation/Skills、Provider ID、调用参数 |
 | 系统指令、RAG、历史预算、记忆 | [上下文与存储](references/context.md) | Contributor、布局、SQLite、记忆接法 |
 | SSE、取消、问答审批、恢复 | [运行与交互](references/runtime.md) | 请求处理、状态流转、恢复与排错 |

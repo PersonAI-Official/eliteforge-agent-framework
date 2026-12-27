@@ -233,9 +233,9 @@ let builder = builder.capability_pack(selected);
 
 ZIP、包 ID、配置 schema 必须与实际发行包一致。`Signed` 验证来源，不自动授予贡献权限。可用 `contributions(CapabilityContributionSelection)` 限定插件/实现/页面/MCP/Skills；再按安装后的 ID 配置 AgentSelection。不要为了加载失败自动降成 Development。
 
-1.1.0 起安装包按 `platform` / `runtime` 分三层：`declarative`（`platform: "any"`、无 backend，仅 manifest + skills/pages）、`wasm`（`platform: "any"`、`backend.kind = "wasm"`，由启用 `wasm-runtime` feature 的 WASI Preview 2 沙箱执行）与 `native`（`platform: "<os>-<arch>"`、`backend.kind = "native"`，选中需要它的贡献时启动独立后端）。旧的不带这两个字段的 manifest 仍合法。`http_tools`、声明的 `mcp` 集合分别由宿主安装的 HTTP 声明工厂、MCP 声明工厂物化为工具；`LocalFirstCapabilityPack` 默认包含两者。字段、校验和沙箱权限见[三层能力包与 MCP 声明](capability-tiers.md)。
+1.1.0 起安装包按 `platform` / `runtime` 分三层：`declarative`（`platform: "any"`、无 backend，仅 manifest + skills/界面声明）、`wasm`（`platform: "any"`、`backend.kind = "wasm"`，由启用 `wasm-runtime` feature 的 WASI Preview 2 沙箱执行）与 `native`（`platform: "<os>-<arch>"`、`backend.kind = "native"`，选中需要它的贡献时启动独立后端）。旧的不带这两个字段的 manifest 仍合法。`http_tools`、声明的 `mcp` 集合分别由宿主安装的 HTTP 声明工厂、MCP 声明工厂物化为工具；`LocalFirstCapabilityPack` 默认包含两者。字段、校验和沙箱权限见[三层能力包与 MCP 声明](capability-tiers.md)。
 
-纯 Skills/静态资源不必有后端。页面通过受授权的宿主桥访问业务服务；不能把宿主密钥放进页面。
+纯 Skills/静态资源不必有后端。Tron 能力包界面通过 `tron/surfaces.json` 声明原生插槽或整页 iframe，经受权限约束的 `ctx.api.request/stream`（或 iframe 的 `window.tronPage`）访问白名单业务路由；不能把宿主密钥放进界面。详见 [Tron 原生插槽与能力包界面声明](tron-surfaces.md)。
 
 ```mermaid
 flowchart LR
@@ -243,12 +243,12 @@ flowchart LR
     M --> S[select 具体版本与贡献]
     S --> F[Framework 安装适配器]
     F <-->|版本化 RPC| B[包后端进程]
-    P[包页面] <-->|授权桥| H[宿主 UI]
+    P[能力包插槽界面] <-->|ctx.api / 白名单路由| H[宿主 UI]
 ```
 
 安装新版本不会修改当前 Framework。切换时构建候选 Framework、验证 Agent、排空旧执行后发布，再关闭旧 Framework。恢复任务需要旧包版本/pin 时保留它；代码回滚不自动回滚业务数据。
 
-面向 Tron 提供菜单或包页面时，必须遵守主技能的菜单编码硬约束，并读取 [Tron 导航契约](tron-navigation.md)。通用能力包校验不会替代 Tron 对大写下划线编码、布局引用及资源重名的校验。
+面向 Tron 提供菜单或插槽页面时，必须遵守主技能的菜单编码硬约束，并读取 [Tron 导航契约](tron-navigation.md) 与 [Tron 原生插槽声明](tron-surfaces.md)。通用能力包校验不会替代 Tron 对大写下划线编码、布局引用及资源重名的校验。
 
 ## 9. 可观测与界面
 

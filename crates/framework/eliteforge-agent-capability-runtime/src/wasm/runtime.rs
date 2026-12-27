@@ -3,7 +3,7 @@
 //! One [`WasmBackend`] owns a compiled `tron:capability@1.0.0` component and a
 //! wasmtime [`Store`] with WASI Preview 2, fuel, epoch interruption and a
 //! linear-memory [`StoreLimits`] cap. Guest imports are implemented by
-//! [`WasmHostState`] and are the only way a component can reach the host:
+//! `WasmHostState` and are the only way a component can reach the host:
 //!
 //! * `tron:capability/http` — guarded outbound HTTP with host-injected
 //!   credentials, allowlisted hosts, disabled redirects and SSRF blocking;
@@ -35,7 +35,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use super::{
     WASM_HTTP_MAX_RESPONSE_BYTES, WASM_HTTP_MAX_TIMEOUT_MS, WASM_LOG_MAX_MESSAGE_BYTES,
-    WASM_STORAGE_MAX_KEYS, WASM_STORAGE_MAX_VALUE_BYTES, WasmLogLevel, WasmLogRecord,
+    WASM_STORAGE_MAX_KEYS, WASM_STORAGE_MAX_VALUE_BYTES, WasmLogLevel, WasmLogRecord, WasmLogSink,
     WasmSandboxConfig, WasmToolCallResult, WasmToolDefinition,
 };
 use crate::{
@@ -110,6 +110,14 @@ impl WasmInstance {
         self.store.set_epoch_deadline(1);
         Ok(())
     }
+
+    /// Clear the per-invocation run context and wall-clock deadline so they
+    /// can never leak into the next guest call made on a cached store.
+    fn disarm(&mut self) {
+        let data = self.store.data_mut();
+        data.run = None;
+        data.deadline = None;
+    }
 }
 
 /// Which wasmtime execution budget stopped a guest call.
@@ -128,9 +136,7 @@ struct WasmRunLease<'a> {
 
 impl Drop for WasmRunLease<'_> {
     fn drop(&mut self) {
-        let data = self.instance.store.data_mut();
-        data.run = None;
-        data.deadline = None;
+        self.instance.disarm();
     }
 }
 
@@ -308,17 +314,23 @@ impl WasmBackend {
         if guard.is_none() {
             *guard = Some(self.instantiate().await?);
         }
-        let instance = guard.as_mut().expect("WASM instance initialized");
+        // Move the store out of the cache for the duration of the guest call:
+        // if this future is dropped (or the task panics) while awaiting, the
+        // possibly poisoned store is dropped with it instead of staying in
+        // `guard` for the next invocation. Only a clean guest return puts the
+        // instance back.
+        let mut instance = guard.take().expect("WASM instance initialized");
         instance.arm(&self.config.limits)?;
-        let provider = instance.bindings.tron_capability_tool_provider();
         let deadline = Duration::from_millis(self.config.limits.timeout_ms);
-        let result =
-            tokio::time::timeout(deadline, provider.call_list_tools(&mut instance.store)).await;
+        let result = {
+            let provider = instance.bindings.tron_capability_tool_provider();
+            tokio::time::timeout(deadline, provider.call_list_tools(&mut instance.store)).await
+        };
         let tools = match result {
             Err(_) => {
                 // A cancelled async call can leave the store in an undefined
-                // state; drop it so the next call gets a clean instance.
-                *guard = None;
+                // state; `instance` is dropped here so the next call gets a
+                // clean instance.
                 return Err(RuntimeError::Invalid(format!(
                     "WASM tool listing timed out after {} ms",
                     self.config.limits.timeout_ms
@@ -326,16 +338,25 @@ impl WasmBackend {
             }
             Ok(Err(error)) => {
                 // Do not reuse a store after any guest trap.
-                *guard = None;
                 return Err(self.trap_error("tool listing", &error));
             }
-            Ok(Ok(Err(error))) => {
-                return Err(RuntimeError::Invalid(format!(
-                    "WASM guest rejected tool listing: {}",
-                    redact_sensitive_text(&error, &[])
-                )));
+            Ok(Ok(result)) => {
+                // A guest-level result (success or declared error) leaves the
+                // store in a clean state; keep it for the next invocation.
+                // The per-invocation deadline belongs to this call only, so
+                // clear it before the instance returns to the cache.
+                instance.disarm();
+                *guard = Some(instance);
+                match result {
+                    Ok(tools) => tools,
+                    Err(error) => {
+                        return Err(RuntimeError::Invalid(format!(
+                            "WASM guest rejected tool listing: {}",
+                            redact_sensitive_text(&error, &[])
+                        )));
+                    }
+                }
             }
-            Ok(Ok(Ok(tools))) => tools,
         };
         if tools.len() > 256 {
             return Err(RuntimeError::Invalid(
@@ -436,13 +457,19 @@ impl WasmBackend {
             };
             *guard = Some(instance);
         }
+        // Move the store out of the cache for the duration of the guest call:
+        // if this future is dropped (or the task panics) while awaiting, the
+        // possibly poisoned store is dropped with it instead of staying in
+        // `guard` for the next invocation. Only a clean guest return puts the
+        // instance back.
+        let mut instance = guard.take().expect("WASM instance initialized");
         // The store is only borrowed inside this block. `WasmRunLease`'s Drop
         // clears the host-import `run` on every exit path (including early
-        // returns, traps and cancellation) before the guard is touched or the
-        // store is discarded.
+        // returns, traps and cancellation) before the store is discarded.
         let outcome = {
-            let instance = guard.as_mut().expect("WASM instance initialized");
-            let lease = WasmRunLease { instance };
+            let lease = WasmRunLease {
+                instance: &mut instance,
+            };
             lease.instance.store.data_mut().run = Some(run.clone());
             if let Err(error) = lease.instance.arm(&self.config.limits) {
                 return Err(ToolError::Failed(error.to_string()));
@@ -464,29 +491,33 @@ impl WasmBackend {
                 }
             }
         };
-        match outcome {
+        let outcome = match outcome {
+            WasmCallOutcome::Guest(outcome) => {
+                // A clean guest return (tool result or declared guest error)
+                // leaves the store reusable; only this path caches it again.
+                *guard = Some(instance);
+                outcome
+            }
             WasmCallOutcome::TimedOut => {
                 // An interrupted async call leaves the store in an undefined
-                // state; discard it so the next call gets a fresh instance.
-                *guard = None;
-                Err(ToolError::Indeterminate(format!(
+                // state; `instance` is dropped here so the next call gets a
+                // fresh instance.
+                return Err(ToolError::Indeterminate(format!(
                     "WASM tool `{name}` timed out after {} ms; the operation may have started",
                     self.config.limits.timeout_ms
-                )))
+                )));
             }
             WasmCallOutcome::Cancelled => {
                 // The async call was dropped mid-flight; its store state is not
                 // trustworthy and the command may already have started.
-                *guard = None;
-                Err(ToolError::Indeterminate(format!(
+                return Err(ToolError::Indeterminate(format!(
                     "WASM tool `{name}` was cancelled because the run was cancelled; the operation may have started"
-                )))
+                )));
             }
             WasmCallOutcome::Trapped { budget, message } => {
                 // Any trap (epoch/fuel/OOM/panic/unreachable/...) may have
                 // poisoned the store; never reuse it. A fresh instance is
                 // instantiated on the next invocation.
-                *guard = None;
                 let reason = match budget {
                     Some(WasmBudget::EpochTimeout) => format!(
                         "WASM tool `{name}` exceeded its {} ms wall-clock budget: {message}",
@@ -498,38 +529,38 @@ impl WasmBackend {
                     ),
                     None => format!("WASM tool `{name}` trapped: {message}"),
                 };
-                Err(ToolError::Indeterminate(reason))
+                return Err(ToolError::Indeterminate(reason));
             }
-            WasmCallOutcome::Guest(outcome) => match outcome {
-                Ok(tool_result) => {
-                    let structured = match tool_result.structured {
-                        None => None,
-                        Some(raw) => Some(serde_json::from_str::<Value>(&raw).map_err(|_| {
-                            ToolError::Failed(
-                                "WASM tool returned a malformed structured JSON payload".into(),
-                            )
-                        })?),
-                    };
-                    if tool_result.output.len() > 8 * 1024 * 1024 {
-                        return Err(ToolError::Failed(
-                            "WASM tool output exceeds the 8 MiB host limit".into(),
-                        ));
-                    }
-                    Ok(WasmToolCallResult {
-                        output: tool_result.output,
-                        structured,
-                    }
-                    .into_tool_output())
+        };
+        match outcome {
+            Ok(tool_result) => {
+                let structured = match tool_result.structured {
+                    None => None,
+                    Some(raw) => Some(serde_json::from_str::<Value>(&raw).map_err(|_| {
+                        ToolError::Failed(
+                            "WASM tool returned a malformed structured JSON payload".into(),
+                        )
+                    })?),
+                };
+                if tool_result.output.len() > 8 * 1024 * 1024 {
+                    return Err(ToolError::Failed(
+                        "WASM tool output exceeds the 8 MiB host limit".into(),
+                    ));
                 }
-                Err(error) => {
-                    let message = redact_sensitive_text(&error.message, &[]);
-                    if error.indeterminate {
-                        Err(ToolError::Indeterminate(message))
-                    } else {
-                        Err(ToolError::Failed(message))
-                    }
+                Ok(WasmToolCallResult {
+                    output: tool_result.output,
+                    structured,
                 }
-            },
+                .into_tool_output())
+            }
+            Err(error) => {
+                let message = redact_sensitive_text(&error.message, &[]);
+                if error.indeterminate {
+                    Err(ToolError::Indeterminate(message))
+                } else {
+                    Err(ToolError::Failed(message))
+                }
+            }
         }
     }
 
@@ -571,19 +602,27 @@ fn backend_config(instance: &BackendInstance) -> RuntimeResult<WasmSandboxConfig
 }
 
 async fn backend_for(instance: &BackendInstance) -> RuntimeResult<Arc<WasmBackend>> {
+    if instance.is_retired() {
+        return Err(RuntimeError::Invalid(
+            "capability instance is retired or reconfiguring".into(),
+        ));
+    }
     if !instance.has_wasm_backend() {
         return Err(RuntimeError::Invalid(
             "this capability package does not use a WASM backend".into(),
         ));
     }
     let identity = instance.identity.clone();
-    if let Some(existing) = registry()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&identity)
-        .cloned()
     {
-        return Ok(existing);
+        let map = registry().lock().unwrap_or_else(|error| error.into_inner());
+        if instance.is_retired() {
+            return Err(RuntimeError::Invalid(
+                "capability instance is retired or reconfiguring".into(),
+            ));
+        }
+        if let Some(existing) = map.get(&identity).cloned() {
+            return Ok(existing);
+        }
     }
     let manifest = &instance.pack().manifest;
     let module = manifest
@@ -596,6 +635,15 @@ async fn backend_for(instance: &BackendInstance) -> RuntimeResult<Arc<WasmBacken
     let data_dir = instance.data_directory()?;
     let backend = Arc::new(WasmBackend::new(config, &bytes, data_dir)?);
     let mut map = registry().lock().unwrap_or_else(|error| error.into_inner());
+    // Re-check under the global registry lock: a concurrent shutdown may have
+    // retired the instance while the component was being compiled. Returning
+    // here drops the fresh backend (and with it the epoch ticker) instead of
+    // inserting it into `BACKENDS` for an already-retired instance.
+    if instance.is_retired() {
+        return Err(RuntimeError::Invalid(
+            "capability instance is retired or reconfiguring".into(),
+        ));
+    }
     Ok(map
         .entry(identity)
         .or_insert_with(|| backend.clone())
@@ -603,20 +651,53 @@ async fn backend_for(instance: &BackendInstance) -> RuntimeResult<Arc<WasmBacken
 }
 
 pub async fn list_tools(instance: &BackendInstance) -> RuntimeResult<Vec<WasmToolDefinition>> {
+    // Hold a usage lease for the whole call so package removal/update cannot
+    // race with a compilation or a guest execution.
+    let _lease = instance.occupy("wasm_tool_list", "list wasm tools")?;
+    if instance.is_retired() {
+        return Err(RuntimeError::Invalid(
+            "capability instance is retired or reconfiguring".into(),
+        ));
+    }
     let backend = backend_for(instance).await?;
     backend.list_tools().await
 }
 
-pub async fn call_tool(
+/// Single WASM tool-call implementation: hold the invocation lease, apply the
+/// sandbox policy and call the guest export.
+///
+/// Both [`BackendInstance::wasm_call_tool`] and the host-facing
+/// [`invoke_tool_for_host`](crate::invoke_tool_for_host) entry funnel through
+/// here, so agent-driven and host-surface calls share the same cached store,
+/// fuel/wall-clock budgets, cancellation handling and guarded HTTP imports.
+pub(crate) async fn call_tool(
     instance: &BackendInstance,
     run: &RunContext,
     name: &str,
     arguments: Value,
 ) -> Result<ToolOutput, ToolError> {
+    let _lease = instance
+        .occupy("wasm_tool_call", name)
+        .map_err(|error| ToolError::Failed(error.to_string()))?;
+    if instance.is_retired() {
+        return Err(ToolError::Failed(
+            "capability instance is retired or reconfiguring".into(),
+        ));
+    }
     let backend = backend_for(instance)
         .await
         .map_err(|error| ToolError::Failed(error.to_string()))?;
     backend.call_tool(run, name, arguments).await
+}
+
+/// Install a run-scoped [`WasmLogSink`] override for guest `log.write` calls.
+///
+/// The sink is stored in `run.extensions` and takes precedence over the
+/// sandbox default ([`super::StderrWasmLogSink`]) for every WASM tool call
+/// made with that [`RunContext`]. This is equivalent to inserting an
+/// `Arc<dyn WasmLogSink>` into `run.extensions` directly.
+pub fn set_wasm_log_sink(run: &mut RunContext, sink: Arc<dyn WasmLogSink>) {
+    run.extensions.insert(sink);
 }
 
 /// Drop the cached sandbox for an instance (called from `BackendInstance::shutdown`).
@@ -893,6 +974,16 @@ impl bindings::tron::capability::storage::Host for WasmHostState {
 }
 
 impl WasmHostState {
+    /// Log sink for the active guest call: a run-scoped
+    /// `Arc<dyn WasmLogSink>` installed in `RunContext.extensions` overrides
+    /// the sandbox default for the lifetime of that run.
+    fn log_sink(&self) -> Arc<dyn WasmLogSink> {
+        self.run
+            .as_ref()
+            .and_then(|run| run.extensions.get::<Arc<dyn WasmLogSink>>())
+            .map(|sink| (*sink).clone())
+            .unwrap_or_else(|| self.config.log_sink.clone())
+    }
     fn require_storage_read(&self) -> Result<(), String> {
         if self.config.permissions.storage_read {
             Ok(())
@@ -992,7 +1083,7 @@ impl bindings::tron::capability::log::Host for WasmHostState {
                 .map(|(key, value)| (sanitize(&key, 128), sanitize(&value, 512)))
                 .collect(),
         };
-        self.config.log_sink.log(&entry);
+        self.log_sink().log(&entry);
         Ok(())
     }
 }

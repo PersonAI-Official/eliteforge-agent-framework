@@ -1,6 +1,6 @@
 # 能力包约定
 
-`manifest.json` 位于 ZIP 根目录，使用 `manifest_version: 1`。版本遵循 SemVer；模板默认 `framework: ^1.0.0`（可被 1.1.0 Framework 满足），Rust 依赖固定到 `e4e53e9072160925c178f81bf7989cefb07c018f`。每次升级 Framework 都应重新校验生成包。模板生成的是 Tier 3 原生包；`make build` 会在归档 manifest 中写入 `platform` 与 `runtime`。
+`manifest.json` 位于 ZIP 根目录，使用 `manifest_version: 1`。版本遵循 SemVer；模板默认 `framework: ^1.1.0`（`platform` / `runtime` / `http_tools` 等 1.1.0 字段要求这个最低版本），Rust 依赖固定到包含 1.1.0 manifest 字段的 Framework 提交 `b18622621e1303aaafa60cb83f945335b2ba5d04`。每次升级 Framework 都应重新校验生成包。模板生成的是 Tier 3 原生包；`make build` 会在归档 manifest 中写入 `platform` 与 `runtime`。
 
 ```mermaid
 flowchart LR
@@ -25,19 +25,26 @@ Framework 1.1.0 在 `manifest_version: 1` 下以可选字段加入三层能力�
 
 | 层 | `platform` | `runtime` | `backend` |
 | --- | --- | --- | --- |
-| Tier 2a 纯声明 | `"any"` | `"declarative"` | 必须省略（仅 manifest + skills + 静态 pages，可声明 `mcp`/`oauth2_providers`/`http_tools`） |
+| Tier 2a 纯声明 | `"any"` | `"declarative"` | 必须省略（仅 manifest + skills + 界面声明，可声明 `mcp`/`oauth2_providers`/`http_tools`） |
 | Tier 2b WASM 沙箱 | `"any"` | `"wasm"` | `{"kind":"wasm","module":"wasm/x.wasm","wit_version":"1.0.0","limits":{"memory_mib":64,"fuel":10000000,"timeout_ms":30000}}` |
 | Tier 3 原生 | `<os>-<arch>` | `"native"` | `{"kind":"native","executables":{...},"args":[...]}`，`executables` 非空 |
 
 - `platform` 取 `"any"` 或 `<os>-<arch>`：`os` 为 `macos`/`windows`/`linux`/`wsl`，`arch` 为 `aarch64`/`x86_64`。`platform` 与 `runtime` 必须同时出现或同时省略；两者都省略的旧 manifest 仍然合法。
 - 模板生成的 native 包在 `make build` 时才写入 `"platform": "<os>-<arch>"` 与 `"runtime": "native"`；`backend.executables` 的键是旧 `platformKey` 形式的 `<arch>-<os>`（如 `aarch64-macos`），与 `platform` 的 `<os>-<arch>` 是两个维度，不要混写。
-- 校验：`declarative` 不得有 `backend`；`wasm` 必须有 `kind: "wasm"` 的 `backend`、`module` 为安全相对路径且以 `.wasm` 结尾、`wit_version` 非空、`memory_mib` 1–256、`fuel`/`timeout_ms` 大于 0；`native` 必须有具体 `platform`、`backend` 为 native（`kind` 可省略）且 `executables` 非空。WASM 包由 `eliteforge-agent-capability-wasm-sdk` 编写为 `wasm32-wasip2` 组件，宿主必须以 `wasm-runtime` feature 编译才能执行；本模板不生成该形态。旧的 `backend` 无 `kind` 写法（如 `tron.computer-use`）继续兼容。
+- 校验：`declarative` 不得有 `backend`；`wasm` 必须有 `kind: "wasm"` 的 `backend`、`module` 为安全相对路径且以 `.wasm` 结尾、`wit_version` 非空、`memory_mib` 1–256、`fuel`/`timeout_ms` 大于 0；`native` 必须有具体 `platform`、`backend` 为 native（`kind` 可省略）且 `executables` 非空。WASM 包由 `eliteforge-agent-capability-wasm-sdk` 编写为 `wasm32-wasip2` 组件，宿主必须以 `wasm-runtime` feature 编译才能执行；本模板不生成该形态。旧的 `backend` 无 `kind` 写法（如 `tron.computer-use`）继续兼容。`make lint` 与 `make build` 按 `backend.kind` 分派：`native` 校验并编译 `native/`，`wasm` 只校验 `platform`/`runtime`/`backend.module` 与资源清单后直接归档（不需要 `native/` 目录），没有 `backend` 的声明式包只做静态校验。
 
-## 页面
+## 界面插槽
 
-页面声明写入 `tron/pages.json`，菜单写入 `tron/navigation.json`。导航类型使用 `PackPage`，`pageCode` 对应本包页面 ID。启用后在 Tron 导航领域选择本包。
+界面声明写入 `tron/surfaces.json`（version 1），菜单写入 `tron/navigation.json`。旧的 `tron/pages.json` 已移除，不再解析。生成器默认产出两个插槽：`overview`（`slot: "page"` 的原生组件）与 `topbar-action`（`slot: "topbar.action"`），并在导航中把 `PackPage.pageCode` 指向 `overview`。启用后在 Tron 导航领域选择本包。
 
-页面仅有静态 HTML/CSS 和单个 IIFE 脚本。通过 `window.tronPage.onContext` 订阅语言和外观；颜色使用宿主 `--color-*` 变量。没有父页面 DOM、令牌或任意 API 访问权。不要生成远程脚本、CDN、ES module、动态 import、表单或嵌套 iframe。资源必须是本地相对路径，每页最多 256 个文件、16 MiB。
+- `entry`：`ui/client.js`，单个 ES module；`export function apply(ctx)` 后用 `ctx.slots.register(surfaceId, Component)` 注册 `tron/surfaces.json` 中声明的 surface。React 只能来自 `window.__TRON_UI_RUNTIME__.React`，**不要打包第二份 React**，不要相对 import 或远程脚本。
+- `style`：可选 `ui/client.css`；颜色使用宿主 `--color-*` 变量。
+- 11 个插槽：`page`、`sidebar.widget`、`topbar.action`、`right-panel.tab`、`bottom-panel.tab`、`shell.overlay`、`workspace.home`、`settings.page`、`chat.composer.action`、`chat.tool-card`、`chat.message.action`。`chat.tool-card` 用 `matchTools` 匹配本包工具（`http_tools[].name` 不是工具身份，不能用于 `matchTools`）；`chat.message.action` 用 `messageRoles` / `placement`；`right-panel.tab` 用 `scopes`。
+- 界面所需权限写入 `surfaces.json.permissions`（`tools.call`、`backend.call`、`agent.read`、`host.*`），并且必须同时在 `manifest.permissions` 中声明；`host.*` 首次调用由宿主弹授权框。
+- 可选整页隔离：`mode: "iframe"` 仅用于 `page`，并声明自己的 `entry`（如 `ui/details.html`）；允许普通 `<form>`（无 `action`/`method`），仍拒绝外部提交；通过 `window.tronPage` 使用 `request`/`stream`/`context`/`setPageContext`/`openSession`/`openAssistant`。
+- 界面资源（包括 iframe 的 `entry` 与素材）必须位于 `ui/`、逐项列入 `manifest.resources`、不得越界或含符号链接；界面资源合计 ≤ 16 MiB，`entry` ≤ 4 MiB，`style` ≤ 1 MiB。
+
+可选 `tron/agents.json` 声明本包专属内部 Agent：`version: 1`，最多 8 个，`code` 匹配 `^[a-z0-9_-]{1,32}$` 且包内唯一；Tron 生成的最终全局编码是 `pack-<sanitized-packId>-<code>`（包 ID 中的 `.` 等字符替换为 `-`，超过 64 字符时截断并加哈希后缀），不要手工拼写，前端从 `ctx.packAgents[].code` 读取实际值。默认 `isolatePackCapabilities: true` 让本包工具与技能不自动进入其他通用 Agent。声明后也须列入 `manifest.resources`。
 
 ## 导航编码与升级
 
@@ -45,7 +52,7 @@ Framework 1.1.0 在 `manifest_version: 1` 下以可选字段加入三层能力�
 
 `layouts` 的键对应本包领域编码，`menuCode` 对应本包菜单编码，非空 `parentMenuCode` 指向同一布局中的 `Group`。同一布局内菜单不可重复，`position` 是非负整数，同一父节点下不能重复；深度不得超过目标 Tron 的配置。领域和菜单 `name` 均需非空 `zh-CN`、`en-US`。
 
-`PackPage.pageCode` 对应本包页面 ID，页面 ID 使用 `^[A-Za-z0-9_-]{1,64}$`，不要将菜单编码规则套到页面 ID。`Internal.pageCode` 引用宿主已有页面编码，例如 `agents.index`。声明 `tron/navigation.json` 和所需 `tron/pages.json` 到 manifest 的 `resources`，否则宿主不会读取这些声明。
+`PackPage.pageCode` 对应本包 `tron/surfaces.json` 中某个 `slot: "page"` surface 的 `id`，surface ID 使用 `^[A-Za-z0-9_-]{1,64}$`，不要将菜单编码规则套到 surface ID。能力包导航不接受 `Internal`（内置页面），也不能引用内置微件。`sidebar.widget` 微件用 `menuType: "Widget"` 声明：`pageCode` 必须原样写 `pack:<packId>/<surfaceId>`（`surfaceId` 是本包 `slot: "sidebar.widget"` 的 surface），`url` 省略或为 `null`。声明 `tron/navigation.json`、`tron/surfaces.json` 和界面资源到 manifest 的 `resources`，否则宿主不会读取这些声明。
 
 修复已发布包时保持包 ID，递增 manifest 的语义版本，重新生成 ZIP 和校验和；仅改 ZIP 文件名不算升级。若需修复旧编码，核对已安装布局与全部引用。实际导入还会检查与既有领域/菜单的归属冲突；Framework 安装器通过不代表 Tron 导航校验通过，启用后菜单展示与跳转仍需实机确认。
 
@@ -68,4 +75,4 @@ MCP 声明维护在 `mcp/servers.json`，初始为空数组；打包器将其合
 
 ## 校验边界
 
-`make lint` 检查模板约定、声明路径、技能和静态页面引用；`make build` 编译并打包。打包不会启动 Tron、联系 MCP 服务或发布文件。需要验证宿主兼容性时，在模板仓库执行 `make validate-pack PACK=/absolute/path/package.zip`，该命令调用真实 Framework 安装器并使用临时目录，不启用包。最终页面展示、授权和真实业务调用仍需在 Tron 中验收。
+`make lint` 检查模板约定、声明路径、技能、能力包的 `tron/surfaces.json` 字段、权限子集与界面资源引用；`make build` 对 `native` 包编译 sidecar 并打包，对 `wasm` 与声明式包只做静态校验后直接归档。打包不会启动 Tron、联系 MCP 服务或发布文件。需要验证宿主兼容性时，在技能的 `assets/tron-harness-cap-template` 目录执行 `cargo run --locked --bin validate-pack -- /absolute/path/package.zip`（该目录自己的 `Cargo.toml`/`Cargo.lock` 也固定到同一 Framework 提交），它调用真实 Framework 安装器并使用临时目录，不启用包。最终插槽展示、授权和真实业务调用仍需在 Tron 中验收。

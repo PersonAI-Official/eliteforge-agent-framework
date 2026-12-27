@@ -37,7 +37,7 @@ flowchart LR
 - `TEXT_MESSAGE_END` 只关闭一条消息，不等同于整轮成功。失败、取消、等待输入时保留已收正文，不伪造成功结果。
 - 将宿主错误映射为 `ChatAdapterError`，保留 code/status/details。`rejectedBeforeAdmission` 只有后端保证输入尚未保存或执行时才能设为 true，避免队列重复发送。
 - 失败运行需要可观测入口时，在终止 `RUN_ERROR` 事件上附带 `diagnostic: { traceId, href }`。`traceId` 只接受 `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`；`href` 只接受以单个 `/` 开头的同源路径，绝对 URL、`//host` 与 `javascript:` 会被丢弃。可选 `parseChatRunDiagnostic` 在适配层归一化；`HistoryRun.error` 是字符串，不包含 trace 信息。
-- 已停止的运行不算失败：历史仅 `HistoryRun.status === "Failed"` 时渲染 `HistoryRun.error` 和失败通知；`Interrupted`（用户停止）即使带 error 也只显示停止状态。`RUN_ERROR` 的 `AGENT_CANCELLED`、`AGENT_RUN_STOPPED` 与 `CANCELLED` 同属取消事件；`historyRunFailure(run)` 返回失败文案，非 `Failed` 返回空字符串，`isChatCancellationError(raw, code)` 同时识别取消代码与旧宿主取消文案。该修复当前仅在源码中，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
+- 已停止的运行不算失败：历史仅 `HistoryRun.status === "Failed"` 时渲染 `HistoryRun.error` 和失败通知；`Interrupted`（用户停止）即使带 error 也只显示停止状态。`RUN_ERROR` 的 `AGENT_CANCELLED`、`AGENT_RUN_STOPPED` 与 `CANCELLED` 同属取消事件；`historyRunFailure(run)` 返回失败文案，非 `Failed` 返回空字符串，`isChatCancellationError(raw, code)` 同时识别取消代码与旧宿主取消文案。该修复从 `1.0.0-preview.43` 起提供。
 - 问答与恢复请求的 question/option ID 要双向映射，包含 `resume[].payload.answers` 的嵌套字段；metadata 不替代后端权限检查。
 
 源码导航：`packages/chat-core/src/{types,history,a2ui,artifacts}.ts`、两端 ChatRuntimeWindow、`docs/integration-guide.md`、`docs/chat-a2ui.md`。
@@ -47,7 +47,7 @@ flowchart LR
 - 用户消息用 `ChatMessage.annotations` 保存批注（`ChatAnnotation`：`id`、`messageId`、`selectedText`、`comment`）；宿主随消息持久化，并在提交前按当前会话和用户授权确认 `messageId`。
 - Web 的 `ChatRuntimeWindow` / `ChatPanel` 支持选中正文文字后新增、编辑待发送批注：`pendingAnnotations` 与 `onPendingAnnotationsChange` 可受控；`annotationLabels`（`ChatRuntimeWindow` 通过 `config.annotationLabels` 传入）和 `formatAnnotationCount(count)` 覆盖文案。答复正文可用 `#chat-annotation-<id>` 引用批注。
 - React Native 不提供划线选择与评论编辑，只展示已有批注：`ChatPanel` / `MessageList` 用 `chatAnnotationsByMessage` 把 `annotations` 绑定到所属用户轮次，并用 `chatAnnotationAnswerMessageIds` 只在该轮最终答复末尾列出未内联引用的批注标签；用户消息显示批注计数。`annotationLabels` / `formatAnnotationCount` 是组件 props；`MessageBubble` 单独使用时接受当前轮次的 `annotations`、`annotationLabels`、`formatAnnotationCount` 与 `showAnnotationCitations`。
-- `chat-core/headless` 导出平台无关的 `chatAnnotationsByMessage`、`chatAnnotationAnswerMessageIds`、`chatAnnotationTooltip` 与 `chatAnnotationForHref`。RN 的批注展示目前仅在源码中，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
+- `chat-core/headless` 导出平台无关的 `chatAnnotationsByMessage`、`chatAnnotationAnswerMessageIds`、`chatAnnotationTooltip` 与 `chatAnnotationForHref`。RN 的批注展示从 `1.0.0-preview.43` 起提供。
 
 ## 独立 Composer
 
@@ -70,12 +70,12 @@ client.apply({ version: 'v0.9.1', createSurface: {
 这里的 `v0.9.1` 是 schema 要求的协议版本，不能改成 `1.0.0-preview.3`。展示完整内容还需后续组件与数据消息。以同版本 core 导出的 Catalog/schema 为准，不宣称支持整个官方 Basic Catalog。
 
 - 宿主解析 JSONL/SSE 字节流后，每次把一个完整消息交给 `apply`；捕获校验错误，不直接传入网络 chunk。
-- 完整消息形如 `{"version":"v0.9.1","updateComponents":{"surfaceId":"profile","components":[...]}}`；不要平铺操作字段。当前源码的 `TextField.placeholder` 支持字符串/路径绑定，不影响标签和提交值；此能力从 `1.0.0-preview.4` 开始提供，需前后端使用匹配的 Catalog。
+- 完整消息形如 `{"version":"v0.9.1","updateComponents":{"surfaceId":"profile","components":[...]}}`；不要平铺操作字段。`TextField.placeholder` 支持字符串/路径绑定，不影响标签和提交值；此能力从 `1.0.0-preview.4` 开始提供，需前后端使用匹配的 Catalog。
 - React/Vue 使用 `A2UISurface`，提供 client 和 surfaceId，并处理 `onAction(message, metadata)`（Vue 属性 `on-action`）。宿主路由业务、Agent 和审批；组件不自行请求服务。
 - `sendDataModel` 的内容位于 `metadata.a2uiClientDataModel.surfaces`。订阅返回的取消函数要释放；快照恢复使用 `exportSnapshot` / `importSnapshot`。
 - 自定义组件要同时注册 Catalog schema 与渲染器；仅加渲染函数不会绕过校验。QuestionCard / ApprovalCard 收集用户选择，审批授权仍在后端。
 - Chat 集成通过 adapter 的 A2UI 状态与 action 方法承接，避免重新实现第二套聊天渲染链。
-- `ChatA2uiSession.messages()` 生成的 `channel: "a2ui"` 消息只负责展示 Surface，通常没有 `history`。运行状态由同一 `runId` 的权威历史与当前执行事件决定；不能因这些展示消息缺少历史记录而重开已完成的运行，也不能仅凭 Surface 存在判定完成。该修复目前仅在源码中。
+- `ChatA2uiSession.messages()` 生成的 `channel: "a2ui"` 消息只负责展示 Surface，通常没有 `history`。运行状态由同一 `runId` 的权威历史与当前执行事件决定；不能因这些展示消息缺少历史记录而重开已完成的运行，也不能仅凭 Surface 存在判定完成。该修复从 `1.0.0-preview.43` 起提供。
 
 源码导航：`packages/a2ui-core/src/index.ts` 及 schemas、两端 A2UI 导出、`docs/a2ui-client.md`、`docs/chat-a2ui.md`。
 
@@ -96,7 +96,7 @@ interface ChatArtifacts {
 - React/Vue adapter 实现 `artifactAction(session, { runId, itemId, action }, signal)` 执行 `open` / `reveal` / `save`，以及 `artifactContentUrl(session, { runId, itemId, disposition })` 返回 `inline` / `attachment` URL；仅在后端支持时声明 `supportsArtifacts`。运行时预览用 `inline` URL 打开新标签页，`onArtifactPreview` 可替换。
 - React/Vue 组件 props 一致：`artifacts`、`onAction`、`onPreview`、`labels`、`locale`、`states`。RN 使用 `ArtifactList`，动作是内联按钮行；没有宿主 `onPreview` 时不显示预览，也不自行打开 URL。
 
-Web 端内联动作与失败重试的纯图标按钮（文案悬停/聚焦显示，带 `aria-label`）以及 `ApprovalCard` 不渲染左侧装饰图标的改动属当前源码，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
+Web 端内联动作与失败重试的纯图标按钮（文案悬停/聚焦显示，带 `aria-label`）以及 `ApprovalCard` 不渲染左侧装饰图标的改动自 `1.0.0-preview.43` 起提供。
 
 源码导航：`packages/chat-core/src/{artifacts,types}.ts`、`packages/chat-react/src/ChatArtifacts.tsx`、`packages/chat-vue/src/components/ChatArtifacts.vue`、`packages/chat-react-native/src/ArtifactList.tsx`、`docs/integration-guide.md`、`docs/react-native.md`。
 
@@ -200,11 +200,11 @@ React `ChatRuntimeWindow` / `ChatPanel` / `ChatWindow` 与 Vue `ChatRuntimeWindo
 
 ## 工具分组总数
 
-当前源码中，React/Vue 工具分组标题只显示已开始的工具调用总数，使用 `workRailLabels.tool.group(count)`，例如“13 个工具调用”；失败的调用也计入总数，一次批量调用计为一次。分组不再按命令、搜索、读写或其他操作分类统计，旧 `groupSummary` 回调保留类型兼容但不再调用。展开后的工具明细保持原有展示。消费方需安装包含此变更的 npm 版本后生效。
+自 `1.0.0-preview.43` 起，React/Vue 工具分组标题只显示已开始的工具调用总数，使用 `workRailLabels.tool.group(count)`，例如“13 个工具调用”；失败的调用也计入总数，一次批量调用计为一次。分组不再按命令、搜索、读写或其他操作分类统计，旧 `groupSummary` 回调保留类型兼容但不再调用。展开后的工具明细保持原有展示。
 
 ## 工作轨待办步骤（Todo List）
 
-当前源码中，`@personai/agent-ui-chat-core`（含 `@personai/agent-ui-chat-core/headless`）提供 `workTodos` 导出（`extractWorkTodosFromTimelineItems` / `extractWorkTodosFromAguiCards` / `extractWorkTodosFromHistoryMessages` / `WorkTodoSummary`），从当前轮次的待办更新工具调用（如 `todo_update`、`assistant_todo_update`、`todo_write`、`update_plan`、`update_steps` 及经 `tool_execute` 包装的调用，忽略失败调用）中提取最新待办快照：
+自 `1.0.0-preview.43` 起，`@personai/agent-ui-chat-core`（含 `@personai/agent-ui-chat-core/headless`）提供 `workTodos` 导出（`extractWorkTodosFromTimelineItems` / `extractWorkTodosFromAguiCards` / `extractWorkTodosFromHistoryMessages` / `WorkTodoSummary`），从当前轮次的待办更新工具调用（如 `todo_update`、`assistant_todo_update`、`todo_write`、`update_plan`、`update_steps` 及经 `tool_execute` 包装的调用，忽略失败调用）中提取最新待办快照：
 - 运行执行中：其他 AG-UI 卡片保持原有展示逻辑不变，工作轨最下方始终稳定展示待办列表卡片，对 `in_progress` 步骤展示旋转图标与脉冲动效。
 - 运行结束后：在每轮折叠摘要行中紧邻耗时摘要展示待办进度摘要按钮（圆环进度 + `completed/total`），点击可展开或收起步骤详情卡片。
 - 可选文案字段：`workRailLabels.todoTitle`（无障碍标题）与 `workRailLabels.todoSteps(completed, total)`（进度文案，默认按语言回退为 `X/Y 步` 或 `X/Y steps`）。React、Vue（`1.0.0-preview.36` 起）与 React Native（`1.0.0-preview.38` 起）均已支持。
@@ -215,3 +215,63 @@ React `ChatRuntimeWindow` / `ChatPanel` / `ChatWindow` 与 Vue `ChatRuntimeWindo
 - **Vue / React Native 与 React 行为一致性（`1.0.0-preview.38` 起提供）**：
   - React 为三端公共行为基准。Vue 补齐了 `ChatBubble` `processMessage`（隐藏工作轨内过程消息身份头）、`ToolCard` `labels.tool.completed/running` 与 `.ef-chat__tool-status` 移除、`ReasoningCard` / `StructuredMessageDetails` 的 `workRailLabels` 透传与空节点跳过、`AguiRunWorkRail` `presentationClosedWithoutOutcome` 停用活动状态、`AguiRunNotices` 状态图标与预算提示、`ChatRuntimeWindow` 按当前会话过滤并透传 `locale` 投影 steered 通知，以及 `ChatWindow` 完整透传 `ChatPanel` 属性。
   - React Native 的 `chat-core/headless` 与 `chat-react-native` 补齐了 `SYSTEM` 通知角色区分、`AsyncTaskNoticeNativeCard`、以及与 React 一致的 `HistoryWorkRail` / `AguiRunWorkRail` / `ToolGroupCard` / `ReasoningCard` / `WorkTodoCard` / `StructuredMessageDetails` / `WaitingRail` / `MessageList` 转录管线与 `ChatPanel` Composer 透传。
+
+## 聊天扩展挂点与草稿插入（自 1.0.0-preview.43 起）
+
+以下接口自 `1.0.0-preview.43` 的 npm 发布起提供；更早的 npm 版本不包含这些接口。使用前确认宿主安装的精确版本，并以该版本类型声明为准。
+
+```ts
+// @personai/agent-ui-chat-core
+interface ChatToolResultRenderContext {
+  toolName: string;        // 运行时工具调用名（call name）
+  toolId?: string;         // 工具描述符的规范 id；实时事件可能没有，匹配时同时看 toolName / toolId
+  toolCallId?: string;     // 事件或历史记录中保留的工具调用 id
+  args?: unknown;
+  result: string;          // 原始工具结果；调用无载荷时为空字符串
+  isError?: boolean;       // 已完成的调用是否以失败结束
+  status?: string;         // 已知执行状态，例如 "Completed" / "Failed" / "Interrupted" / "Running"
+  message?: ChatMessage;   // 已知所属消息时提供；实时 AG-UI 工作轨可能没有
+}
+interface ChatMessageAddonContext {
+  message: ChatMessage;
+  isStreaming?: boolean;
+  processMessage?: boolean;
+}
+```
+
+- **工具结果（`chat.tool-card`）**：React `ChatPanel` / `ChatRuntimeWindow` 的 `renderToolResult(context, defaultView)`；Vue 的 `#tool-result="slotProps"`（同时接受驼峰别名 `#toolResult`，两者都存在时优先 `#toolResult`；`slotProps` 含上述字段与 `defaultView`）。工具调用完成且有结果时调用，`defaultView` 是内置 `<ToolResultView value={result} locale={locale} />`（React 为 ReactNode 元素，Vue 为 VNode；`chat-react` 与 `chat-vue` 都导出 `ToolResultView`）。返回非空节点时自动显示在工具卡标题行下方，无需手动展开；未命中的工具要返回 `null`（React）或只渲染空内容（Vue），以保留 `defaultView` 对应的可展开操作详情。该回调不是组件，React 中不要在其函数体内调用 hooks，需要时返回一个组件元素。
+- **消息附加区**：React `renderMessageAddon(context)`；Vue `#message-addon="slotProps"`（别名 `#messageAddon`，两者都存在时优先 `#messageAddon`）。在每条经 `ChatBubble` 渲染的普通消息（含 `provenance.sender.kind === "SYSTEM"` 的系统通知消息）操作行之后渲染；工作过程消息、`AsyncTaskNoticeCard` 异步任务通知和用户交互回执不渲染该附加区。外层为 `.ef-chat__message-addon` 并提供 `data-message-id`。既有 `renderMessageActions(message)` / `#messageActions` 对用户、助手与 `SYSTEM` 通知消息均生效；Vue 同时接受 `#message-actions` 小写别名（两者都存在时优先 `#messageActions`）。
+- **草稿插入**：React `ChatRuntimeSubmitter`（`submitterRef`）与 Vue `ChatRuntimeWindow` 模板 ref（`ChatRuntimeSubmitter` 类型，`defineExpose`）新增 `insertDraft(text: string, mode?: "append" | "replace"): void`。`replace` 写入完整文本；`append` 保留现有草稿，在现有草稿非空且两侧都没有空白边界时以 `\n` 连接；不会发送消息。Vue 没有 `submitterRef` prop，使用 `ref<ChatRuntimeSubmitter | null>(null)` 绑定到组件 `ref`；Vue 的 `ChatRuntimeSubmitter` 仅暴露 `insertDraft`（没有 `submit`），类型从 `@personai/agent-ui-chat-vue` 导出。
+- **样式挂点**：`.ef-chat__message-addon` 与 `.ef-chat__tool-result`（`data-tool-result-view="host"`）只负责布局，复用既有 `--agent-ui-chat-*` / `--agent-ui-*` 变量，不新增主题 token；具体变量见主题 skill。
+
+```tsx
+import type { ChatRuntimeSubmitter } from "@personai/agent-ui-chat-react";
+
+const submitterRef = useRef<ChatRuntimeSubmitter>(null);
+<ChatRuntimeWindow
+  {...props}
+  submitterRef={submitterRef}
+  renderToolResult={(context, defaultView) =>
+    context.toolName === "pomodoro_start"
+      ? <PomodoroCard context={context} fallback={defaultView} />
+      : null
+  }
+  renderMessageAddon={({ message }) => <MessageDrawer message={message} />}
+/>
+submitterRef.current?.insertDraft("请总结当前番茄钟状态", "append");
+```
+
+```vue
+<ChatRuntimeWindow ref="chatRef" :adapter="adapter" :config="{ floating: false }">
+  <template #tool-result="{ toolName, args, result, defaultView }">
+    <PomodoroCard v-if="toolName === 'pomodoro_start'" :args="args" :result="result" :fallback="defaultView" />
+  </template>
+  <template #message-addon="{ message }">
+    <MessageDrawer v-if="message.role === 'ASSISTANT'" :message="message" />
+  </template>
+</ChatRuntimeWindow>
+```
+
+`PomodoroCard`、`MessageDrawer` 是示例中的宿主自定义组件。宿主可以把回调接到自己的插槽注册表（例如用 `context.toolName` / `context.toolId` 挑选卡片，用 `context.isError` / `context.status` 区分失败态）；插槽注册表属于宿主实现，不是 Agent UI 的公开 API。React 示例未命中工具时返回 `null`；Vue 示例用 `v-if` 让未命中的插槽渲染空内容，因而保留内置的可展开工具详情。
+
+源码导航：`packages/chat-core/src/types.ts`、`packages/chat-react/src/{ChatPanel,ChatRuntimeWindow,ToolResultView}.tsx`、`packages/chat-vue/src/components/{ChatPanel,ChatRuntimeWindow,ChatBubble,ToolCard}.vue`、`packages/chat-vue/src/chatExtensionSlots.ts`、`docs/integration-guide.md`。

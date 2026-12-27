@@ -2,7 +2,7 @@
 name: eliteforge-agent-ui-theme
 description: "维护 Agent UI 的 Chat、Composer、A2UI、Motion 和终端主题；用于调整公开样式变量、主题挂点、动效策略及 React/Vue 外观一致性。"
 metadata:
-  version: 1.2.14
+  version: 1.2.16
 ---
 
 # EliteForge Agent UI 主题
@@ -30,6 +30,7 @@ metadata:
 - 对话历史定位采用左边缘微点与当前轮次短竖线，不为索引增加正文或输入框留白；使用 `chat-history` 挂点及主题契约中的历史变量，同步 React/Vue 的悬停、键盘和减少动效行为。
 - 新增、删除或改名变量/挂点前检查调用方；同步相应文档与 JSON 索引，写明兼容变化。A2UI、Composer、Motion 各有独立索引，不能只更新 A2UI 清单。
 - 工作过程内的中间步骤不渲染复制/时间操作行（消息组件传 `showActions={false}`），只有最终答复保留；普通消息的操作行在精确指针设备上随悬停或键盘聚焦显示，触屏设备始终显示，隐藏时保留布局空间。
+- 聊天扩展内容区使用 `.ef-chat__message-addon`（每条经 `ChatBubble` 渲染的普通消息操作行之后，含 `SYSTEM` 通知；工作过程消息、异步任务通知与交互回执除外）与 `.ef-chat__tool-result`（工具卡标题行下方，`data-tool-result-view="host"`）作为布局挂点；只使用 `min-width: 0`、`max-width: 100%`、`align-self: stretch` 与既有间距，不新增主题变量。宿主自定义内容应复用 `--agent-ui-chat-*` / `--agent-ui-*` 变量，不依赖内部 DOM 层级。
 - 工具组中执行中的圆点使用呼吸动画，复用 `--agent-ui-motion-pulse-duration` 和 `--agent-ui-motion-pulse-easing`；系统减少动态效果时停用。
 - 保留 reduced-motion、隐藏页面及 Provider 关闭策略；不可通过组件 key 重建表单来重播动画。终端 CSS 变化后也要核对 xterm 画布颜色同步。
 

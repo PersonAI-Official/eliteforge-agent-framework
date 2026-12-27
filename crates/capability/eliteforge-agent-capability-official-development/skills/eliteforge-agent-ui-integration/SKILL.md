@@ -2,7 +2,7 @@
 name: eliteforge-agent-ui-integration
 description: "指导其他 agent 将 @personai/agent-ui-* npm 包接入 React/Vue 或浏览器应用，包括包选择、统一版本、样式、ChatAdapter、A2UI action、消息交付文件、Composer 回调和终端 transport；也用于从本地链接迁移到 npm。"
 metadata:
-  version: 1.0.36
+  version: 1.0.38
 ---
 
 # EliteForge Agent UI 对接
@@ -18,7 +18,7 @@ metadata:
 ## 工作流程
 
 1. 检查宿主框架、构建工具、已有 UI/设计系统、所需功能及已安装包。按[包与安装](references/packages.md)选择所需包，核对目标版本的 `exports`、`peerDependencies` 和类型声明。源码分支中的新 API 不代表已在 npm 发布。
-2. 通过公共 npm 安装同一个明确版本的全部 Agent UI 依赖，并更新锁文件。已发布的最近基线版本为 `1.0.0-preview.41`（若某功能标注为当前源码能力，消费方需等待或安装包含对应修复的发布版本）；`latest` 是可移动标签，当前 `@personai/agent-ui-chat-react` 的 `latest` 仍是 `1.0.0-preview.39`、`next` 才是 `1.0.0-preview.41`。不要假设 `latest` 指向最新构建，以 `npm view ... dist-tags` 的实际结果和精确版本为准。用户另定版本时先核对该版本元数据。
+2. 通过公共 npm 安装同一个明确版本的全部 Agent UI 依赖，并更新锁文件。当前已发布的基线版本为 `1.0.0-preview.43`，本文标注“自 `1.0.0-preview.43` 起”的接口以该版本为准；`latest` / `next` 都是可移动标签，不要假设它们指向该版本，以 `npm view ... dist-tags` 的实际结果和精确版本为准。用户另定版本时先核对该版本元数据。
 3. 显式导入对应样式；评估全局主题对宿主的影响。只通过公开导出、属性、插槽、CSS 变量和主题挂点扩展。
 4. 按所需模块读取[宿主运行契约](references/host-contracts.md)，实现 adapter/transport/回调。先用 mock 验证 UI 可以，但交付时必须区分 mock 与真实后端的验证结果。
 5. 运行宿主已有类型检查、构建及相关检查，检查浏览器真实交互和资源释放。仅在用户要求时新增测试代码。
@@ -31,11 +31,12 @@ metadata:
 - `ChatRuntimeWindow` 管理会话与运行状态；宿主完全控制状态时使用 `ChatPanel`，浮窗使用 `ChatWindow`。只需输入区时选择独立 `Composer`，无需引入聊天运行时。
 - 不把宿主实体直接强转成公共类型；保留稳定 ID、错误代码、AbortSignal 和运行身份。断开流观察不等于停止 Agent，停止必须走后端 `stopRun`。
 - 运行失败通知可显示宿主诊断：在终止 `RUN_ERROR` 事件上附带 `diagnostic: { traceId, href }`，chat-core 校验后带到 `runError` notice；`href` 必须是同源绝对路径。React/Vue 用 `workRailLabels.notices.traceId(traceId)` / `viewTrace` 翻译，React 可用 `renderRunNoticeExtra(notice)` 追加内容。诊断来自事件，`HistoryRun` 不携带 trace，刷新后的入口需宿主自行提供。
-- 失败通知只来自真正失败的运行：历史里仅 `HistoryRun.status === "Failed"` 的 `error` 会生成失败通知与错误详情；手动停止的运行（`Interrupted`，或 `AGENT_CANCELLED` / `AGENT_RUN_STOPPED` / `CANCELLED` 的 `RUN_ERROR`）显示停止状态，不算运行失败。`historyRunFailure(run)` 与 `isChatCancellationError(raw, code)` 可供宿主复用同一判断。该修复当前仅在源码中，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
+- 失败通知只来自真正失败的运行：历史里仅 `HistoryRun.status === "Failed"` 的 `error` 会生成失败通知与错误详情；手动停止的运行（`Interrupted`，或 `AGENT_CANCELLED` / `AGENT_RUN_STOPPED` / `CANCELLED` 的 `RUN_ERROR`）显示停止状态，不算运行失败。`historyRunFailure(run)` 与 `isChatCancellationError(raw, code)` 可供宿主复用同一判断。该修复从 `1.0.0-preview.43` 起提供。
 - 消息操作行可由宿主追加按钮：React 的 `ChatPanel` / `ChatRuntimeWindow` 使用 `renderMessageActions(message)`，Vue 使用 `#messageActions="{ message }"` 作用域插槽，React Native 的 `ChatPanel` / `MessageList` / `MessageBubble` 也使用 `renderMessageActions(message)`。React/Vue 在每条非工作过程消息的复制按钮之后渲染（React Native 在气泡下方），Web 节点复用 `ef-chat__icon-button` 保持悬停与图标尺寸一致（自 `1.0.0-preview.41` 起包含）。
-- 消息批注：`ChatMessage.annotations` 保存用户所选原文与评论。React/Vue 的 `ChatRuntimeWindow` / `ChatPanel` 提供 Web 的划线选择、编辑与待发送批注（`pendingAnnotations` / `onPendingAnnotationsChange`）；React Native 的 `ChatPanel` / `MessageList` 只展示消息上已有的批注，用户消息显示批注计数，并只在所属轮次的最终答复末尾列出未内联引用（`#chat-annotation-<id>`）的批注标签。`chat-core/headless` 导出平台无关的 `chatAnnotationsByMessage`、`chatAnnotationAnswerMessageIds`、`chatAnnotationTooltip`、`chatAnnotationForHref`；`annotationLabels` 和 `formatAnnotationCount(count)` 可覆盖文案，`MessageBubble` 单独使用时传入 `annotations` 和 `showAnnotationCitations`。RN 的批注展示目前仅在源码中，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
+- 聊天扩展挂点（自 `1.0.0-preview.43` 起）：`chat-core` 导出 `ChatToolResultRenderContext`（`toolName`、`toolId?`、`toolCallId?`、`args?`、`result`、`isError?`、`status?`、`message?`）与 `ChatMessageAddonContext`（`message`、`isStreaming?`、`processMessage?`）。React `ChatPanel` / `ChatRuntimeWindow` 提供 `renderToolResult(context, defaultView)` 与 `renderMessageAddon(context)`；前者在工具完成且有结果时调用，`defaultView` 是内置 `<ToolResultView />` 元素（`chat-react` 与 `chat-vue` 都导出 `ToolResultView`），返回非空节点即自动显示在工具卡标题行下方（无需手动展开），未命中工具返回 `null` 以保留原有可展开操作详情；后者在每条经 `ChatBubble` 渲染的普通消息（含 `SYSTEM` 通知消息；工作过程消息、异步任务通知与交互回执除外）操作行之后渲染。Vue 使用 `#tool-result="{ ...context, defaultView }"`（别名 `#toolResult`，驼峰优先；`defaultView` 为 VNode）与 `#message-addon`（别名 `#messageAddon`，驼峰优先）插槽，并支持 `#message-actions` 作为 `#messageActions` 的小写别名。`ChatRuntimeSubmitter` 新增 `insertDraft(text, mode?: "append" | "replace"): void`：React 通过 `submitterRef`，Vue 的 `ChatRuntimeWindow` 通过模板 ref（`defineExpose`；Vue 的 `ChatRuntimeSubmitter` 仅暴露 `insertDraft`）调用，`append` 在现有草稿与插入文本之间没有空白边界时补 `\n`，不发送消息。详见宿主运行契约。
+- 消息批注：`ChatMessage.annotations` 保存用户所选原文与评论。React/Vue 的 `ChatRuntimeWindow` / `ChatPanel` 提供 Web 的划线选择、编辑与待发送批注（`pendingAnnotations` / `onPendingAnnotationsChange`）；React Native 的 `ChatPanel` / `MessageList` 只展示消息上已有的批注，用户消息显示批注计数，并只在所属轮次的最终答复末尾列出未内联引用（`#chat-annotation-<id>`）的批注标签。`chat-core/headless` 导出平台无关的 `chatAnnotationsByMessage`、`chatAnnotationAnswerMessageIds`、`chatAnnotationTooltip`、`chatAnnotationForHref`；`annotationLabels` 和 `formatAnnotationCount(count)` 可覆盖文案，`MessageBubble` 单独使用时传入 `annotations` 和 `showAnnotationCitations`。RN 的批注展示自 `1.0.0-preview.43` 起提供。
 - A2UI 的协议 `version` / Catalog ID 与 npm 包版本不同；协议字段必须符合包内 schema，不得替换成 npm 版本号。A2UI 不自动发送网络请求或恢复审批。
-- 交付文件走 `ChatMessage.artifacts`（`version: "v1"` 的扁平 `items`），UI 不接收文件路径或 `source`。React/Vue adapter 实现 `artifactAction` / `artifactContentUrl` 并可按需声明 `supportsArtifacts`；`actions` 是权威列表，前两个动作以内联纯图标按钮展示（首个为主按钮，悬停或键盘聚焦时显示文案，其余动作进入保留文字的溢出菜单）；未知版本、畸形载荷或空 `items` 不渲染。RN 使用 `ArtifactList`，预览只能由宿主提供；状态用 `artifactStates` 表达，失败重试重复上次动作。Web 端纯图标按钮与 tooltip 样式属当前源码，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
+- 交付文件走 `ChatMessage.artifacts`（`version: "v1"` 的扁平 `items`），UI 不接收文件路径或 `source`。React/Vue adapter 实现 `artifactAction` / `artifactContentUrl` 并可按需声明 `supportsArtifacts`；`actions` 是权威列表，前两个动作以内联纯图标按钮展示（首个为主按钮，悬停或键盘聚焦时显示文案，其余动作进入保留文字的溢出菜单）；未知版本、畸形载荷或空 `items` 不渲染。RN 使用 `ArtifactList`，预览只能由宿主提供；状态用 `artifactStates` 表达，失败重试重复上次动作。Web 端纯图标按钮与 tooltip 样式自 `1.0.0-preview.43` 起提供。
 - A2UI 每条消息包含 `version` 和一个操作，`surfaceId`、`components` 放在操作对象内。`1.0.0-preview.4` 支持 `TextField.placeholder` 字符串/路径绑定；启用时必须核对前后端 Catalog 和渲染版本，不将提示作为字段值。
 - A2UI Surface 展示消息沿用所属运行的状态，不独立代表执行中。`1.0.0-preview.4` 修复 Surface 缺少历史记录导致已完成运行持续显示“工作中”的问题；验收时同时检查历史恢复与真实执行中的状态。
 - 浏览器终端通过宿主 PTY 服务工作，不在前端创建 shell。服务端凭据、模型密钥和权限判断留在服务端。

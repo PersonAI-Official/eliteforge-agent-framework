@@ -381,7 +381,7 @@ async fn read_profile(context: &BackendCallContext) -> Result<ExternalCredential
 "external_accounts": [{"accountKind": "github", "required": true, "scopes": ["read:user"]}]
 ```
 
-- 权限沿用前缀规则：`external_account.list`、`external_account.acquire` 或 `external_account.*`，未声明返回 `host capability not declared`。
+- 权限必须逐项声明 `external_account.list` 或 `external_account.acquire`，未声明返回 `host capability not declared`。manifest 校验会拒绝 `external_account.*` 等通配符，以及空白、大小写拼写错误。
 - `list` 与 `acquire` 的 `accountKind` 都必须与 `external_accounts` 中某项精确相等（`required=false` 的条目同样算已声明），`list` 不能用来枚举未声明的账号类型；`acquire` 的 `scopes` 必须是该条目 `scopes` 的子集。越界时 Host 不调用 broker，返回 typed `RpcFault`（`code` `-32001`，`data` 为 `{"kind":"forbidden"}`），sidecar 经 `BackendCallContext` 还原为 `ExternalAccountError::Forbidden`。
 - `external_accounts[].accountKind` 非空且不重复；`required=true`（默认）时至少声明一个 scope，`required=false` 可为空。
 - broker 失败时 `ExternalAccountError` 从 `RpcFault.data` 还原为具体变体，例如 `Forbidden`、`NotConnected`、`InsufficientScopes{missing_scopes}`、`ReauthorizationRequired`；仅拿到 `bearer_token.expose()` 向 provider 发请求，不写日志、不持久化。

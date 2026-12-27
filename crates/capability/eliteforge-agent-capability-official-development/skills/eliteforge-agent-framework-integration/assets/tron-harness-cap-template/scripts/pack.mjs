@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { archive } from './archive.mjs';
 
@@ -45,8 +46,50 @@ export function run(command, args, cwd, capture = false) {
   if (result.status !== 0) throw new Error(`${command} 执行失败（${result.status ?? result.signal}）`);
   return result.stdout;
 }
-function checkNavigation(navigation, pageIds) {
+
+/**
+ * Mirror Tron's `http_declaration_call_name`: derive the runtime call name from
+ * `callName` (when non-empty) or the declaration `id`. `http_tools[].name` is
+ * display metadata and is NOT a valid matchTools identity.
+ */
+function httpToolCallName(declaration) {
+  // The Rust struct uses camelCase with a snake_case `call_name` alias; accept
+  // either spelling in raw JSON.
+  const declared = typeof declaration?.callName === 'string' ? declaration.callName : declaration?.call_name;
+  const raw = typeof declared === 'string' && declared.trim() ? declared : declaration?.id;
+  if (typeof raw !== 'string') return null;
+  const safe = [...raw].map(ch => /^[A-Za-z0-9_-]$/.test(ch) ? ch : '_').join('');
+  if (safe && safe.length <= 64) return safe;
+  return `http_tool_${createHash('sha256').update(raw).digest('hex').slice(0, 16)}`;
+}
+
+/** Mirror Tron's runtime tool token sanitizer: keep ASCII alnum, `_` and `-`. */
+function sanitizeToolToken(value) {
+  return [...value].map(ch => /^[A-Za-z0-9_-]$/.test(ch) ? ch : '_').join('');
+}
+
+function isHttpUrl(value) {
+  return typeof value === 'string' && (value.startsWith('http://') || value.startsWith('https://'));
+}
+
+/**
+ * Classify the manifest backend so checks and build steps can dispatch through
+ * `BACKEND_HANDLERS` instead of branching on `manifest.backend` truthiness.
+ * Legacy native manifests omit `kind`; a missing backend means no executable
+ * backend (`none`). Adding a backend kind only adds one table entry.
+ */
+export function backendKind(manifest) {
+  if (!manifest.backend) return 'none';
+  const kind = manifest.backend.kind;
+  if (kind === undefined || kind === null || kind === 'native') return 'native';
+  if (kind === 'wasm') return 'wasm';
+  throw new Error(`未知的 backend.kind：${kind}`);
+}
+
+function checkNavigation(navigation, pageIds, widgetIds, packId) {
+  if (navigation.version !== 1) throw new Error('导航声明版本必须为 1');
   const domains = new Set(), menus = new Map();
+  const menuTypes = new Set(['Group', 'PackPage', 'ExternalLink', 'Widget']);
   for (const [kind, entries] of [['domains', navigation.domains], ['menus', navigation.menus]]) {
     if (!Array.isArray(entries)) throw new Error(`navigation.${kind} 必须是数组`);
     for (const entry of entries) {
@@ -54,10 +97,32 @@ function checkNavigation(navigation, pageIds) {
       if (typeof entry.code !== 'string' || !/^[A-Z0-9_]{1,64}$/.test(entry.code) || codes.has(entry.code)) throw new Error(`导航编码非法或重复：${entry.code}`);
       for (const locale of ['zh-CN', 'en-US']) if (typeof entry.name?.[locale] !== 'string' || !entry.name[locale].trim()) throw new Error(`导航名称缺少 ${locale}：${entry.code}`);
       if (kind === 'domains') domains.add(entry.code);
-      else menus.set(entry.code, entry);
+      else {
+        if (!menuTypes.has(entry.menuType)) throw new Error(`导航菜单类型非法：${entry.code}（${entry.menuType}）`);
+        menus.set(entry.code, entry);
+      }
     }
   }
-  for (const menu of menus.values()) if (menu.menuType === 'PackPage' && !pageIds.has(menu.pageCode)) throw new Error(`菜单引用未知页面：${menu.pageCode}`);
+  for (const menu of menus.values()) {
+    if (menu.menuType === 'Group') {
+      if (menu.pageCode != null || menu.url != null) throw new Error(`Group 菜单不能填写 pageCode 或 url：${menu.code}`);
+      continue;
+    }
+    if (menu.menuType === 'PackPage') {
+      if (menu.url != null || typeof menu.pageCode !== 'string' || !pageIds.has(menu.pageCode)) throw new Error(`PackPage 菜单引用未知页面：${menu.pageCode}`);
+      continue;
+    }
+    if (menu.menuType === 'ExternalLink') {
+      if (menu.pageCode != null || !isHttpUrl(menu.url)) throw new Error(`ExternalLink 菜单必须填写 http(s) URL：${menu.code}`);
+      continue;
+    }
+    // Widget：能力包只能引用自己 sidebar.widget 插槽的 pack:<packId>/<surfaceId>。
+    // 内置微件（chat.projects / chat.directories / chat.recents）与跨包引用均拒绝。
+    const prefix = `pack:${packId}/`;
+    if (menu.url != null || typeof menu.pageCode !== 'string' || !menu.pageCode.startsWith(prefix)) throw new Error(`Widget 菜单必须使用 pack:${packId}/<surfaceId>：${menu.code}`);
+    const widgetId = menu.pageCode.slice(prefix.length);
+    if (!widgetId || widgetId.includes('/') || !widgetIds.has(widgetId)) throw new Error(`Widget 菜单引用未知的 sidebar.widget surface：${menu.pageCode}`);
+  }
   if (!navigation.layouts || Array.isArray(navigation.layouts) || typeof navigation.layouts !== 'object') throw new Error('navigation.layouts 必须是对象');
   for (const [domain, layout] of Object.entries(navigation.layouts)) {
     if (!domains.has(domain) || !Array.isArray(layout)) throw new Error(`布局领域不存在或布局格式错误：${domain}`);
@@ -81,13 +146,230 @@ function checkNavigation(navigation, pageIds) {
     }
   }
 }
+
+/** Validate `tron/agents.json` when the pack declares dedicated agents. */
+function checkAgents(root, files) {
+  if (!fs.existsSync(path.join(root, 'tron/agents.json'))) return;
+  if (!files.has('tron/agents.json')) throw new Error('tron/agents.json 必须列入 resources');
+  if (files.get('tron/agents.json').length > 256 * 1024) throw new Error('tron/agents.json 不得超过 256 KiB');
+  const agents = readJson(root, 'tron/agents.json');
+  if (!agents || typeof agents !== 'object' || Array.isArray(agents)) throw new Error('tron/agents.json 必须是对象');
+  for (const key of Object.keys(agents)) if (!['version', 'isolatePackCapabilities', 'agents'].includes(key)) throw new Error(`tron/agents.json 存在未知字段：${key}`);
+  const agentList = agents.agents === undefined ? [] : agents.agents;
+  if (agents.version !== 1 || !Array.isArray(agentList) || agentList.length > 8) throw new Error('agents 声明版本或数量不符合约定');
+  if (agents.isolatePackCapabilities !== undefined && typeof agents.isolatePackCapabilities !== 'boolean') throw new Error('isolatePackCapabilities 必须是布尔值');
+  const codes = new Set();
+  const agentFields = new Set(['code', 'name', 'description', 'rolePrompt', 'groupName', 'bindPackTools', 'bindPackMcp', 'bindPackSkills']);
+  const checkLocalizedText = (value, limit, label) => {
+    if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} 缺失或为空`);
+    if ([...value.trim()].length > limit) throw new Error(`${label} 超过 ${limit} 个字符`);
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(value)) throw new Error(`${label} 不能包含控制字符`);
+  };
+  for (const agent of agentList) {
+    if (!agent || typeof agent !== 'object' || Array.isArray(agent)) throw new Error('专属 Agent 声明必须是对象');
+    for (const key of Object.keys(agent)) if (!agentFields.has(key)) throw new Error(`专属 Agent 存在未知字段：${key}`);
+    if (typeof agent?.code !== 'string' || !/^[a-z0-9_-]{1,32}$/.test(agent.code) || codes.has(agent.code)) throw new Error('专属 Agent code 非法或重复');
+    codes.add(agent.code);
+    if (!agent.name || typeof agent.name !== 'object' || Array.isArray(agent.name)) throw new Error(`专属 Agent ${agent.code} 缺少名称对象`);
+    for (const [locale, text] of Object.entries(agent.name)) if (typeof text !== 'string') throw new Error(`专属 Agent ${agent.code} 的 ${locale} 名称必须是字符串`);
+    for (const locale of ['zh-CN', 'en-US']) checkLocalizedText(agent.name[locale], 100, `专属 Agent ${agent.code} 的 ${locale} 名称`);
+    if (agent.description !== undefined) {
+      if (!agent.description || typeof agent.description !== 'object' || Array.isArray(agent.description)) throw new Error(`专属 Agent ${agent.code} 的 description 必须是对象`);
+      for (const [locale, text] of Object.entries(agent.description)) if (typeof text !== 'string') throw new Error(`专属 Agent ${agent.code} 的 ${locale} 描述必须是字符串`);
+      if (Object.keys(agent.description).length) {
+        for (const locale of ['zh-CN', 'en-US']) checkLocalizedText(agent.description[locale], 200, `专属 Agent ${agent.code} 的 ${locale} 描述`);
+      }
+    }
+    if (typeof agent.rolePrompt !== 'string' || !agent.rolePrompt.trim()) throw new Error(`专属 Agent ${agent.code} 缺少 rolePrompt`);
+    if (Buffer.byteLength(agent.rolePrompt, 'utf8') > 65536) throw new Error(`专属 Agent ${agent.code} 的 rolePrompt 超过 65536 字节`);
+    if (agent.groupName !== undefined && agent.groupName !== null) {
+      if (typeof agent.groupName !== 'string' || [...agent.groupName.trim()].length > 60 || /[\u0000-\u001f\u007f-\u009f]/.test(agent.groupName.trim())) throw new Error(`专属 Agent ${agent.code} 的 groupName 必须是不超过 60 个字符的单行文本`);
+    }
+    for (const field of ['bindPackTools', 'bindPackMcp', 'bindPackSkills']) if (agent[field] !== undefined && typeof agent[field] !== 'boolean') throw new Error(`专属 Agent ${agent.code} 的 ${field} 必须是布尔值`);
+  }
+}
+
+/** Validate `tron/surfaces.json` and return the page/widget surface ids. */
+function checkSurfaces(root, files, manifest, kind) {
+  const surfaces = readJson(root, 'tron/surfaces.json');
+  if (!files.has('tron/surfaces.json')) throw new Error('tron/surfaces.json 必须列入 resources');
+  if (surfaces.version !== 1 || !Array.isArray(surfaces.surfaces) || surfaces.surfaces.length > 32) throw new Error('插槽声明版本或数量不符合约定');
+  const slots = new Set(['page', 'sidebar.widget', 'topbar.action', 'right-panel.tab', 'bottom-panel.tab', 'shell.overlay', 'workspace.home', 'settings.page', 'chat.composer.action', 'chat.tool-card', 'chat.message.action']);
+  const scopes = new Set(['global', 'chat', 'topic', 'task']);
+  const messageRoles = new Set(['user', 'assistant']);
+  const surfaceIds = new Set();
+  const pageIds = new Set();
+  const widgetIds = new Set();
+  let hasNativeSurface = false;
+  for (const surface of surfaces.surfaces) {
+    if (!surface || typeof surface !== 'object' || Array.isArray(surface)) throw new Error('surface 必须是对象');
+    if (typeof surface.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(surface.id) || surfaceIds.has(surface.id)) throw new Error('surface ID 非法或重复');
+    surfaceIds.add(surface.id);
+    if (!slots.has(surface.slot)) throw new Error(`surface ${surface.id} 的 slot 非法：${surface.slot}`);
+    for (const locale of ['zh-CN', 'en-US']) if (typeof surface.title?.[locale] !== 'string' || !surface.title[locale].trim()) throw new Error(`surface ${surface.id} 缺少非空 ${locale} 标题`);
+    if (surface.icon !== undefined && surface.icon !== null && (typeof surface.icon !== 'string' || !surface.icon.trim())) throw new Error(`surface ${surface.id} 的 icon 必须是非空字符串`);
+    const mode = surface.mode === undefined ? 'native' : surface.mode;
+    if (!['native', 'iframe'].includes(mode)) throw new Error(`surface ${surface.id} 的 mode 只支持 native 或 iframe`);
+    if (mode === 'iframe' && surface.slot !== 'page') throw new Error(`surface ${surface.id}: iframe 只能用于 page 插槽`);
+    if (surface.slot === 'page') pageIds.add(surface.id);
+    if (surface.slot === 'sidebar.widget') widgetIds.add(surface.id);
+    if (mode === 'iframe') {
+      if (typeof surface.entry !== 'string' || !surface.entry) throw new Error(`iframe surface ${surface.id} 必须声明自己的 entry`);
+      if (!surface.entry.endsWith('.html')) throw new Error(`iframe surface ${surface.id} 的 entry 必须是以 .html 结尾的 HTML 文件`);
+      if (!surface.entry.startsWith('ui/')) throw new Error(`iframe surface ${surface.id} 的 entry 必须位于 ui/ 下`);
+      safeFile(root, surface.entry);
+      if (!files.has(surface.entry)) throw new Error(`iframe 入口必须列入 resources：${surface.entry}`);
+    } else {
+      if (surface.entry !== undefined && surface.entry !== null) throw new Error(`native surface ${surface.id} 不能声明 entry（entry 仅用于 iframe）`);
+      hasNativeSurface = true;
+    }
+    if (surface.order !== undefined && !Number.isSafeInteger(surface.order)) throw new Error(`surface ${surface.id} 的 order 必须是整数`);
+    if (surface.keepAlive !== undefined && typeof surface.keepAlive !== 'boolean') throw new Error(`surface ${surface.id} 的 keepAlive 必须是布尔值`);
+    if (surface.placement !== undefined && !['actions', 'addon'].includes(surface.placement)) throw new Error(`surface ${surface.id} 的 placement 只支持 actions 或 addon`);
+    if (surface.scopes !== undefined && (!Array.isArray(surface.scopes) || surface.scopes.some(value => !scopes.has(value)))) throw new Error(`surface ${surface.id} 的 scopes 只能是 global/chat/topic/task`);
+    if (surface.matchTools !== undefined) {
+      if (surface.slot !== 'chat.tool-card') throw new Error(`surface ${surface.id}: matchTools 只能用于 chat.tool-card`);
+      if (!Array.isArray(surface.matchTools) || !surface.matchTools.length || surface.matchTools.some(value => typeof value !== 'string' || !value.trim())) throw new Error(`surface ${surface.id} 的 matchTools 必须是非空字符串数组`);
+    }
+    if (surface.messageRoles !== undefined) {
+      if (surface.slot !== 'chat.message.action') throw new Error(`surface ${surface.id}: messageRoles 只能用于 chat.message.action`);
+      if (!Array.isArray(surface.messageRoles) || !surface.messageRoles.length || surface.messageRoles.some(value => !messageRoles.has(value))) throw new Error(`surface ${surface.id} 的 messageRoles 只能是 user/assistant`);
+    }
+  }
+  // Tron 允许省略 permissions（等价于空数组），但会拒绝重复项。
+  if (surfaces.permissions !== undefined && !Array.isArray(surfaces.permissions)) throw new Error('surfaces.permissions 必须是字符串数组');
+  const declaredPermissions = new Set((manifest.permissions ?? []).map(value => typeof value === 'string' ? value.trim() : value));
+  const seenPermissions = new Set();
+  for (const raw of surfaces.permissions ?? []) {
+    if (typeof raw !== 'string' || !raw.trim()) throw new Error('surfaces.permissions 的每一项都必须是非空字符串');
+    const permission = raw.trim();
+    if (permission.length > 128 || !/^(?:tools\.call|backend\.call|agent\.read|host\.[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)$/.test(permission)) throw new Error(`未知的界面权限：${permission}`);
+    if (seenPermissions.has(permission)) throw new Error(`surfaces.permissions 存在重复权限：${permission}`);
+    seenPermissions.add(permission);
+    if (!declaredPermissions.has(permission)) throw new Error(`surfaces.permissions 中的 ${permission} 必须同时列入 manifest.permissions`);
+  }
+  if (hasNativeSurface || (surfaces.entry !== undefined && surfaces.entry !== null)) {
+    if (typeof surfaces.entry !== 'string' || !surfaces.entry.endsWith('.js')) throw new Error('原生插槽需要以 .js 结尾的顶层 entry');
+    if (!surfaces.entry.startsWith('ui/')) throw new Error('原生入口必须位于 ui/ 下');
+    safeFile(root, surfaces.entry);
+    if (!files.has(surfaces.entry)) throw new Error(`原生入口必须列入 resources：${surfaces.entry}`);
+    if (files.get(surfaces.entry).length > 4 * 1024 * 1024) throw new Error('原生入口不得超过 4 MiB');
+  }
+  if (surfaces.style !== undefined && surfaces.style !== null) {
+    if (typeof surfaces.style !== 'string' || !surfaces.style.endsWith('.css')) throw new Error('style 必须是以 .css 结尾的路径');
+    if (!surfaces.style.startsWith('ui/')) throw new Error('style 必须位于 ui/ 下');
+    safeFile(root, surfaces.style);
+    if (!files.has(surfaces.style)) throw new Error(`style 必须列入 resources：${surfaces.style}`);
+    if (files.get(surfaces.style).length > 1024 * 1024) throw new Error('style 不得超过 1 MiB');
+  }
+  const assetFiles = [...files].filter(([name]) => name.startsWith('ui/'));
+  if (assetFiles.reduce((total, [, data]) => total + data.length, 0) > 16 * 1024 * 1024) throw new Error('界面静态资源总计不得超过 16 MiB');
+  // matchTools ownership: mirror Tron's `surface_tool_name_owned`. Native
+  // catalogs only appear in manifest.tools after `make build`, so a native
+  // backend's runtime tool names cannot be proven before the build.
+  const ownedTools = new Set();
+  for (const entry of manifest.tools ?? []) {
+    if (typeof entry?.descriptor?.id === 'string') ownedTools.add(entry.descriptor.id);
+    if (typeof entry?.descriptor?.call_name === 'string') ownedTools.add(entry.descriptor.call_name);
+  }
+  for (const tool of manifest.http_tools ?? []) {
+    if (typeof tool?.id === 'string') ownedTools.add(tool.id);
+    const callName = httpToolCallName(tool);
+    if (callName) ownedTools.add(callName);
+  }
+  const ownedToolPrefixes = [];
+  for (const server of manifest.mcp ?? []) {
+    if (typeof server?.id !== 'string' || !server.id) continue;
+    const prefix = `mcp_${sanitizeToolToken(server.id)}_`;
+    ownedToolPrefixes.push(prefix, `tron.${prefix}`);
+  }
+  const toolOwned = name => {
+    if (ownedTools.has(name)) return true;
+    if (ownedToolPrefixes.some(prefix => name.startsWith(prefix) && /^[A-Za-z0-9_-]+$/.test(name.slice(prefix.length)))) return true;
+    if (kind === 'wasm') {
+      const wasmPrefix = `${manifest.id}__`;
+      if (name.startsWith(wasmPrefix)) {
+        const rest = name.slice(wasmPrefix.length);
+        if (rest && /^[A-Za-z0-9_.-]+$/.test(rest)) return true;
+      }
+      const wasmPathPrefix = `wasm/${manifest.id}/`;
+      if (name.startsWith(wasmPathPrefix) && name.length > wasmPathPrefix.length) return true;
+    }
+    return false;
+  };
+  if (kind !== 'native') for (const surface of surfaces.surfaces) for (const tool of surface.matchTools ?? []) if (!toolOwned(tool)) throw new Error(`surface ${surface.id} 的 matchTools 引用不属于本包的工具：${tool}`);
+  return { pageIds, widgetIds };
+}
+
+/**
+ * Per-backend static checks and build steps. `backendKind(manifest)` selects
+ * one entry; `none` (declarative) and `wasm` only validate, while `native`
+ * additionally compiles the sidecar and stamps its platform into the archive
+ * manifest. `build` returns the archive filename suffix.
+ */
+const BACKEND_HANDLERS = {
+  native: {
+    check(root, manifest) {
+      const cargo = fs.readFileSync(safeFile(root, 'native/Cargo.toml'), 'utf8');
+      if (cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1] !== manifest.version) throw new Error('native/Cargo.toml 与 manifest.json 版本不一致');
+      safeFile(root, 'native/src/main.rs');
+      if (!manifest.implementations?.length) throw new Error('原生入口需要 implementations');
+    },
+    build(root, manifest, files) {
+      const cwd = path.join(root, 'native');
+      if (!fs.existsSync(path.join(cwd, 'Cargo.lock'))) run('cargo', ['generate-lockfile'], cwd);
+      const target = run('rustc', ['-vV'], cwd, true).match(/^host: (.+)$/m)?.[1];
+      if (!target) throw new Error('无法读取 rustc host');
+      const output = run('cargo', ['build', '--locked', '--release', '--target', target, '--message-format=json-render-diagnostics'], cwd, true);
+      const artifact = output.split('\n').filter(Boolean).map(line => JSON.parse(line)).findLast(message => message.reason === 'compiler-artifact' && message.target?.name === 'capability-backend' && message.executable)?.executable;
+      if (!artifact) throw new Error('Cargo 未返回 capability-backend 程序');
+      const os = { darwin: 'macos', linux: 'linux', win32: 'windows' }[process.platform];
+      const arch = { arm64: 'aarch64', x64: 'x86_64' }[process.arch];
+      if (!os || !arch || !target.startsWith(arch) || (os === 'windows' ? !target.includes('windows') : os === 'macos' ? !target.includes('darwin') : !target.includes('linux'))) throw new Error('Rust host 与 Node 平台不匹配，请在目标平台原生构建');
+      const executable = `bin/backend${os === 'windows' ? '.exe' : ''}`;
+      // The generated template is a Tier 3 native pack. Stamp the concrete
+      // platform and runtime into the archived manifest; the source manifest may
+      // stay legacy (platform/runtime omitted) and still passes lint before build.
+      manifest.platform = `${os}-${arch}`;
+      manifest.runtime = 'native';
+      manifest.backend.executables = { [`${arch}-${os}`]: executable };
+      manifest.tools = JSON.parse(run(artifact, ['catalog'], root, true));
+      if (!Array.isArray(manifest.tools)) throw new Error('catalog 必须返回工具数组');
+      files.set(executable, fs.readFileSync(artifact));
+      return `${os}-${arch}`;
+    },
+  },
+  wasm: {
+    check(root, manifest, files) {
+      if (manifest.platform !== 'any' || manifest.runtime !== 'wasm') throw new Error('WASM 能力包必须声明 platform: "any" 与 runtime: "wasm"');
+      if (manifest.implementations?.length) throw new Error('WASM 能力包不能声明 implementations');
+      const module = manifest.backend.module;
+      if (typeof module !== 'string' || !module.endsWith('.wasm')) throw new Error('WASM 能力包的 backend.module 必须是以 .wasm 结尾的路径');
+      safeFile(root, module);
+      if (!files.has(module)) throw new Error(`WASM 模块必须列入 resources：${module}`);
+    },
+    build() {
+      return 'universal';
+    },
+  },
+  none: {
+    check(root, manifest) {
+      if (manifest.implementations?.length) throw new Error('implementations 需要 backend');
+    },
+    build() {
+      return 'universal';
+    },
+  },
+};
+
 export function checkProject(root) {
   const manifest = readJson(root, 'manifest.json');
   assertIdentity(manifest.id);
   assertVersion(manifest.version);
-  if (manifest.manifest_version !== 1 || manifest.framework !== '^1.0.0') throw new Error('模板需要 manifest_version=1、framework=^1.0.0');
+  if (manifest.manifest_version !== 1 || manifest.framework !== '^1.1.0') throw new Error('模板需要 manifest_version=1、framework=^1.1.0');
   if (typeof manifest.name !== 'string' || !manifest.name.trim()) throw new Error('缺少包名称');
   if (!Array.isArray(manifest.resources) || !Array.isArray(manifest.skills)) throw new Error('resources 和 skills 必须是数组');
+  const kind = backendKind(manifest);
   const files = new Map();
   for (const resource of manifest.resources) {
     if (['manifest.json', 'checksums.json', 'signature.json', 'receipt.json'].includes(resource)) throw new Error(`保留路径不能作为资源：${resource}`);
@@ -119,68 +401,18 @@ export function checkProject(root) {
   }
   if (manifest.mcp?.length) throw new Error('请统一在 mcp/servers.json 维护 MCP 声明，manifest.mcp 保持空数组');
   manifest.mcp = mcp;
-  const pages = readJson(root, 'tron/pages.json');
+  const { pageIds, widgetIds } = checkSurfaces(root, files, manifest, kind);
+  checkAgents(root, files);
   const navigation = readJson(root, 'tron/navigation.json');
-  for (const file of ['tron/pages.json', 'tron/navigation.json']) if (!files.has(file)) throw new Error(`${file} 必须列入 resources`);
-  if (pages.version !== 1 || navigation.version !== 1 || !Array.isArray(pages.pages) || pages.pages.length > 32) throw new Error('页面/导航声明版本或数量不符合约定');
-  const pageIds = new Set();
-  for (const page of pages.pages) {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(page.id) || pageIds.has(page.id)) throw new Error('页面 ID 非法或重复');
-    pageIds.add(page.id);
-    const entry = `${page.root}/${page.entry}`;
-    safeFile(root, entry);
-    if (!files.has(entry)) throw new Error(`页面入口必须列入 resources：${entry}`);
-    const pageFiles = [...files].filter(([name]) => name.startsWith(`${page.root}/`));
-    if (pageFiles.length > 256 || pageFiles.reduce((total, [, data]) => total + data.length, 0) > 16 * 1024 * 1024) throw new Error('页面超过 256 文件或 16 MiB');
-    const html = files.get(entry).toString();
-    if ((html.match(/<script\b/gi) ?? []).length > 1 || /<(iframe|form)\b|type\s*=\s*["']module["']|\bsrcset\s*=/i.test(html)) throw new Error('页面包含不支持的元素或脚本');
-    for (const [name, data] of pageFiles.filter(([name]) => /\.(html|css)$/.test(name))) {
-      const source = data.toString();
-      if (/\.css$/.test(name) && /@import/i.test(source)) throw new Error('页面 CSS 不支持 @import');
-      const references = name.endsWith('.html') ? [...source.matchAll(/\b(?:src|href)\s*=\s*["']([^"']+)["']/gi)].map(match => match[1]) : [...source.matchAll(/url\(\s*["']?([^\s"')]+)["']?\s*\)/gi)].map(match => match[1]);
-      for (const reference of references) {
-        if (/^[/.]|[:?#\\]/.test(reference)) throw new Error(`页面资源须为包内相对路径：${reference}`);
-        const target = path.posix.join(path.posix.dirname(name), reference);
-        if (!files.has(target)) throw new Error(`页面资源未声明：${target}`);
-      }
-    }
-  }
-  checkNavigation(navigation, pageIds);
-  if (manifest.backend) {
-    const cargo = fs.readFileSync(safeFile(root, 'native/Cargo.toml'), 'utf8');
-    if (cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1] !== manifest.version) throw new Error('native/Cargo.toml 与 manifest.json 版本不一致');
-    safeFile(root, 'native/src/main.rs');
-    if (!manifest.implementations?.length) throw new Error('原生入口需要 implementations');
-  } else if (manifest.implementations?.length) throw new Error('implementations 需要 backend');
+  if (!files.has('tron/navigation.json')) throw new Error('tron/navigation.json 必须列入 resources');
+  checkNavigation(navigation, pageIds, widgetIds, manifest.id);
+  BACKEND_HANDLERS[kind].check(root, manifest, files);
   return { manifest, files };
 }
 export function buildProject(root, requestedVersion = '') {
   const { manifest, files } = checkProject(root);
   if (requestedVersion && requestedVersion !== manifest.version) throw new Error('VERSION 必须与 manifest.json 一致');
-  let suffix = 'universal';
-  if (manifest.backend) {
-    const cwd = path.join(root, 'native');
-    if (!fs.existsSync(path.join(cwd, 'Cargo.lock'))) run('cargo', ['generate-lockfile'], cwd);
-    const target = run('rustc', ['-vV'], cwd, true).match(/^host: (.+)$/m)?.[1];
-    if (!target) throw new Error('无法读取 rustc host');
-    const output = run('cargo', ['build', '--locked', '--release', '--target', target, '--message-format=json-render-diagnostics'], cwd, true);
-    const artifact = output.split('\n').filter(Boolean).map(line => JSON.parse(line)).findLast(message => message.reason === 'compiler-artifact' && message.target?.name === 'capability-backend' && message.executable)?.executable;
-    if (!artifact) throw new Error('Cargo 未返回 capability-backend 程序');
-    const os = { darwin: 'macos', linux: 'linux', win32: 'windows' }[process.platform];
-    const arch = { arm64: 'aarch64', x64: 'x86_64' }[process.arch];
-    if (!os || !arch || !target.startsWith(arch) || (os === 'windows' ? !target.includes('windows') : os === 'macos' ? !target.includes('darwin') : !target.includes('linux'))) throw new Error('Rust host 与 Node 平台不匹配，请在目标平台原生构建');
-    const executable = `bin/backend${os === 'windows' ? '.exe' : ''}`;
-    // The generated template is a Tier 3 native pack. Stamp the concrete
-    // platform and runtime into the archived manifest; the source manifest may
-    // stay legacy (platform/runtime omitted) and still passes lint before build.
-    manifest.platform = `${os}-${arch}`;
-    manifest.runtime = 'native';
-    manifest.backend.executables = { [`${arch}-${os}`]: executable };
-    manifest.tools = JSON.parse(run(artifact, ['catalog'], root, true));
-    if (!Array.isArray(manifest.tools)) throw new Error('catalog 必须返回工具数组');
-    files.set(executable, fs.readFileSync(artifact));
-    suffix = `${os}-${arch}`;
-  }
+  const suffix = BACKEND_HANDLERS[backendKind(manifest)].build(root, manifest, files);
   files.set('manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`));
   const bytes = archive(files);
   const output = path.join(root, 'output');

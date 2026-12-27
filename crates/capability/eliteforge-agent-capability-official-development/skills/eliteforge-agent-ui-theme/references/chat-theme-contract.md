@@ -44,13 +44,13 @@
 
 React/Vue 对应节点保持一致；更细的 A2UI 挂点见主题文档。`data-theme-effect-layer="chat"` 是可选背景效果区域，使用 `pointer-events: none`，内容位于其上方。宿主负责效果生命周期和样式范围；公共包不接收或执行主题脚本。
 
-交付文件列表使用 `.ef-chat__artifacts*` 与 `data-theme-part="chat-artifacts"`，复用 Chat 正文、次要文字、表面、边框、主色、焦点和危险色变量，以及 `--agent-ui-control-radius`、`--agent-ui-space-*`，不新增变量。Web 端卡片内的动作与失败重试是垂直居中的纯图标按钮；动作文案由按钮的 `aria-label` 提供，并仅在悬停或键盘聚焦时以 tooltip 显示。溢出菜单项保留可见文字，React 与 Vue 保持一致。宿主可覆盖 `artifactLabels` 文案和 `artifactStates` 状态，不需要新的主题 token。这套纯图标按钮与 tooltip 属当前源码，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
+交付文件列表使用 `.ef-chat__artifacts*` 与 `data-theme-part="chat-artifacts"`，复用 Chat 正文、次要文字、表面、边框、主色、焦点和危险色变量，以及 `--agent-ui-control-radius`、`--agent-ui-space-*`，不新增变量。Web 端卡片内的动作与失败重试是垂直居中的纯图标按钮；动作文案由按钮的 `aria-label` 提供，并仅在悬停或键盘聚焦时以 tooltip 显示。溢出菜单项保留可见文字，React 与 Vue 保持一致。宿主可覆盖 `artifactLabels` 文案和 `artifactStates` 状态，不需要新的主题 token。这套纯图标按钮与 tooltip 自 `1.0.0-preview.43` 起提供。
 
-`ApprovalCard`（以及复用同一组合实现的 A2UI 审批卡片）题头直接从标题与工具名开始，不渲染左侧装饰图标；React 与 Vue 共用该渲染实现，React Native 原生映射同样不显示该图标。无图标题头属当前源码，尚未包含在 `1.0.0-preview.41` 的 npm 发布中。
+`ApprovalCard`（以及复用同一组合实现的 A2UI 审批卡片）题头直接从标题与工具名开始，不渲染左侧装饰图标；React 与 Vue 共用该渲染实现，React Native 原生映射同样不显示该图标。无图标题头自 `1.0.0-preview.43` 起提供。
 
 ## 消息辅助操作
 
-当前源码中，React/Vue 的用户消息和正文答复下方的复制、编辑、删除按钮及时间，在支持 hover 的精确指针设备上随对应消息悬停显示；键盘焦点进入消息或按钮时也显示。无 hover 或粗指针设备保持可见。操作行隐藏时保留原有占位，避免聊天内容跳动；只禁用隐藏行的鼠标命中，不移除按钮的键盘焦点能力。工作过程内的中间步骤不渲染这条操作行，只有最终答复保留；系统通知不使用此隐藏规则。
+自 `1.0.0-preview.43` 起，React/Vue 的用户消息和正文答复下方的复制、编辑、删除按钮及时间，在支持 hover 的精确指针设备上随对应消息悬停显示；键盘焦点进入消息或按钮时也显示。无 hover 或粗指针设备保持可见。操作行隐藏时保留原有占位，避免聊天内容跳动；只禁用隐藏行的鼠标命中，不移除按钮的键盘焦点能力。工作过程内的中间步骤不渲染这条操作行，只有最终答复保留；系统通知不使用此隐藏规则。
 
 两端由消息组件的 `showActions` 参数（React `ChatBubble`、Vue `ChatBubble`）与 `styles.css` 中的消息操作行规则实现，不增加 JS 状态、动画或主题变量。`showActions={false}` 用于工作过程条目，使其不预留 24px 操作行高度，条目之间保持 6px 列表间距；其余消息仅改变显示策略，复制、编辑、删除及时间格式保持原行为。此行为从 `1.0.0-preview.4` 开始提供。
 
@@ -115,8 +115,12 @@ resolved from existing public color tokens. Spacing uses `--agent-ui-space-1`,
 - `--agent-ui-chat-image-thumbnail-height`：默认 `80px`。
 - `--agent-ui-chat-image-thumbnail-radius`：默认 `10px`。
 
-这些变量可以从宿主容器继承；历史图片入口提供 `data-theme-part="chat-image-thumbnail"`。普通媒体图片采用同样的紧凑展示。此行为属于当前源码，消费方需安装包含该修复的发布版本后生效。
+这些变量可以从宿主容器继承；历史图片入口提供 `data-theme-part="chat-image-thumbnail"`。普通媒体图片采用同样的紧凑展示。此行为自 `1.0.0-preview.43` 起提供。
 
 用户历史图片与实时附件归入对应用户消息组，缩略图位于消息正文上方并沿右边缘对齐；多张图片自动换行，点击仍打开原图预览。助手和系统消息不使用用户消息的右对齐分组。
 
 批注弹层挂到 body 时复制来源聊天的主题颜色；保存按钮使用 `--agent-ui-chat-primary` / `--agent-ui-chat-on-primary`（回退到宿主 `--color-primary` / `--color-on-primary`），悬停混合主题色，禁用态不触发悬停变化。
+
+### 聊天扩展内容区
+
+自 `1.0.0-preview.43` 起，React/Vue 的聊天扩展内容使用两个稳定布局挂点：`.ef-chat__message-addon` 位于每条经 `ChatBubble` 渲染的普通消息（含 `SYSTEM` 通知消息；工作过程消息、异步任务通知与交互回执除外）操作行之后（`data-message-id` 标识所属消息），`.ef-chat__tool-result` 位于工具卡标题行下方（`data-tool-result-view="host"`）。两者只提供 `min-width: 0`、`max-width: 100%`、`align-self: stretch` 等布局约束，复用既有 `--agent-ui-chat-*` / `--agent-ui-*` 变量，不新增主题变量；宿主自定义卡片应自行使用这些变量，不依赖内部 DOM 层级。React 通过 `renderToolResult` / `renderMessageAddon`，Vue 通过 `#tool-result` / `#toolResult` 与 `#message-addon` / `#messageAddon` 接入（驼峰别名优先），详见 `docs/integration-guide.md` 与对接 skill 的宿主运行契约。

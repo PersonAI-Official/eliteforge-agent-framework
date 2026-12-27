@@ -149,6 +149,30 @@ impl Default for WasmLimits {
     }
 }
 
+impl WasmLimits {
+    /// Validate the resource-limit bounds shared by manifest validation and
+    /// sandbox construction, so both reject the same values with the same
+    /// error.
+    pub fn validate(&self) -> RuntimeResult<()> {
+        if self.memory_mib == 0 || self.memory_mib > MAX_WASM_MEMORY_MIB {
+            return Err(RuntimeError::Invalid(format!(
+                "WASM memory_mib limit must be between 1 and {MAX_WASM_MEMORY_MIB} MiB"
+            )));
+        }
+        if self.fuel == 0 {
+            return Err(RuntimeError::Invalid(
+                "WASM fuel limit must be greater than zero".into(),
+            ));
+        }
+        if self.timeout_ms == 0 {
+            return Err(RuntimeError::Invalid(
+                "WASM timeout_ms limit must be greater than zero".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Where a capability package's execution comes from.
 ///
 /// Legacy native manifests (for example `tron.computer-use`) omit `kind`;
@@ -632,10 +656,9 @@ impl CapabilityPackManifest {
         }
         self.validate_tier()?;
         for permission in &self.permissions {
-            crate::wasm::validate_permission_entry(permission).map_err(|message| {
+            crate::permissions::validate_permission_entry(permission).map_err(|message| {
                 RuntimeError::Invalid(format!(
-                    "invalid manifest permission `{}`: {message}",
-                    permission.trim()
+                    "invalid manifest permission {permission:?}: {message}"
                 ))
             })?;
         }
@@ -855,6 +878,11 @@ impl CapabilityPackManifest {
                                 "wasm packs require platform: any".into(),
                             ));
                         }
+                        if !self.implementations.is_empty() {
+                            return Err(RuntimeError::Invalid(
+                                "wasm packs must not declare implementations".into(),
+                            ));
+                        }
                         let Some(BackendEntrypoint::Wasm {
                             module,
                             wit_version,
@@ -876,21 +904,7 @@ impl CapabilityPackManifest {
                                 "wasm backend must declare a wit_version".into(),
                             ));
                         }
-                        if limits.memory_mib == 0 || limits.memory_mib > MAX_WASM_MEMORY_MIB {
-                            return Err(RuntimeError::Invalid(format!(
-                                "wasm memory_mib must be between 1 and {MAX_WASM_MEMORY_MIB}"
-                            )));
-                        }
-                        if limits.fuel == 0 {
-                            return Err(RuntimeError::Invalid(
-                                "wasm fuel limit must be greater than zero".into(),
-                            ));
-                        }
-                        if limits.timeout_ms == 0 {
-                            return Err(RuntimeError::Invalid(
-                                "wasm timeout_ms must be greater than zero".into(),
-                            ));
-                        }
+                        limits.validate()?;
                     }
                     PackRuntimeKind::Native => {
                         if platform == "any" {

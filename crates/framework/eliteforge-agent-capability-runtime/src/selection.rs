@@ -786,7 +786,54 @@ impl AgentOperation for RemoteExtensionCall {
     }
 }
 
+/// Iterate over the active (non-retired) instances in registration order.
+fn active_instances(
+    instances: &[Arc<BackendInstance>],
+) -> impl Iterator<Item = &Arc<BackendInstance>> {
+    instances.iter().filter(|instance| !instance.is_retired())
+}
+
+/// Pick the active instance with the highest semver version for `pack_id`.
+///
+/// Several versions of the same package can be installed and selected at the
+/// same time; the host resolves a pack to its highest installed version, so
+/// the runtime directory does the same instead of returning whichever
+/// instance happens to be registered first. Ties on the highest version keep
+/// the first registered instance.
+fn latest_instance_for_pack(
+    instances: &[Arc<BackendInstance>],
+    pack_id: &str,
+) -> Option<Arc<BackendInstance>> {
+    active_instances(instances)
+        .filter(|instance| instance.identity.package == pack_id)
+        .fold(
+            None,
+            |latest: Option<&Arc<BackendInstance>>, candidate| match latest {
+                Some(current) if current.identity.version >= candidate.identity.version => latest,
+                _ => Some(candidate),
+            },
+        )
+        .cloned()
+}
+
 pub struct CapabilityInstanceService(pub Vec<Arc<BackendInstance>>);
+impl CapabilityInstanceService {
+    /// Iterate over the active (non-retired) instances held by this
+    /// contribution.
+    pub fn active(&self) -> impl Iterator<Item = &Arc<BackendInstance>> {
+        active_instances(&self.0)
+    }
+    /// Find the active instance with the highest semver version belonging to
+    /// `pack_id` in this contribution.
+    pub fn find_by_pack_id(&self, pack_id: &str) -> Option<Arc<BackendInstance>> {
+        latest_instance_for_pack(&self.0, pack_id)
+    }
+    /// Directory view of the active (non-retired) instances held by this
+    /// contribution.
+    pub fn directory(&self) -> CapabilityInstanceDirectory {
+        CapabilityInstanceDirectory(self.active().cloned().collect())
+    }
+}
 pub struct ListCapabilityInstances;
 #[async_trait]
 impl AgentOperation for ListCapabilityInstances {
@@ -806,14 +853,37 @@ impl AgentOperation for ListCapabilityInstances {
         _: tokio_util::sync::CancellationToken,
     ) -> Result<Self::Output, AgentError> {
         Ok(service
-            .0
-            .iter()
-            .filter(|instance| !instance.is_retired())
+            .active()
             .map(|instance| instance.identity.clone())
             .collect())
     }
 }
 pub struct CapabilityInstanceDirectory(pub Vec<Arc<BackendInstance>>);
+impl CapabilityInstanceDirectory {
+    /// Build a directory from a live Framework service registry snapshot.
+    ///
+    /// `RuntimePlugin` contributes one [`CapabilityInstanceService`] per
+    /// selected capability package instance, so this gathers every active
+    /// instance visible to the Framework without extra wiring.
+    pub fn from_services(
+        registry: &eliteforge_agent_plugin_core::ServiceRegistry,
+    ) -> CapabilityInstanceDirectory {
+        let mut instances = Vec::new();
+        for service in registry.all::<CapabilityInstanceService>() {
+            instances.extend(service.active().cloned());
+        }
+        CapabilityInstanceDirectory(instances)
+    }
+    /// Iterate over the active (non-retired) instances in the directory.
+    pub fn active(&self) -> impl Iterator<Item = &Arc<BackendInstance>> {
+        active_instances(&self.0)
+    }
+    /// Find the active (non-retired) instance with the highest semver version
+    /// belonging to `pack_id`.
+    pub fn find_by_pack_id(&self, pack_id: &str) -> Option<Arc<BackendInstance>> {
+        latest_instance_for_pack(&self.0, pack_id)
+    }
+}
 
 struct ManagedMcpPlugin {
     id: String,

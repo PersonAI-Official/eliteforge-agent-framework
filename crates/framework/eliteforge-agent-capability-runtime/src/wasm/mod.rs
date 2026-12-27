@@ -20,6 +20,37 @@ use crate::{BackendInstance, RuntimeError, RuntimeResult};
 use eliteforge_agent_core::{RunContext, ToolError, ToolOutput};
 use serde_json::Value;
 
+/// Invoke one guest-exported tool on behalf of the host.
+///
+/// This is the single host-facing entry for Tier 2b WASM tool calls: it
+/// delegates to the same sandboxed runtime path as
+/// [`BackendInstance::wasm_call_tool`] (cached per-instance store, linear
+/// memory limit, fuel budget, epoch/wall-clock interruption, run cancellation
+/// and the guarded HTTP host import). Callers must obtain the tool name from
+/// [`BackendInstance::wasm_list_tools`] and validate arguments against the
+/// advertised input schema. Guest errors map to [`ToolError::Failed`] or
+/// [`ToolError::Indeterminate`] without retrying side-effecting calls.
+///
+/// Without the `wasm-runtime` feature this returns a clear configuration
+/// error. Rebuild with `--features wasm-runtime` to execute Tier 2b WASM
+/// capability packages.
+pub async fn invoke_tool_for_host(
+    instance: &BackendInstance,
+    name: &str,
+    arguments: Value,
+    run_context: &RunContext,
+) -> Result<ToolOutput, ToolError> {
+    #[cfg(feature = "wasm-runtime")]
+    {
+        runtime::call_tool(instance, run_context, name, arguments).await
+    }
+    #[cfg(not(feature = "wasm-runtime"))]
+    {
+        let _ = (instance, name, arguments, run_context);
+        Err(ToolError::Failed(WASM_UNAVAILABLE.into()))
+    }
+}
+
 impl BackendInstance {
     /// True when the installed package declares `backend.kind == wasm`.
     pub fn has_wasm_backend(&self) -> bool {
@@ -48,23 +79,17 @@ impl BackendInstance {
 
     /// Guest `tool-provider.call-tool` export for a WASM backend.
     ///
-    /// Guest errors map to [`ToolError::Failed`] or
-    /// [`ToolError::Indeterminate`] without retrying side-effecting calls.
+    /// Thin alias for [`invoke_tool_for_host`]: agent-driven tool calls and
+    /// direct host-surface calls share one sandboxed implementation. Guest
+    /// errors map to [`ToolError::Failed`] or [`ToolError::Indeterminate`]
+    /// without retrying side-effecting calls.
     pub async fn wasm_call_tool(
         &self,
         run: &RunContext,
         name: &str,
         arguments: Value,
     ) -> Result<ToolOutput, ToolError> {
-        #[cfg(feature = "wasm-runtime")]
-        {
-            runtime::call_tool(self, run, name, arguments).await
-        }
-        #[cfg(not(feature = "wasm-runtime"))]
-        {
-            let _ = (self, run, name, arguments);
-            Err(ToolError::Failed(WASM_UNAVAILABLE.into()))
-        }
+        invoke_tool_for_host(self, name, arguments, run).await
     }
 
     /// Drop the cached WASM sandbox for this instance (called by shutdown).

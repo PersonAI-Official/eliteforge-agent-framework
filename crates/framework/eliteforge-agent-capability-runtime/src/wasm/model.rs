@@ -10,6 +10,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use eliteforge_agent_core::{ToolOperationKind, ToolOutput};
 use serde_json::Value;
 
+use crate::permissions::PermissionNamespaceRule;
 use crate::{
     CapabilityPackManifest, ExternalAccountRequirement, HttpVariableProvider, RuntimeError,
     RuntimeResult, WasmLimits,
@@ -79,13 +80,17 @@ impl WasmToolCallResult {
 
 /// Validate the bare host part of an `http.host:<host>` permission.
 pub fn validate_http_host_permission(host: &str) -> Result<(), String> {
-    let host = host.trim().trim_end_matches('.');
+    let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty()
+        || host.len() > 253
+        || host.ends_with('.')
         || host.contains('/')
         || host.contains('@')
         || host.contains('*')
-        || host.contains(' ')
         || host.contains(':')
+        || host
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
     {
         return Err(
             "http.host permission must name a bare host (for example http.host:api.example.com)"
@@ -99,7 +104,6 @@ pub fn validate_http_host_permission(host: &str) -> Result<(), String> {
 /// variable-key rules: ASCII letters, digits, `_`, `-` or `.`, at most 128
 /// characters. Wildcards are not accepted.
 pub fn validate_variable_use_name(name: &str) -> Result<(), String> {
-    let name = name.trim();
     if name.is_empty()
         || name.len() > 128
         || !name
@@ -114,19 +118,38 @@ pub fn validate_variable_use_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Validate one `manifest.permissions` entry. This is shared by manifest
-/// validation and the WASM runtime so both accept/reject the same allowlist
-/// syntax. Unknown entries are accepted for compatibility; recognized host and
-/// variable allowlist entries must be well formed.
-pub fn validate_permission_entry(entry: &str) -> Result<(), String> {
-    let entry = entry.trim();
-    if let Some(host) = entry.strip_prefix(WASM_HTTP_HOST_PERMISSION_PREFIX) {
-        validate_http_host_permission(host)?;
-    } else if let Some(variable) = entry.strip_prefix(WASM_VARIABLE_USE_PERMISSION_PREFIX) {
-        validate_variable_use_name(variable)?;
-    }
-    Ok(())
-}
+/// Permission namespace rules owned by the WASM sandbox. Host-surface
+/// permissions, the open `host.*` namespace and the host RPC permissions are
+/// contributed by their own modules; see [`crate::permissions`].
+pub const WASM_PERMISSION_RULES: &[PermissionNamespaceRule] = &[
+    PermissionNamespaceRule::Exact {
+        namespace: "http",
+        entries: &[WASM_HTTP_REQUEST_PERMISSION],
+    },
+    PermissionNamespaceRule::Prefix {
+        prefix: WASM_HTTP_HOST_PERMISSION_PREFIX,
+        validate: validate_http_host_permission,
+    },
+    PermissionNamespaceRule::Prefix {
+        prefix: WASM_VARIABLE_USE_PERMISSION_PREFIX,
+        validate: validate_variable_use_name,
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "external_account",
+        entries: &[
+            WASM_EXTERNAL_ACCOUNT_PERMISSION,
+            WASM_EXTERNAL_ACCOUNT_ACQUIRE_PERMISSION,
+        ],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "storage",
+        entries: &[WASM_STORAGE_READ_PERMISSION, WASM_STORAGE_WRITE_PERMISSION],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "log",
+        entries: &[WASM_LOG_WRITE_PERMISSION],
+    },
+];
 
 /// True when `manifest.permissions` contains an exact `variable.use:<key>`
 /// entry for `variable`.
@@ -168,25 +191,16 @@ impl WasmPermissions {
     pub fn from_manifest(manifest: &CapabilityPackManifest) -> RuntimeResult<Self> {
         let mut permissions = Self::default();
         for entry in &manifest.permissions {
-            let entry = entry.trim();
-            if entry.is_empty() {
-                continue;
-            }
+            crate::permissions::validate_permission_entry(entry)
+                .map_err(|message| RuntimeError::Invalid(format!("{message} (got `{entry}`)")))?;
+            let entry = entry.as_str();
             if entry == WASM_HTTP_REQUEST_PERMISSION {
                 permissions.http_request = true;
             } else if let Some(host) = entry.strip_prefix(WASM_HTTP_HOST_PERMISSION_PREFIX) {
-                validate_http_host_permission(host).map_err(|message| {
-                    RuntimeError::Invalid(format!("{message} (got `{entry}`)"))
-                })?;
-                let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+                let host = host.trim_end_matches('.').to_ascii_lowercase();
                 permissions.allowed_hosts.insert(host);
             } else if let Some(variable) = entry.strip_prefix(WASM_VARIABLE_USE_PERMISSION_PREFIX) {
-                validate_variable_use_name(variable).map_err(|message| {
-                    RuntimeError::Invalid(format!("{message} (got `{entry}`)"))
-                })?;
-                permissions
-                    .allowed_variables
-                    .insert(variable.trim().to_owned());
+                permissions.allowed_variables.insert(variable.to_owned());
             } else if entry == WASM_EXTERNAL_ACCOUNT_PERMISSION
                 || entry == WASM_EXTERNAL_ACCOUNT_ACQUIRE_PERMISSION
             {
@@ -298,22 +312,7 @@ impl WasmSandboxConfig {
                 )
             })?
             .clone();
-        if limits.memory_mib == 0 || limits.memory_mib > crate::MAX_WASM_MEMORY_MIB {
-            return Err(RuntimeError::Invalid(format!(
-                "WASM memory limit must be between 1 and {} MiB",
-                crate::MAX_WASM_MEMORY_MIB
-            )));
-        }
-        if limits.fuel == 0 {
-            return Err(RuntimeError::Invalid(
-                "WASM fuel limit must be greater than zero".into(),
-            ));
-        }
-        if limits.timeout_ms == 0 {
-            return Err(RuntimeError::Invalid(
-                "WASM timeout limit must be greater than zero".into(),
-            ));
-        }
+        limits.validate()?;
         Ok(Self {
             pack_id: manifest.id.clone(),
             permissions: WasmPermissions::from_manifest(manifest)?,

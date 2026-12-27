@@ -255,3 +255,95 @@ JSON 字段是 camelCase（同时接受 `snake_case` 别名），Rust 类型为 
 - `manifest_version` 仍为 1；`platform`、`runtime`、`http_tools`、MCP 的四个新字段都是可选增量。
 - 旧 manifest（无 `platform`/`runtime`、`backend` 不带 `kind`、MCP 只有 id/transport）继续通过 `validate()`；但 `wasm` backend 必须同时声明 `runtime: "wasm"` 与 `platform: "any"`。
 - 新增的 `framework` 版本要求是 `^1.1.0`；`^1.0.0`/`^1.0.13` 的旧包仍可安装到 1.1.0 宿主。
+
+## 6. 宿主侧能力插槽原语
+
+Framework 1.1.0 为本机宿主（Tron）提供以下公开 API，用于把「能力包界面直调本包工具 / 侧车页面」接到同一套沙箱与租约上。均位于 `eliteforge_agent_capability_runtime` crate 根（`wasm` 模块下同样可见）：
+
+```rust
+// selection.rs
+impl CapabilityInstanceService {
+    pub fn find_by_pack_id(&self, pack_id: &str) -> Option<Arc<BackendInstance>>;
+    pub fn directory(&self) -> CapabilityInstanceDirectory;
+}
+impl CapabilityInstanceDirectory {
+    pub fn from_services(registry: &eliteforge_agent_plugin_core::ServiceRegistry) -> CapabilityInstanceDirectory;
+    pub fn find_by_pack_id(&self, pack_id: &str) -> Option<Arc<BackendInstance>>;
+}
+// wasm/mod.rs（crate 根与 wasm:: 均重导出；feature = "wasm-runtime" 时执行，否则返回 WASM_UNAVAILABLE）
+pub async fn invoke_tool_for_host(
+    instance: &BackendInstance,
+    name: &str,
+    arguments: serde_json::Value,
+    run_context: &eliteforge_agent_core::RunContext,
+) -> Result<eliteforge_agent_core::ToolOutput, eliteforge_agent_core::ToolError>;
+// pages.rs
+pub enum TopicPolicy {
+    DeclaredOnly,
+    AnyNonEmpty,
+    Custom(std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>),
+}
+pub struct PageSessionOptions { pub topic_policy: TopicPolicy }
+impl PageSessionOptions {
+    pub fn new() -> Self; // TopicPolicy::DeclaredOnly
+    pub fn with_topic_policy(self, topic_policy: TopicPolicy) -> Self;
+    pub fn for_descriptor(descriptor: &PageDescriptor) -> Self; // 空 topics → AnyNonEmpty；非空 → DeclaredOnly
+}
+impl PageSession {
+    // 原 5 参数签名与行为不变（等价于 new_with_options(..., PageSessionOptions::new())）
+    pub fn new(
+        instance: Arc<BackendInstance>,
+        page: &str,
+        context: PageContext,
+        grants: std::collections::BTreeSet<String>,
+        host: Arc<dyn PageHost>,
+    ) -> RuntimeResult<(Arc<PageSession>, tokio::sync::mpsc::Receiver<PageMessage>)>;
+    pub fn new_with_options(
+        instance: Arc<BackendInstance>,
+        page: &str,
+        context: PageContext,
+        grants: std::collections::BTreeSet<String>,
+        host: Arc<dyn PageHost>,
+        options: PageSessionOptions,
+    ) -> RuntimeResult<(Arc<PageSession>, tokio::sync::mpsc::Receiver<PageMessage>)>;
+    // 原 5 参数签名不变；默认 PageSessionOptions::for_descriptor(&descriptor)
+    pub fn new_for_pack(
+        instance: Arc<BackendInstance>,
+        descriptor: PageDescriptor,
+        context: PageContext,
+        grants: std::collections::BTreeSet<String>,
+        host: Arc<dyn PageHost>,
+    ) -> RuntimeResult<(Arc<PageSession>, tokio::sync::mpsc::Receiver<PageMessage>)>;
+    pub fn new_for_pack_with_options(
+        instance: Arc<BackendInstance>,
+        descriptor: PageDescriptor,
+        context: PageContext,
+        grants: std::collections::BTreeSet<String>,
+        host: Arc<dyn PageHost>,
+        options: PageSessionOptions,
+    ) -> RuntimeResult<(Arc<PageSession>, tokio::sync::mpsc::Receiver<PageMessage>)>;
+}
+```
+
+- **解析活跃实例**：`RuntimePlugin` 为每个选中能力包实例贡献一个 `fw::CapabilityInstanceService(vec![instance])`。宿主可从 `framework.services()` 拿 `ServiceRegistry`：
+
+  ```rust
+  let services = framework.services()?;
+  let directory = fw::CapabilityInstanceDirectory::from_services(&services);
+  let instance = directory.find_by_pack_id(pack_id); // 已过滤 retired 实例
+  ```
+
+  也可以 `services.all::<fw::CapabilityInstanceService>()` 后调用 `find_by_pack_id`。`CapabilityInstanceDirectory` 是 `pub struct CapabilityInstanceDirectory(pub Vec<Arc<BackendInstance>>)`，可在宿主侧缓存或重建。
+- **直调 WASM 工具**：`invoke_tool_for_host` 是宿主侧入口（例如界面经 `/api/v1/capabilities/packs/{id}/tools/{name}/invoke`）。它与 `BackendInstance::wasm_call_tool` 共用同一个 `invoke_tool_for_host` 入口（内部 `call_tool` 实现，`wasm::call_tool` 已收窄为 crate 内实现）：按实例缓存 Wasmtime store、线性内存上限、fuel、10ms epoch 中断与 wall-clock 超时、`RunContext` 取消，以及 `HttpGuardPolicy` / 凭据绑定 / `variable.use:<key>` allowlist。它不校验工具名是否在目录中，也不校验参数 schema；调用方应先用 `BackendInstance::wasm_list_tools()`（或 `wasm::list_tools(instance)`）取得目录并校验参数。错误映射与 Agent 调用一致：guest 失败为 `ToolError::Failed`，超时/取消/trap 为 `ToolError::Indeterminate`，不自动重试有副作用的调用。
+- **WASM 运行期日志 sink 与 deadline**：guest `log.write` 默认写宿主 stderr（`StderrWasmLogSink`）；宿主可将 `Arc<dyn WasmLogSink>` 放入 `RunContext.extensions`（或调用 `wasm::set_wasm_log_sink(&mut run, sink)`）为单次运行覆盖日志 sink。`wasm::list_tools(instance)` 成功返回时清理本次调用的 deadline。
+- **Tier 3 Sidecar 页面会话**：`PageSession::new_for_pack` 接受调用方构造的 `PageDescriptor`（例如由 Tron surface 构造：`id = surfaceId`、`title`、`plugin = packId`、`entry = surface entry`、`permissions`、`topics`），**不要求**该页面已注册在 `manifest.pages` 中（不同于 `PageSession::new(instance, page, ...)`），也不受实例页面选择集合约束。`descriptor.permissions` 仍与 `grants` 求交；会话持有 `page` `UsageLease`，`close()` 或 drop 时释放。
+  - `new_for_pack` 的 5 参数签名不变，默认采用 `PageSessionOptions::for_descriptor(&descriptor)`：`descriptor.topics` 为空时策略为 `TopicPolicy::AnyNonEmpty`（Tier 3 Sidecar 的 `host.page.publish` 回调用它向宿主推任意非空 topic），非空时为 `TopicPolicy::DeclaredOnly`。需要自定义时用 `new_for_pack_with_options(..., options)` 传入 `PageSessionOptions { topic_policy }`（`DeclaredOnly` / `AnyNonEmpty` / `Custom(Arc<dyn Fn(&str) -> bool + Send + Sync>)`）；`publish` 统一由 `TopicPolicy::permits` 判定，空 topic 始终拒绝。`PageSession::new`（`manifest.pages` 路径）默认 `DeclaredOnly`，也新增 `new_with_options` 可显式指定策略。
+  - `session.id()`、`session.descriptor()`、`instance.identity` 均为公开字段/方法：`session.call(session.id(), &instance.identity, method, params).await`。`PageHost` 由宿主实现，用于 `host.page.<capability>` 回调；仅推事件时传 `Arc::new(NoPageHost)` 即可（`host.page.publish` 在权限判断之前处理）。
+  - 注意：`page.call` 在 Tier 3 native backend 的 SDK `BackendServer` 侧还会检查该 page id 是否在 `contributions.pages`（来自 `manifest.pages` 与实例选择）中。若要让后端真正处理 `page.call`，descriptor 的 `id` 应为该包已声明的 `manifest.pages` 页面 id；仅由宿主 `new_for_pack` 放行而不声明 `manifest.pages` 的 page id 会被后端以 `unknown page` 拒绝。
+- **权限校验**：`eliteforge_agent_capability_runtime::validate_permission_entry(entry)`（crate 根与 `permissions::` 均导出，manifest 校验共用；旧 `wasm::validate_permission_entry` 路径已移除）要求条目非空、不超过 128 字节、不含空白/控制字符和 `*` 通配符。规则按命名空间数据驱动（crate 根重导出的 `WASM_PERMISSION_RULES`、`RPC_PERMISSION_RULES` 与标准界面规则合并；`permissions::permission_rules()` 返回完整规则集）：
+  - WASM 沙箱：`http.request`、`http.host:<bare-host>`、`variable.use:<key>`、`external_account.list` / `external_account.acquire`、`storage.read` / `storage.write`、`log.write`。
+  - 界面标准权限：`tools.call`、`backend.call`、`agent.read`。
+  - 宿主 RPC（`RunHost::dispatch` 唯一真源，manifest 精确声明）：`tools.list`、`tools.invoke`、`agent.spawn_child`、`thread.create` / `thread.wait` / `thread.close`、`context.identity`、`estimator.message`、`model.invoke`、`conversation.snapshot` / `conversation.append`、`extension.invoke`、`output`、`interaction.publish` / `interaction.get`、`state.load` / `state.create` / `state.claim` / `state.commit` / `state.release` / `state.renew`。
+  - 开放扩展命名空间：`host.<segment>(.<segment>)*`，每段仅小写 ASCII 字母、数字、`_`、`-`（空段、大写、空白一律拒绝）。
+
+  已知命名空间中不符合规则的条目或拼写错误会被拒绝（包括大小写变体与通配符），未知命名空间仍按兼容性接受。`runtime: "wasm"` 的 manifest 若声明非空 `implementations`，`validate()` 直接拒绝。`surfaces.json.permissions` 必须是 `manifest.permissions` 的子集，并同样受这些规则约束。

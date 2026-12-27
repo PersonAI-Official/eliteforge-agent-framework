@@ -1,3 +1,4 @@
+use crate::permissions::PermissionNamespaceRule;
 use crate::*;
 use async_trait::async_trait;
 use eliteforge_agent_core::*;
@@ -5,6 +6,79 @@ use eliteforge_agent_plugin_core::ResourceScope;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+/// Manifest permission allowing a native package to list the host tool
+/// catalog through `host.tools.list`.
+pub const TOOLS_LIST_PERMISSION: &str = "tools.list";
+/// Manifest permission allowing a native package to invoke an exposed host
+/// tool through `host.tools.invoke`.
+pub const TOOLS_INVOKE_PERMISSION: &str = "tools.invoke";
+/// Manifest permission allowing a native package to spawn a child agent
+/// through `host.agent.spawn_child`.
+pub const AGENT_SPAWN_CHILD_PERMISSION: &str = "agent.spawn_child";
+
+/// Manifest permissions enforced by `RunHost::dispatch`, grouped by
+/// namespace. This is the single source shared by the host RPC surface and
+/// manifest permission validation ([`crate::permissions`]): adding or renaming
+/// a host RPC permission only needs a data change here.
+pub const RPC_PERMISSION_RULES: &[PermissionNamespaceRule] = &[
+    PermissionNamespaceRule::Exact {
+        namespace: "extension",
+        entries: &["extension.invoke"],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "output",
+        entries: &["output"],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "agent",
+        entries: &[AGENT_SPAWN_CHILD_PERMISSION],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "thread",
+        entries: &["thread.create", "thread.wait", "thread.close"],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "context",
+        entries: &["context.identity"],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "estimator",
+        entries: &["estimator.message"],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "model",
+        entries: &["model.invoke"],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "conversation",
+        entries: &["conversation.snapshot", "conversation.append"],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "tools",
+        entries: &[TOOLS_LIST_PERMISSION, TOOLS_INVOKE_PERMISSION],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "external_account",
+        entries: &["external_account.list", "external_account.acquire"],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "interaction",
+        entries: &["interaction.publish", "interaction.get"],
+    },
+    PermissionNamespaceRule::Exact {
+        namespace: "state",
+        entries: &[
+            "state.load",
+            "state.create",
+            "state.claim",
+            "state.commit",
+            "state.release",
+            "state.renew",
+        ],
+    },
+];
+
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, RpcFault> {
     serde_json::from_value(value).map_err(|e| RpcFault::new(e.to_string()))
 }
@@ -177,12 +251,14 @@ impl<'a> RunHost<'a> {
         let capability = method
             .strip_prefix("host.")
             .ok_or_else(|| RpcFault::new("invalid host method"))?;
-        if !self.permissions.iter().any(|permission| {
-            permission == capability
-                || permission
-                    .strip_suffix(".*")
-                    .is_some_and(|prefix| capability.starts_with(&format!("{prefix}.")))
-        }) {
+        // Every RPC permission is an exact manifest entry (wildcards are
+        // rejected during manifest validation); the accepted RPC entries are
+        // declared once in `RPC_PERMISSION_RULES` above.
+        if !self
+            .permissions
+            .iter()
+            .any(|permission| permission == capability)
+        {
             return Err(RpcFault::new("host capability not declared"));
         }
         match method {

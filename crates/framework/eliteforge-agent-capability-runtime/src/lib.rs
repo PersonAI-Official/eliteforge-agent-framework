@@ -2,7 +2,13 @@
 mod directory;
 mod host;
 mod http_guard;
+pub use host::{
+    AGENT_SPAWN_CHILD_PERMISSION, RPC_PERMISSION_RULES, TOOLS_INVOKE_PERMISSION,
+    TOOLS_LIST_PERMISSION,
+};
 pub use http_guard::*;
+pub mod permissions;
+pub use permissions::*;
 pub mod wasm;
 pub use directory::*;
 pub use wasm::*;
