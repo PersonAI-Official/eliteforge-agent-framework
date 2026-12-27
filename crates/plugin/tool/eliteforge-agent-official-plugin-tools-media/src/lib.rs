@@ -215,7 +215,13 @@ impl FileFormatDecoder for ImageFormatDecoder {
         let worker = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             active(&worker_context)?;
-            read_image(&config, label, &bytes, file_reference.as_ref(), &worker_context)
+            read_image(
+                &config,
+                label,
+                &bytes,
+                file_reference.as_ref(),
+                &worker_context,
+            )
         });
         tokio::select! {
             biased;
@@ -253,8 +259,7 @@ impl FileFormatDecoder for PdfFormatDecoder {
         {
             return false;
         }
-        probe.head_bytes.starts_with(b"%PDF-")
-            || probe.extension().as_deref() == Some("pdf")
+        probe.head_bytes.starts_with(b"%PDF-") || probe.extension().as_deref() == Some("pdf")
     }
 
     async fn decode(
@@ -286,8 +291,16 @@ impl FileFormatDecoder for PdfFormatDecoder {
         let input = Input {
             path: None,
             file_ref: None,
-            start_page: options.document.as_ref().and_then(|d| d.start_page).map(|p| p as u32),
-            end_page: options.document.as_ref().and_then(|d| d.end_page).map(|p| p as u32),
+            start_page: options
+                .document
+                .as_ref()
+                .and_then(|d| d.start_page)
+                .map(|p| p as u32),
+            end_page: options
+                .document
+                .as_ref()
+                .and_then(|d| d.end_page)
+                .map(|p| p as u32),
         };
         let config = self.config.clone();
         let mut worker_context = context.clone();

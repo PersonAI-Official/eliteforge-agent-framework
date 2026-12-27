@@ -96,9 +96,9 @@ impl GenaiChatAdapter {
                 Modality::Audio,
                 Modality::Video,
             ],
-            AdapterKind::OpenAI
-            | AdapterKind::OpenAIResp
-            | AdapterKind::Ollama => vec![Modality::Text, Modality::Image],
+            AdapterKind::OpenAI | AdapterKind::OpenAIResp | AdapterKind::Ollama => {
+                vec![Modality::Text, Modality::Image]
+            }
             _ => vec![Modality::Text],
         }
     }

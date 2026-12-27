@@ -11,12 +11,12 @@ use crate::artifact::{
 };
 use async_trait::async_trait;
 use eliteforge_agent_core::{
-    AgentError, Content, ContentBlock, FILE_READ_CALL_NAME, FILE_READ_TOOL_ID,
-    FileDocumentOptions, FileFormatDecoder, FileHandleRange, FileProbe, FileReadDecodeOptions,
-    FileReadMode, FileReferenceReaderService, FileSpreadsheetOptions, ResolvedFileHandle,
-    RunContext, SessionLifecycleStore, Tool, ToolBinding, ToolCatalogEntry, ToolCategory,
-    ToolDescriptor, ToolError, ToolLease, ToolOperationKind, ToolOutput, ToolProvider,
-    WorkspaceFileAccessService, artifact_access_granted,
+    AgentError, Content, ContentBlock, FILE_READ_CALL_NAME, FILE_READ_TOOL_ID, FileDocumentOptions,
+    FileFormatDecoder, FileHandleRange, FileProbe, FileReadDecodeOptions, FileReadMode,
+    FileReferenceReaderService, FileSpreadsheetOptions, ResolvedFileHandle, RunContext,
+    SessionLifecycleStore, Tool, ToolBinding, ToolCatalogEntry, ToolCategory, ToolDescriptor,
+    ToolError, ToolLease, ToolOperationKind, ToolOutput, ToolProvider, WorkspaceFileAccessService,
+    artifact_access_granted,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -183,6 +183,13 @@ struct FileReadArguments {
     spreadsheet: Option<FileSpreadsheetOptions>,
 }
 
+type ReferenceArtifact = (
+    Arc<dyn ArtifactStore>,
+    Option<Arc<dyn SessionLifecycleStore>>,
+    ArtifactId,
+    Value,
+);
+
 enum ResolvedSource {
     Workspace {
         path: String,
@@ -190,7 +197,7 @@ enum ResolvedSource {
     },
     Reference {
         handle: Box<dyn ResolvedFileHandle>,
-        artifact: Option<(Arc<dyn ArtifactStore>, Option<Arc<dyn SessionLifecycleStore>>, ArtifactId, Value)>,
+        artifact: Option<ReferenceArtifact>,
     },
 }
 
@@ -452,10 +459,7 @@ impl UnifiedFileReadTool {
     }
 
     fn decoders(&self) -> &[Arc<dyn FileFormatDecoder>] {
-        self.decoders_slot
-            .get()
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.decoders_slot.get().map(Vec::as_slice).unwrap_or(&[])
     }
 }
 
@@ -617,7 +621,9 @@ impl Tool for UnifiedFileReadTool {
         if !has_lines {
             for decoder in self.decoders() {
                 if decoder.matches(&probe, &decode_options) {
-                    return decoder.decode(handle.as_ref(), &decode_options, context).await;
+                    return decoder
+                        .decode(handle.as_ref(), &decode_options, context)
+                        .await;
                 }
             }
         }
@@ -831,14 +837,13 @@ impl ReferenceTextStream {
         }
         self.line_in_progress = true;
         let line_number = self.line_no + 1;
-        if line_number < self.start_line
-            || self.end_limit.is_some_and(|end| line_number > end)
-        {
+        if line_number < self.start_line || self.end_limit.is_some_and(|end| line_number > end) {
             return;
         }
         if self.pending.len() <= self.max_bytes {
             let keep = (self.max_bytes + 1).saturating_sub(self.pending.len());
-            self.pending.extend_from_slice(&bytes[..bytes.len().min(keep)]);
+            self.pending
+                .extend_from_slice(&bytes[..bytes.len().min(keep)]);
         }
     }
 

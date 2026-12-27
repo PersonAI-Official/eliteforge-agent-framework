@@ -40,9 +40,9 @@ pub use eliteforge_agent_core::{
     FileHandleRange, FileReferenceReader, FileReferenceReaderService, ReferencedFile,
     ResolvedFileHandle, WorkspaceFileAccess, WorkspaceFileAccessService,
 };
-pub use scope::scoped_workspace_file_access;
 pub use eliteforge_agent_file_access::{ConfinedFile, ConfinedFileReader, FileSystemToolsConfig};
 pub use filesystem::SystemCommandConfig;
+pub use scope::scoped_workspace_file_access;
 mod command_shell;
 pub use command_shell::default_shell_program;
 

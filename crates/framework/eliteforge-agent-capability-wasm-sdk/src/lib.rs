@@ -143,7 +143,7 @@ impl std::fmt::Display for ToolError {
 impl std::error::Error for ToolError {}
 
 /// Implement this trait on your component type and export it with
-/// [`export_capability!`].
+/// `export_capability!`.
 pub trait CapabilityPackage: Default + Send + Sync + 'static {
     /// Return the model-visible tool inventory. Called by the host on each run
     /// lease (and must be deterministic).

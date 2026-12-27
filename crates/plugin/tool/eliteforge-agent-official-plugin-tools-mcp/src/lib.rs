@@ -25,10 +25,10 @@ use http::{HeaderName, HeaderValue};
 pub use resources::{McpResourceAction, McpResources};
 pub use rmcp::model::{ElicitResult, ElicitationAction, InputResponses};
 use rmcp::{
-    RoleClient, ServiceExt,
+    ClientLifecycleMode, ClientServiceExt, RoleClient,
     model::{
         CallToolRequest, CallToolRequestParams, ClientRequest, InputRequest, InputRequiredResult,
-        ListToolsRequest, PaginatedRequestParams, ServerResult,
+        ListToolsRequest, PaginatedRequestParams, ProtocolVersion, ServerResult,
     },
     service::{Peer, PeerRequestOptions, RequestHandle, RunningService},
     transport::{
@@ -436,7 +436,7 @@ pub enum McpError {
     },
     /// The server returned `403 insufficient_scope` (or an equivalent
     /// `WWW-Authenticate` challenge). The host should request an incremental
-    /// authorization for [`Self::required_scopes`] and retry the operation.
+    /// authorization for `required_scopes` and retry the operation.
     #[error("MCP authorization lacks required scopes")]
     InsufficientScope {
         /// Space-delimited `scope` challenge parameter split into entries.
@@ -627,6 +627,16 @@ impl fmt::Debug for McpClient {
     }
 }
 impl McpClient {
+    /// Prefer the newest MCP lifecycle (`server/discover` with per-request
+    /// metadata). Servers which only implement the legacy `initialize`
+    /// handshake fall back to the newest version that still defines it.
+    fn lifecycle() -> ClientLifecycleMode {
+        ClientLifecycleMode::Auto {
+            preferred_versions: vec![ProtocolVersion::LATEST],
+            legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
+        }
+    }
+
     pub async fn connect(config: McpConfig) -> Result<Self, McpError> {
         config.validate()?;
         if config.stdio_framing == McpStdioFraming::Auto
@@ -693,10 +703,15 @@ impl McpClient {
                         content_length::ContentLengthTransport::spawn(cmd, config.max_result_bytes)
                             .map_err(|_| McpError::Connection)?;
                     *tree.0.get_mut().unwrap_or_else(|e| e.into_inner()) = transport.id();
-                    tokio::time::timeout(config.connect_timeout, handler.clone().serve(transport))
-                        .await
-                        .map_err(|_| McpError::Timeout)?
-                        .map_err(|error| initialize_error(&config, error))?
+                    tokio::time::timeout(
+                        config.connect_timeout,
+                        handler
+                            .clone()
+                            .serve_with_lifecycle(transport, Self::lifecycle()),
+                    )
+                    .await
+                    .map_err(|_| McpError::Timeout)?
+                    .map_err(|error| initialize_error(&config, error))?
                 } else {
                     // Never inherit a server's stderr: it may contain credentials.
                     let (transport, _) = TokioChildProcess::builder(cmd)
@@ -704,10 +719,15 @@ impl McpClient {
                         .spawn()
                         .map_err(|_| McpError::Connection)?;
                     *tree.0.get_mut().unwrap_or_else(|e| e.into_inner()) = transport.id();
-                    tokio::time::timeout(config.connect_timeout, handler.clone().serve(transport))
-                        .await
-                        .map_err(|_| McpError::Timeout)?
-                        .map_err(|error| initialize_error(&config, error))?
+                    tokio::time::timeout(
+                        config.connect_timeout,
+                        handler
+                            .clone()
+                            .serve_with_lifecycle(transport, Self::lifecycle()),
+                    )
+                    .await
+                    .map_err(|_| McpError::Timeout)?
+                    .map_err(|error| initialize_error(&config, error))?
                 }
             }
             McpTransport::StreamableHttp {
@@ -731,10 +751,15 @@ impl McpClient {
                         .reinit_on_expired_session(false);
                 let http = DynamicAuthHttpClient::new(http, auth_provider.clone());
                 let transport = StreamableHttpClientTransport::with_client(http, transport_config);
-                tokio::time::timeout(config.connect_timeout, handler.clone().serve(transport))
-                    .await
-                    .map_err(|_| McpError::Timeout)?
-                    .map_err(|error| initialize_error(&config, error))?
+                tokio::time::timeout(
+                    config.connect_timeout,
+                    handler
+                        .clone()
+                        .serve_with_lifecycle(transport, Self::lifecycle()),
+                )
+                .await
+                .map_err(|_| McpError::Timeout)?
+                .map_err(|error| initialize_error(&config, error))?
             }
         };
         let peer = running.peer().clone();

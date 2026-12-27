@@ -1330,7 +1330,7 @@ fn sanitize(message: &str, secrets: &[&str]) -> String {
         .collect();
     // Replace longer secrets first so a long credential is not partially
     // rewritten by one of its shorter prefixes.
-    ordered.sort_by(|left, right| right.chars().count().cmp(&left.chars().count()));
+    ordered.sort_by_key(|value| std::cmp::Reverse(value.chars().count()));
     for secret in ordered
         .iter()
         .copied()

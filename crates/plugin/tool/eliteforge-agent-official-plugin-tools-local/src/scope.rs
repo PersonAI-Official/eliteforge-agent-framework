@@ -551,7 +551,13 @@ impl eliteforge_agent_core::WorkspaceFileAccess for ScopedWorkspaceFileAccess {
         context: &RunContext,
     ) -> Result<Box<dyn eliteforge_agent_core::ResolvedFileHandle>, ToolError> {
         let (root, snapshot) = self.snapshot_root(context).await?;
-        if snapshot.grant.filesystem.authorized_roots.as_ref().is_some_and(|roots| roots.is_empty()) {
+        if snapshot
+            .grant
+            .filesystem
+            .authorized_roots
+            .as_ref()
+            .is_some_and(|roots| roots.is_empty())
+        {
             return Err(ToolError::Failed(
                 "this run does not have workspace directory access".into(),
             ));
@@ -562,7 +568,9 @@ impl eliteforge_agent_core::WorkspaceFileAccess for ScopedWorkspaceFileAccess {
             let metadata = std::fs::metadata(&resolved.path)
                 .map_err(|e| ToolError::Failed(format!("failed to stat file: {e}")))?;
             if !metadata.is_file() {
-                return Err(ToolError::Failed("target path is not a regular file".into()));
+                return Err(ToolError::Failed(
+                    "target path is not a regular file".into(),
+                ));
             }
             let display_path = root.display(&resolved.root, &resolved.path);
             let file_name = resolved
@@ -590,7 +598,13 @@ impl eliteforge_agent_core::WorkspaceFileAccess for ScopedWorkspaceFileAccess {
         context: &RunContext,
     ) -> Result<eliteforge_agent_core::ToolOutput, ToolError> {
         let (root, snapshot) = self.snapshot_root(context).await?;
-        if snapshot.grant.filesystem.authorized_roots.as_ref().is_some_and(|roots| roots.is_empty()) {
+        if snapshot
+            .grant
+            .filesystem
+            .authorized_roots
+            .as_ref()
+            .is_some_and(|roots| roots.is_empty())
+        {
             return Err(ToolError::Failed(
                 "this run does not have workspace directory access".into(),
             ));
