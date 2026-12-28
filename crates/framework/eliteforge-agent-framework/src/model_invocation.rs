@@ -142,7 +142,7 @@ impl ModelClient {
         limits: &RunLimits,
         stage: &str,
     ) -> ObservedModelResult<ChatResponse> {
-        Box::pin(self.chat_direct(model, request, limits, stage, None)).await
+        self.chat_direct(model, request, limits, stage, None).await
     }
     pub async fn chat_with_validator_observed(
         &self,
@@ -152,7 +152,8 @@ impl ModelClient {
         stage: &str,
         validator: Arc<dyn ModelResponseValidator>,
     ) -> ObservedModelResult<ChatResponse> {
-        Box::pin(self.chat_direct(model, request, limits, stage, Some(validator))).await
+        self.chat_direct(model, request, limits, stage, Some(validator))
+            .await
     }
     async fn chat_direct(
         &self,

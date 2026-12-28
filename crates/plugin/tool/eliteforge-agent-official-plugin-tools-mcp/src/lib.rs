@@ -644,21 +644,21 @@ impl McpClient {
         {
             let mut probe = config.clone();
             probe.stdio_framing = McpStdioFraming::JsonLines;
-            if let Ok(client) = Box::pin(Self::connect_once(probe)).await {
+            if let Ok(client) = Self::connect_once(probe).await {
                 return Ok(client);
             }
             let mut legacy = config;
             legacy.stdio_framing = McpStdioFraming::ContentLength;
-            return Box::pin(Self::connect_once(legacy)).await;
+            return Self::connect_once(legacy).await;
         }
-        let first = Box::pin(Self::connect_once(config.clone())).await;
+        let first = Self::connect_once(config.clone()).await;
         // Initialization is idempotent: one refresh may recover a stale token
         // presented during the handshake. A scope error is never refreshed away.
         if matches!(&first, Err(McpError::Unauthorized { .. }))
             && let Some(auth) = config.http_auth_provider()
             && auth.force_refresh().await.is_some()
         {
-            return Box::pin(Self::connect_once(config)).await;
+            return Self::connect_once(config).await;
         }
         first
     }
