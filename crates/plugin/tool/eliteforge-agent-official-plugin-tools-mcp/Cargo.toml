@@ -21,3 +21,6 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 http = "1"
 sha2 = "0.10"
 sse-stream = "0.2.4"
+
+[lints]
+workspace = true

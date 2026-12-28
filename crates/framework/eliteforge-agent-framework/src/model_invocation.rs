@@ -142,7 +142,7 @@ impl ModelClient {
         limits: &RunLimits,
         stage: &str,
     ) -> ObservedModelResult<ChatResponse> {
-        self.chat_direct(model, request, limits, stage, None).await
+        Box::pin(self.chat_direct(model, request, limits, stage, None)).await
     }
     pub async fn chat_with_validator_observed(
         &self,
@@ -152,8 +152,7 @@ impl ModelClient {
         stage: &str,
         validator: Arc<dyn ModelResponseValidator>,
     ) -> ObservedModelResult<ChatResponse> {
-        self.chat_direct(model, request, limits, stage, Some(validator))
-            .await
+        Box::pin(self.chat_direct(model, request, limits, stage, Some(validator))).await
     }
     async fn chat_direct(
         &self,
@@ -234,7 +233,9 @@ impl ModelClient {
                         return Ok(response);
                     }
                 };
-                self.controlled(&context, execution).await
+                // Isolate the validation/retry loop behind a pointer so the
+                // controlled wrapper and every caller only carry its address.
+                self.controlled(&context, Box::pin(execution)).await
             }
         };
         ObservedModelResult {

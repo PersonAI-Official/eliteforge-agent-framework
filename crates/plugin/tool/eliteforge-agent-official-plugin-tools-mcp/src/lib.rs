@@ -644,21 +644,21 @@ impl McpClient {
         {
             let mut probe = config.clone();
             probe.stdio_framing = McpStdioFraming::JsonLines;
-            if let Ok(client) = Self::connect_once(probe).await {
+            if let Ok(client) = Box::pin(Self::connect_once(probe)).await {
                 return Ok(client);
             }
             let mut legacy = config;
             legacy.stdio_framing = McpStdioFraming::ContentLength;
-            return Self::connect_once(legacy).await;
+            return Box::pin(Self::connect_once(legacy)).await;
         }
-        let first = Self::connect_once(config.clone()).await;
+        let first = Box::pin(Self::connect_once(config.clone())).await;
         // Initialization is idempotent: one refresh may recover a stale token
         // presented during the handshake. A scope error is never refreshed away.
         if matches!(&first, Err(McpError::Unauthorized { .. }))
             && let Some(auth) = config.http_auth_provider()
             && auth.force_refresh().await.is_some()
         {
-            return Self::connect_once(config).await;
+            return Box::pin(Self::connect_once(config)).await;
         }
         first
     }
@@ -699,35 +699,15 @@ impl McpClient {
                     cmd.current_dir(dir);
                 }
                 if config.stdio_framing == McpStdioFraming::ContentLength {
-                    let transport =
-                        content_length::ContentLengthTransport::spawn(cmd, config.max_result_bytes)
-                            .map_err(|_| McpError::Connection)?;
-                    *tree.0.get_mut().unwrap_or_else(|e| e.into_inner()) = transport.id();
-                    tokio::time::timeout(
-                        config.connect_timeout,
-                        handler
-                            .clone()
-                            .serve_with_lifecycle(transport, Self::lifecycle()),
-                    )
-                    .await
-                    .map_err(|_| McpError::Timeout)?
-                    .map_err(|error| initialize_error(&config, error))?
+                    Box::pin(Self::connect_stdio_content_length(
+                        &config, handler, cmd, &mut tree,
+                    ))
+                    .await?
                 } else {
-                    // Never inherit a server's stderr: it may contain credentials.
-                    let (transport, _) = TokioChildProcess::builder(cmd)
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .map_err(|_| McpError::Connection)?;
-                    *tree.0.get_mut().unwrap_or_else(|e| e.into_inner()) = transport.id();
-                    tokio::time::timeout(
-                        config.connect_timeout,
-                        handler
-                            .clone()
-                            .serve_with_lifecycle(transport, Self::lifecycle()),
-                    )
-                    .await
-                    .map_err(|_| McpError::Timeout)?
-                    .map_err(|error| initialize_error(&config, error))?
+                    Box::pin(Self::connect_stdio_json_lines(
+                        &config, handler, cmd, &mut tree,
+                    ))
+                    .await?
                 }
             }
             McpTransport::StreamableHttp {
@@ -735,31 +715,13 @@ impl McpClient {
                 auth_provider,
                 ..
             } => {
-                let effective = config.effective_http_url().ok_or(McpError::Configuration)?;
-                let http = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(config.connect_timeout)
-                    .build()
-                    .map_err(|_| McpError::Configuration)?;
-                let transport_config =
-                    StreamableHttpClientTransportConfig::with_uri(effective.to_string())
-                        .custom_headers(headers.clone())
-                        .max_concurrent_requests(config.max_concurrent_requests)
-                        .control_request_timeout(config.cancellation_timeout)
-                        .max_sse_event_size(config.max_result_bytes)
-                        // Reinitialization can replay tool POSTs. Host decides recovery.
-                        .reinit_on_expired_session(false);
-                let http = DynamicAuthHttpClient::new(http, auth_provider.clone());
-                let transport = StreamableHttpClientTransport::with_client(http, transport_config);
-                tokio::time::timeout(
-                    config.connect_timeout,
-                    handler
-                        .clone()
-                        .serve_with_lifecycle(transport, Self::lifecycle()),
-                )
-                .await
-                .map_err(|_| McpError::Timeout)?
-                .map_err(|error| initialize_error(&config, error))?
+                Box::pin(Self::connect_streamable_http(
+                    &config,
+                    handler,
+                    headers,
+                    auth_provider,
+                ))
+                .await?
             }
         };
         let peer = running.peer().clone();
@@ -776,6 +738,74 @@ impl McpClient {
             permits,
             in_flight,
         })))
+    }
+    /// Each transport handshake is its own boxed future: the connect boundary
+    /// only ever holds a pointer to one of the three state machines.
+    async fn connect_stdio_content_length(
+        config: &McpConfig,
+        handler: TronMcpClientHandler,
+        cmd: tokio::process::Command,
+        tree: &mut ChildTree,
+    ) -> Result<RunningService<RoleClient, TronMcpClientHandler>, McpError> {
+        let transport = content_length::ContentLengthTransport::spawn(cmd, config.max_result_bytes)
+            .map_err(|_| McpError::Connection)?;
+        *tree.0.get_mut().unwrap_or_else(|e| e.into_inner()) = transport.id();
+        tokio::time::timeout(
+            config.connect_timeout,
+            handler.serve_with_lifecycle(transport, Self::lifecycle()),
+        )
+        .await
+        .map_err(|_| McpError::Timeout)?
+        .map_err(|error| initialize_error(config, error))
+    }
+    async fn connect_stdio_json_lines(
+        config: &McpConfig,
+        handler: TronMcpClientHandler,
+        cmd: tokio::process::Command,
+        tree: &mut ChildTree,
+    ) -> Result<RunningService<RoleClient, TronMcpClientHandler>, McpError> {
+        // Never inherit a server's stderr: it may contain credentials.
+        let (transport, _) = TokioChildProcess::builder(cmd)
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| McpError::Connection)?;
+        *tree.0.get_mut().unwrap_or_else(|e| e.into_inner()) = transport.id();
+        tokio::time::timeout(
+            config.connect_timeout,
+            handler.serve_with_lifecycle(transport, Self::lifecycle()),
+        )
+        .await
+        .map_err(|_| McpError::Timeout)?
+        .map_err(|error| initialize_error(config, error))
+    }
+    async fn connect_streamable_http(
+        config: &McpConfig,
+        handler: TronMcpClientHandler,
+        headers: &HashMap<HeaderName, HeaderValue>,
+        auth_provider: &Option<Arc<dyn McpHttpAuthProvider>>,
+    ) -> Result<RunningService<RoleClient, TronMcpClientHandler>, McpError> {
+        let effective = config.effective_http_url().ok_or(McpError::Configuration)?;
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(config.connect_timeout)
+            .build()
+            .map_err(|_| McpError::Configuration)?;
+        let transport_config = StreamableHttpClientTransportConfig::with_uri(effective.to_string())
+            .custom_headers(headers.clone())
+            .max_concurrent_requests(config.max_concurrent_requests)
+            .control_request_timeout(config.cancellation_timeout)
+            .max_sse_event_size(config.max_result_bytes)
+            // Reinitialization can replay tool POSTs. Host decides recovery.
+            .reinit_on_expired_session(false);
+        let http = DynamicAuthHttpClient::new(http, auth_provider.clone());
+        let transport = StreamableHttpClientTransport::with_client(http, transport_config);
+        tokio::time::timeout(
+            config.connect_timeout,
+            handler.serve_with_lifecycle(transport, Self::lifecycle()),
+        )
+        .await
+        .map_err(|_| McpError::Timeout)?
+        .map_err(|error| initialize_error(config, error))
     }
     pub fn is_closed(&self) -> bool {
         self.0.closed.is_cancelled() || self.0.peer.is_transport_closed()

@@ -5,6 +5,7 @@ use std::{
     future::Future,
     ops::Deref,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -174,68 +175,84 @@ impl SqliteDatabase {
         }
     }
 
-    pub async fn transaction<T: Send>(
-        &self,
-        operation: impl Future<Output = Result<T, StateError>> + Send,
-    ) -> Result<T, StateError> {
-        if let Ok(binding) = TRANSACTION.try_with(Clone::clone) {
-            if !Arc::ptr_eq(&binding.database.0, &self.0) {
-                binding.rollback_only.store(true, Ordering::Release);
-                return Err(StateError::Invalid(
-                    "cannot join a transaction from another database runtime".into(),
-                ));
+    /// Outermost transaction or join of the task-local transaction. The
+    /// operation is boxed before this function returns, so neither the
+    /// outermost state machine nor any caller embeds its concrete future.
+    pub fn transaction<'a, T: Send + 'a>(
+        &'a self,
+        operation: impl Future<Output = Result<T, StateError>> + Send + 'a,
+    ) -> impl Future<Output = Result<T, StateError>> + Send + 'a {
+        self.transaction_boxed(Box::pin(operation))
+    }
+
+    /// Boxed operation seam shared by [`Self::transaction`] and trait-object
+    /// callers. The task-local join is inspected synchronously so the join path
+    /// never carries the outermost transaction machinery.
+    pub fn transaction_boxed<'a, T: Send + 'a>(
+        &'a self,
+        operation: Pin<Box<dyn Future<Output = Result<T, StateError>> + Send + 'a>>,
+    ) -> impl Future<Output = Result<T, StateError>> + Send + 'a {
+        let joined = TRANSACTION.try_with(Clone::clone).ok();
+        async move {
+            if let Some(binding) = joined {
+                if !Arc::ptr_eq(&binding.database.0, &self.0) {
+                    binding.rollback_only.store(true, Ordering::Release);
+                    return Err(StateError::Invalid(
+                        "cannot join a transaction from another database runtime".into(),
+                    ));
+                }
+                let result = operation.await;
+                if result.is_err() {
+                    binding.rollback_only.store(true, Ordering::Release);
+                }
+                return result;
             }
-            let result = operation.await;
-            if result.is_err() {
-                binding.rollback_only.store(true, Ordering::Release);
+            let gate = self.0.gate.clone().lock_owned().await;
+            let mut guard = TransactionGuard {
+                database: self.clone(),
+                gate: Some(gate),
+            };
+            self.0
+                .connection
+                .call(|c| -> rusqlite::Result<()> { c.execute_batch("BEGIN IMMEDIATE") })
+                .await
+                .map_err(worker)?;
+            let binding = Binding {
+                database: self.clone(),
+                rollback_only: Arc::new(AtomicBool::new(false)),
+                after_commit: Arc::default(),
+            };
+            let result = TRANSACTION.scope(binding.clone(), operation).await;
+            let commit_requested = result.is_ok();
+            let rollback_only = binding.rollback_only.clone();
+            let commit = self
+                .0
+                .connection
+                .call(move |c| -> rusqlite::Result<bool> {
+                    // Read after all previously queued SQL. A dropped SQL awaiter
+                    // can still fail and poison the transaction on the worker.
+                    let commit = commit_requested && !rollback_only.load(Ordering::Acquire);
+                    c.execute_batch(if commit { "COMMIT" } else { "ROLLBACK" })?;
+                    Ok(commit)
+                })
+                .await
+                .map_err(worker)?;
+            guard.gate.take();
+            if commit {
+                for callback in binding
+                    .after_commit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .drain(..)
+                {
+                    tokio::spawn(callback);
+                }
             }
-            return result;
-        }
-        let gate = self.0.gate.clone().lock_owned().await;
-        let mut guard = TransactionGuard {
-            database: self.clone(),
-            gate: Some(gate),
-        };
-        self.0
-            .connection
-            .call(|c| -> rusqlite::Result<()> { c.execute_batch("BEGIN IMMEDIATE") })
-            .await
-            .map_err(worker)?;
-        let binding = Binding {
-            database: self.clone(),
-            rollback_only: Arc::new(AtomicBool::new(false)),
-            after_commit: Arc::default(),
-        };
-        let result = TRANSACTION.scope(binding.clone(), operation).await;
-        let commit_requested = result.is_ok();
-        let rollback_only = binding.rollback_only.clone();
-        let commit = self
-            .0
-            .connection
-            .call(move |c| -> rusqlite::Result<bool> {
-                // Read after all previously queued SQL. A dropped SQL awaiter
-                // can still fail and poison the transaction on the worker.
-                let commit = commit_requested && !rollback_only.load(Ordering::Acquire);
-                c.execute_batch(if commit { "COMMIT" } else { "ROLLBACK" })?;
-                Ok(commit)
-            })
-            .await
-            .map_err(worker)?;
-        guard.gate.take();
-        if commit {
-            for callback in binding
-                .after_commit
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .drain(..)
-            {
-                tokio::spawn(callback);
+            if !commit && result.is_ok() {
+                return Err(StateError::Conflict);
             }
+            result
         }
-        if !commit && result.is_ok() {
-            return Err(StateError::Conflict);
-        }
-        result
     }
 
     pub(crate) fn in_transaction(&self) -> bool {
@@ -338,7 +355,7 @@ impl TransactionManager for SqliteDatabase {
         &self,
         operation: futures::future::BoxFuture<'_, Result<(), StateError>>,
     ) -> Result<(), StateError> {
-        SqliteDatabase::transaction(self, operation).await
+        SqliteDatabase::transaction_boxed(self, operation).await
     }
 }
 

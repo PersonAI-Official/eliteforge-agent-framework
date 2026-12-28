@@ -13,11 +13,11 @@ tokio::task_local! { static CONTINUATION_PARENT: RunContext; }
 /// Explicit native-parent propagation across an adapter future. Spawned tasks do
 /// not inherit this scope: capture the parent before spawning, then pass it to
 /// `start_child_owned`. This bridge does not reserve or settle any budget itself.
-pub async fn with_continuation_parent<T>(
+pub fn with_continuation_parent<T>(
     parent: &RunContext,
     future: impl Future<Output = T>,
-) -> T {
-    CONTINUATION_PARENT.scope(parent.clone(), future).await
+) -> impl Future<Output = T> {
+    CONTINUATION_PARENT.scope(parent.clone(), future)
 }
 pub fn current_continuation_parent() -> Option<RunContext> {
     CONTINUATION_PARENT.try_with(Clone::clone).ok()

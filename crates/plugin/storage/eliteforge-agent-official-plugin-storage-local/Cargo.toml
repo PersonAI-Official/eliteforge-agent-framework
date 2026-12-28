@@ -33,3 +33,6 @@ tempfile = "3"
 
 [build-dependencies]
 sha2 = "0.10"
+
+[lints]
+workspace = true

@@ -21,3 +21,6 @@ tokio.workspace = true
 tokio-util.workspace = true
 jsonschema = { version = "0.52.1", default-features = false }
 uuid = { version = "1", features = ["v4", "serde"] }
+
+[lints]
+workspace = true

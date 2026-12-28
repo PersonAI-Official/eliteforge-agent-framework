@@ -255,11 +255,9 @@ impl FromRow for ToolRow {
             started_at_ms: row.get::<_, Option<i64>>(21)?.map(row_u64).transpose()?,
             finished_at_ms: row.get::<_, Option<i64>>(22)?.map(row_u64).transpose()?,
         };
-        let record = record;
         let position: i64 = row.get(5)?;
         let override_json: Option<String> = row.get(20)?;
         let equals_public: bool = row.get::<_, i64>(23)? != 0;
-        let record = record;
         // Explicit: an override; else the public projection only when the
         // writer marked the result equal to it; else no model result exists.
         let model_result = match row_decode::<Message>(override_json)? {
