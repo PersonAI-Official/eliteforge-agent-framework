@@ -47,12 +47,6 @@ impl CapabilityPack for BoundCapabilityPack {
     fn version_bindings(&self) -> Vec<CapabilityVersionBinding> {
         self.original.version_bindings()
     }
-    fn protect_task(&self, run: RunId) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
-        self.original.protect_task(run)
-    }
-    fn release_task(&self, run: RunId) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
-        self.original.release_task(run)
-    }
 }
 
 /// Framework-owned plugin installation blueprint.

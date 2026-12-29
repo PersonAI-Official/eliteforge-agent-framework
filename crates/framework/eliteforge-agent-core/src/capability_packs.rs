@@ -311,18 +311,6 @@ pub trait CapabilityPack: Send + Sync {
     fn version_bindings(&self) -> Vec<CapabilityVersionBinding> {
         Vec::new()
     }
-    fn protect_task(
-        &self,
-        _run: crate::RunId,
-    ) -> futures::future::BoxFuture<'_, Result<(), crate::AgentError>> {
-        Box::pin(async { Ok(()) })
-    }
-    fn release_task(
-        &self,
-        _run: crate::RunId,
-    ) -> futures::future::BoxFuture<'_, Result<(), crate::AgentError>> {
-        Box::pin(async { Ok(()) })
-    }
 
     /// Child packs explicitly included in this pack.
     ///

@@ -1011,7 +1011,7 @@ impl McpClient {
                 let schema = Value::Object((*remote.input_schema).clone());
                 eliteforge_agent_core::compile_schema(&schema)
                     .map_err(|_| McpError::InvalidTool)?;
-                let descriptor = ToolDescriptor::new(
+                let mut descriptor = ToolDescriptor::new(
                     format!("mcp/{}/{}", self.0.config.namespace, name),
                     call_name,
                     remote.description.as_deref().unwrap_or_default(),
@@ -1024,6 +1024,13 @@ impl McpClient {
                         None => eliteforge_agent_core::ToolOperationKind::Unknown,
                     },
                 );
+                if self.0.config.elicitation.is_some() && !self.0.config.headless {
+                    // Interactive MCP connections manage their own active request timeout
+                    // (pausing while elicitation waits for the user) and per-prompt TTL,
+                    // so the outer tool timeout must not kill an open confirmation.
+                    descriptor =
+                        descriptor.with_timeout_scope(eliteforge_agent_core::ToolTimeoutScope::Run);
+                }
                 // Server annotations are hints, not authority to grant parallel safety.
                 tools.push(
                     ToolBinding::new(

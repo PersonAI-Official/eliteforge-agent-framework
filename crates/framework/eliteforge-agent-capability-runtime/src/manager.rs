@@ -31,12 +31,6 @@ pub struct PackVersionRequirement {
     pub digest: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DurablePackPin {
-    pub id: String,
-    pub scope: String,
-    pub versions: Vec<PackVersionRequirement>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ManagementEvent {
     Installed { package: String, version: String },
     Removed { package: String, version: String },
@@ -763,36 +757,6 @@ impl CapabilityPackManager {
         }
         Ok(contracts.into_values().collect())
     }
-    pub fn durable_pins(&self) -> RuntimeResult<Vec<DurablePackPin>> {
-        let path = self.root.join("pins.json");
-        if path.exists() {
-            Ok(serde_json::from_slice(&std::fs::read(path)?)?)
-        } else {
-            Ok(Vec::new())
-        }
-    }
-    pub fn pin(&self, pin: DurablePackPin) -> RuntimeResult<()> {
-        let _lock = self.lock_store()?;
-        let mut pins = self.durable_pins()?;
-        self.validate_versions(&pin.versions)?;
-        if let Some(existing) = pins.iter().find(|existing| existing.id == pin.id) {
-            if serde_json::to_value(existing)? != serde_json::to_value(&pin)? {
-                return Err(RuntimeError::Invalid(
-                    "a pending task cannot change its capability version requirement".into(),
-                ));
-            }
-            return Ok(());
-        }
-        pins.retain(|p| p.id != pin.id);
-        pins.push(pin);
-        atomic_json(&self.root.join("pins.json"), &pins)
-    }
-    pub fn unpin(&self, id: &str) -> RuntimeResult<()> {
-        let _lock = self.lock_store()?;
-        let mut pins = self.durable_pins()?;
-        pins.retain(|p| p.id != id);
-        atomic_json(&self.root.join("pins.json"), &pins)
-    }
     pub fn validate_versions(&self, versions: &[PackVersionRequirement]) -> RuntimeResult<()> {
         let installed = self.installed()?;
         for version in versions {
@@ -809,8 +773,8 @@ impl CapabilityPackManager {
         }
         Ok(())
     }
-    /// Read-only removal preflight using the same process, usage and durable-pin
-    /// checks as removal. The mutation repeats these checks under its locks.
+    /// Read-only removal preflight using the same process and usage checks as
+    /// removal. The mutation repeats these checks under its locks.
     pub fn check_remove(&self, package: &str, version: &semver::Version) -> RuntimeResult<()> {
         validate_id(package)?;
         let _lock = self.lock_store()?;
@@ -818,25 +782,6 @@ impl CapabilityPackManager {
         let _update = self
             .usage
             .begin_version_removal(package, &version.to_string())?;
-        let blockers: Vec<_> = self
-            .durable_pins()?
-            .into_iter()
-            .flat_map(|pin| {
-                pin.versions
-                    .into_iter()
-                    .filter(move |v| v.package == package && &v.version == version)
-                    .map(move |v| UsageBlocker {
-                        package: v.package,
-                        version: v.version.to_string(),
-                        scope: pin.scope.clone(),
-                        kind: "durable_pin".into(),
-                        label: pin.id.clone(),
-                    })
-            })
-            .collect();
-        if !blockers.is_empty() {
-            return Err(RuntimeError::Busy(blockers));
-        }
         Ok(())
     }
     pub fn remove(&self, package: &str, version: &semver::Version) -> RuntimeResult<()> {
@@ -846,25 +791,6 @@ impl CapabilityPackManager {
         let _update = self
             .usage
             .begin_version_removal(package, &version.to_string())?;
-        let blockers: Vec<_> = self
-            .durable_pins()?
-            .into_iter()
-            .flat_map(|pin| {
-                pin.versions
-                    .into_iter()
-                    .filter(move |v| v.package == package && &v.version == version)
-                    .map(move |v| UsageBlocker {
-                        package: v.package,
-                        version: v.version.to_string(),
-                        scope: pin.scope.clone(),
-                        kind: "durable_pin".into(),
-                        label: pin.id.clone(),
-                    })
-            })
-            .collect();
-        if !blockers.is_empty() {
-            return Err(RuntimeError::Busy(blockers));
-        }
         std::fs::remove_dir_all(
             self.root
                 .join("packs")

@@ -46,7 +46,7 @@ pub trait CapabilityPack: Send + Sync {
 - **`skill_sources`** contributes embedded or directory-backed Agent Skills. `registry_skill_sources` defaults to the same list and is the host-registration view; a pack with its own dynamic `SkillProvider` can override it.
 - **`requires_skills_runtime`** is normally derived automatically from `#[capability]` descriptors. Override it only for a pack that contributes a `SkillProvider` outside the descriptor system.
 - **`for_framework_scope`** is an advanced hook for rebuilding a pack for a Framework instance's scope. A normal pack leaves it as `None`.
-- `version_bindings`, `protect_task`, and `release_task` belong to managed dynamic-pack lifecycle. Native pack development leaves their defaults.
+- `version_bindings` belongs to managed dynamic-pack lifecycle. Native pack development leaves its default.
 
 For most packs implement none of this trait directly. `CapabilityPackBuilder<C>` implements `CapabilityPack` and covers configuration, plugins, includes, and skills. Use a custom struct when you need `preflight`, a custom `plugins()` calculation, or another hook above.
 

@@ -71,7 +71,7 @@ impl AgentBuilder {
         let registry = self.framework.registry()?;
         self.selection.validate_choices(&registry)?;
         let registry = self.selection.bind(&registry)?;
-        let (agent_loop, mut services, sinks, outputs) = (|| -> Result<_, AgentError> {
+        let (agent_loop, services, sinks, outputs) = (|| -> Result<_, AgentError> {
             let registry = &registry;
             let agent_loop = registry
                 .get::<LoopService>()
@@ -305,20 +305,6 @@ impl AgentBuilder {
             }
             Ok((agent_loop, services, sinks, outputs))
         })()?;
-        let packs = self.framework.capability_packs();
-        let versions: Vec<_> = packs
-            .iter()
-            .flat_map(|pack| pack.version_bindings())
-            .collect();
-        if !versions.is_empty()
-            && let Some(store) = services.state.take()
-        {
-            services.state = Some(Arc::new(crate::capability_state::CapabilityBoundState {
-                store,
-                packs,
-                versions,
-            }));
-        }
         let validation = async {
             agent_loop.validate_services_async(&services).await?;
             if let Some(models) = &services.models {

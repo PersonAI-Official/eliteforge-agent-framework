@@ -361,42 +361,6 @@ impl CapabilityPack for ManagedCapabilityPack {
             digest: self.pack.digest.clone(),
         }]
     }
-    fn protect_task(&self, run: RunId) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
-        let manager = self.manager.clone();
-        let pin = DurablePackPin {
-            id: format!(
-                "{}.{run}.{}",
-                crate::manager::hash(self.namespace.as_bytes()),
-                self.id()
-            ),
-            scope: self.namespace.clone(),
-            versions: vec![PackVersionRequirement {
-                package: self.id().into(),
-                version: self.pack.manifest.version.clone(),
-                digest: self.pack.digest.clone(),
-            }],
-        };
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || manager.pin(pin))
-                .await
-                .map_err(|e| AgentError::Run(e.to_string()))?
-                .map_err(|e| AgentError::Run(e.to_string()))
-        })
-    }
-    fn release_task(&self, run: RunId) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
-        let manager = self.manager.clone();
-        let id = format!(
-            "{}.{run}.{}",
-            crate::manager::hash(self.namespace.as_bytes()),
-            self.id()
-        );
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || manager.unpin(&id))
-                .await
-                .map_err(|e| AgentError::Run(e.to_string()))?
-                .map_err(|e| AgentError::Run(e.to_string()))
-        })
-    }
     fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
         let runtime_id = format!("{}.runtime", self.id());
         let shared = Arc::new(SelectedRuntime {

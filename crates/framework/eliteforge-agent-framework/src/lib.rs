@@ -14,8 +14,6 @@ mod model_runtime;
 pub use model_recovery::*;
 pub use model_runtime::*;
 
-mod capability_state;
-
 pub use eliteforge_agent_capability_runtime::*;
 
 mod model_call_budget;

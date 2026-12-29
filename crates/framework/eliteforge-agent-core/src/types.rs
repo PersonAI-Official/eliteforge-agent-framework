@@ -246,8 +246,10 @@ pub enum ToolOperationKind {
 }
 
 /// Selects the deadline for the tool body after admission. Tools that wait for
-/// another Agent use the enclosing run deadline instead of the ordinary tool
-/// timeout; user cancellation still interrupts the wait.
+/// another Agent or manage their own active-request and user-interaction
+/// deadlines (such as interactive MCP tools with elicitation) use the enclosing
+/// run deadline instead of the ordinary tool timeout; user cancellation still
+/// interrupts the wait.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ToolTimeoutScope {
     #[default]

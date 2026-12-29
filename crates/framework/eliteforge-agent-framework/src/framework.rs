@@ -352,7 +352,6 @@ struct FrameworkState {
 struct FrameworkInner {
     registry: ServiceRegistry,
     defaults: AgentSelection,
-    packs: Vec<Arc<dyn CapabilityPack>>,
     closed: AtomicBool,
     state: Mutex<FrameworkState>,
     drained: Notify,
@@ -395,12 +394,11 @@ impl Framework {
         container: PluginContainer,
         registry: ServiceRegistry,
         defaults: AgentSelection,
-        packs: Vec<Arc<dyn CapabilityPack>>,
+        _packs: Vec<Arc<dyn CapabilityPack>>,
     ) -> Self {
         Self(Arc::new(FrameworkInner {
             registry,
             defaults,
-            packs,
             closed: AtomicBool::new(false),
             state: Mutex::new(FrameworkState {
                 container: Some(container),
@@ -414,9 +412,6 @@ impl Framework {
             cancellation: CancellationToken::new(),
             active_operations: Mutex::default(),
         }))
-    }
-    pub(crate) fn capability_packs(&self) -> Vec<Arc<dyn CapabilityPack>> {
-        self.0.packs.clone()
     }
     pub fn builder() -> FrameworkBuilder {
         FrameworkBuilder::new()
