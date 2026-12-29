@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 全局色板、Markdown、代码高亮 | `packages/chat-theme/src/theme.scss` | 本契约；包 `exports` |
 | 共用控件与审批按钮 | `packages/chat-theme/src/primitives.css`、`approval-actions.css` | A2UI/Composer 主题文档 |
-| Chat 外观与挂点 | `packages/chat-{react,vue}/src/styles.css` 及两端组件 | `docs/integration-guide.md` |
+| Chat 外观与挂点 | `packages/chat-{react,vue}/src/styles.css`、`packages/chat-core/src/{history-rail,annotations,mcp-cards}.css` 及两端组件 | `docs/integration-guide.md` |
 | 独立输入区 | `packages/composer-core/src/styles.css`；两端 `Composer` | `docs/composer-theme.md`、`docs/composer-theme-tokens.json` |
 | A2UI | `packages/a2ui-core/{components,defaults,statistics,shadcn}.css`；两端渲染器 | `docs/a2ui-theme.md`、`docs/a2ui-theme-tokens.json` |
 | 动效 | `packages/motion-core/src/{index.ts,styles.css}`；两端 motion 入口 | `docs/motion.md`、`docs/motion-tokens.json` |
@@ -17,7 +17,7 @@
 ## 样式加载与作用域
 
 - Chat、Composer、A2UI 和 Terminal 的消费入口均为对应渲染包的 `styles.css`。Vite 构建提取 CSS，宿主应显式导入，不能只看源码中的 CSS import 就假设安装后的 JS 会加载全部样式。
-- Chat 构建合入 Composer、annotations、Mermaid、共用 primitives 以及组件引用的 A2UI 样式；独立 Composer/A2UI 不要求宿主安装 Tailwind 或全局 chat-theme。
+- Chat 构建合入 Composer、history-rail、annotations、mcp-cards、Mermaid、共用 primitives 以及组件引用的 A2UI 样式；独立 Composer/A2UI 不要求宿主安装 Tailwind 或全局 chat-theme。
 - `chat-theme` 根入口及 `styles.css` 都导出完整主题，另导出 `theme.scss`。它包含 `:root`、`html`、`body` 和全局控件规则，会影响宿主页面；已有设计系统应先评估，再决定引入或直接提供变量。
 - 色板定义了默认/`light` 与 `matrix-dark`。`data-theme="dark"` 有 Markdown 规则，但没有完整的普通深色色板；宿主必须提供所需深色变量，不能承诺仅切属性即可得到完整深色主题。
 - `motion-react` / `motion-vue` 没有 `./styles.css` 导出；其入口导入 `motion-core/styles.css` 策略样式。不要捏造框架包的 CSS 子路径。
@@ -127,11 +127,12 @@ resolved from existing public color tokens. Spacing uses `--agent-ui-space-1`,
 
 自 `1.0.0-preview.43` 起，React/Vue 的聊天扩展内容使用两个稳定布局挂点：`.ef-chat__message-addon` 位于每条经 `ChatBubble` 渲染的普通消息（含 `SYSTEM` 通知消息；工作过程消息、异步任务通知与交互回执除外）操作行之后（`data-message-id` 标识所属消息），`.ef-chat__tool-result` 位于工具卡标题行下方（`data-tool-result-view="host"`）。两者只提供 `min-width: 0`、`max-width: 100%`、`align-self: stretch` 等布局约束，复用既有 `--agent-ui-chat-*` / `--agent-ui-*` 变量，不新增主题变量；宿主自定义卡片应自行使用这些变量，不依赖内部 DOM 层级。React 通过 `renderToolResult` / `renderMessageAddon`，Vue 通过 `#tool-result` / `#toolResult` 与 `#message-addon` / `#messageAddon` 接入（驼峰别名优先），详见 `docs/integration-guide.md` 与对接 skill 的宿主运行契约。
 
-### MCP 交互卡片（since 1.0.0-preview.46）
+### MCP 交互卡片（since 1.0.0-preview.46，1.0.0-preview.47 完善）
 
 React 与 Vue 的 `McpElicitationCard` 和 `McpStepUpAuthCard` 共用 `packages/chat-core/src/mcp-cards.css`（由两端 `styles.css` 导入并随构建合并，不是独立 npm 样式入口）；`packages/chat-theme/src/primitives.css` 已将 `.ef-chat__mcp-card` 纳入 scoped `:where(...)` 基础控件与减少动效规则，独立渲染或嵌套在 `.ef-chat` 中均可继承变量。
 
 - 挂点：`data-theme-part="mcp-elicitation-card"`（含 `data-mode="form" | "url"`）与 `data-theme-part="mcp-step-up-auth-card"`。
 - 题头规范：无左侧装饰图标；`McpElicitationCard` 统一显示标题，不渲染 `MCP` 或模式标签，URL 模式不渲染冗余安全提示文本；`McpStepUpAuthCard` 仅保留 `403 insufficient_scope` 警告徽章（不渲染 `MCP` 标签）。
-- 变量复用：仅复用既有 `--agent-ui-chat-*`、`--agent-ui-control-*`、`--agent-ui-panel-*`、`--agent-ui-motion-*` 与 `--color-*` 语义变量，不新增主题变量，也不在组件根节点重定义 `--agent-ui-chat-*`。
-- React Native：`McpElicitationCard` 与 `McpStepUpAuthCard` 复用 `ChatReactNativeTheme` 令牌，支持宿主传入 `theme` 覆盖。
+- 动效策略：`McpElicitationCard` 与 `McpStepUpAuthCard` 使用 `<AgentMotion preset="enter" replayKey={request.id}>` 呈现入场动效（不使用原生 CSS 入场动画），避免切换标签页可见性时重播动画，并遵循 `MotionProvider` 与减少动效策略。
+- 容器查询与变量复用：`.ef-chat__mcp-card` 自声明 `container: ef-mcp-card / inline-size`，在窄栏/侧边聊天（`<= 520px`）自动切换为单列堆叠；组件内通过私有作用域 `--_mcp-*` 别名按 `--agent-ui-chat-*` → `--agent-ui-chat-*-color` → `--color-*` 链式回退解析颜色（嵌套于 `.ef-chat` 内或独立渲染表现一致，不在组件根节点覆写公开 `--agent-ui-chat-*`），并复用 `--agent-ui-control-*`、`--agent-ui-panel-*`、`--agent-ui-motion-*`、`--agent-ui-font-mono`、`--agent-ui-border-width`、`--agent-ui-focus-ring-*`、`--agent-ui-disabled-opacity`、`--agent-ui-system-font-size`，同时为 `.ef-chat__mcp-select option` 提供深色模式对比度样式，不新增公开主题变量。
+- React Native：`McpElicitationCard` 与 `McpStepUpAuthCard` 复用 `ChatReactNativeTheme` 令牌并支持宿主传入 `theme` 覆盖；默认主题提供 `subtleSurfaceColor`、`warningColor`、`warningBackgroundColor` 与 `dangerBackgroundColor` 以确保 MCP 卡片对比度。

@@ -6,7 +6,7 @@
 
 | 用途 | 包后缀 | 对接入口 |
 | --- | --- | --- |
-| React / Vue 聊天 | `chat-react` / `chat-vue`、`chat-core` | `ChatRuntimeWindow`、`ChatPanel`、`ChatWindow`、`ChatAdapter` |
+| React / Vue 聊天 | `chat-react` / `chat-vue`、`chat-core` | `ChatRuntimeWindow`、`ChatPanel`、`ChatWindow`、`ChatAdapter`、`McpElicitationCard`、`McpStepUpAuthCard` |
 | 可选全局主题 | `chat-theme` | 根入口、`styles.css` 或 `theme.scss` |
 | 独立输入区 | `composer-react` / `composer-vue` | `Composer`；core 类型由渲染包重导出 |
 | 输入区共享类型和工具 | `composer-core` | 按需直接使用；渲染包依赖它 |
@@ -14,7 +14,7 @@
 | 自定义动效 | `motion-react` / `motion-vue` | `MotionProvider`、`AgentMotion`、`useMotion` |
 | 动效公共参数与策略样式 | `motion-core` | 框架动效包依赖它 |
 | 浏览器终端 | `terminal` | `initTerminal`、`TerminalTransport`、`AITransport` |
-| React Native 聊天 | `chat-react-native` | `ChatPanel`、`MessageList`、`MessageBubble`、`ToolCard`、`WorkRail`、`ApprovalCard`、`Composer` |
+| React Native 聊天 | `chat-react-native` | `ChatPanel`、`MessageList`、`MessageBubble`、`ToolCard`、`WorkRail`、`ApprovalCard`、`Composer`、`McpElicitationCard`、`McpStepUpAuthCard` |
 | React Native A2UI | `a2ui-react-native` | `A2UISurface`、`A2UIRenderer` |
 
 Chat 与 A2UI 的框架包也重导出 MotionProvider 等动效 API，无需仅为 Provider 重复安装框架 motion 包。直接从某个包导入时，应在宿主清单中声明该包，不依赖偶然的依赖提升。
@@ -27,10 +27,10 @@ Chat 与 A2UI 的框架包也重导出 MotionProvider 等动效 API，无需仅�
 @personai:registry=https://registry.npmjs.org/
 ```
 
-当前基线（`1.0.0-preview.46`）React 聊天示例：
+当前基线（`1.0.0-preview.47`）React 聊天示例：
 
 ```sh
-npm install --save-exact @personai/agent-ui-chat-react@1.0.0-preview.46 @personai/agent-ui-chat-core@1.0.0-preview.46
+npm install --save-exact @personai/agent-ui-chat-react@1.0.0-preview.47 @personai/agent-ui-chat-core@1.0.0-preview.47
 ```
 
 Vue 将 `chat-react` 换成 `chat-vue`；React Native 使用 `chat-react-native` 与 `chat-core/headless`（peer 为 `react`/`react-native`，无 CSS 入口）。需要完整全局主题时另装同版本 `chat-theme`；其他包按表选择。所有包都是 ESM，构建工具需要处理对应 CSS。
@@ -42,7 +42,7 @@ Vue 将 `chat-react` 换成 `chat-vue`；React Native 使用 `chat-react-native`
 核查版本、依赖与安装来源：
 
 ```sh
-npm view @personai/agent-ui-chat-react@1.0.0-preview.46 version peerDependencies exports --json --registry=https://registry.npmjs.org/
+npm view @personai/agent-ui-chat-react@1.0.0-preview.47 version peerDependencies exports --json --registry=https://registry.npmjs.org/
 npm ls --all
 ```
 
