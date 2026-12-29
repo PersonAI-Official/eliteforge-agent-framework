@@ -182,6 +182,9 @@ macro_rules! contribution_plugin {
                     implementation,
                 }
             }
+            pub fn named_arc(id: impl Into<String>, implementation: Arc<dyn $interface>) -> Self {
+                Self::from_arc(id, implementation)
+            }
         }
         #[async_trait]
         impl Plugin for $name {
@@ -289,6 +292,7 @@ contribution_plugin!(
     MediaSourceResolver,
     MediaSourceResolverService
 );
+contribution_plugin!(MediaHydratorPlugin, MediaHydrator, MediaHydratorService);
 contribution_plugin!(
     FileFormatDecoderPlugin,
     FileFormatDecoder,

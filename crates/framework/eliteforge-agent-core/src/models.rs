@@ -39,6 +39,9 @@ pub struct ModelDescriptor {
     /// Configured/provider output ceiling, independent of the total window.
     #[serde(default)]
     pub max_output_tokens: Option<u32>,
+    /// Optional serialized HTTP request body limit in bytes for this model/provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_request_bytes: Option<usize>,
     /// None means unknown, not unsupported.
     pub supports_tools: Option<bool>,
     pub input_modalities: Vec<Modality>,
@@ -54,12 +57,17 @@ impl ModelDescriptor {
             context_window_tokens: None,
             max_input_tokens: None,
             max_output_tokens: None,
+            max_request_bytes: None,
             supports_tools: None,
             input_modalities: vec![Modality::Text],
             output_modalities: vec![Modality::Text],
             supports_structured_output: None,
             metadata: BTreeMap::new(),
         }
+    }
+    pub fn with_max_request_bytes(mut self, bytes: Option<usize>) -> Self {
+        self.max_request_bytes = bytes;
+        self
     }
     pub fn with_input_modalities(mut self, modalities: impl IntoIterator<Item = Modality>) -> Self {
         self.input_modalities = modalities.into_iter().collect();

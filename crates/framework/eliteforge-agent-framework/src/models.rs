@@ -437,6 +437,7 @@ impl ModelInvoker {
             used: std::sync::atomic::AtomicUsize::new(0),
         };
         let mut overflow: Option<(String, Vec<Message>)> = None;
+        let mut byte_tightening_level: u8 = 0;
         loop {
             let catalog = catalog_snapshot.as_ref();
             context.check_cancelled()?;
@@ -689,6 +690,22 @@ impl ModelInvoker {
                 target: &selected,
                 authorized_tools: call.tools,
             };
+            let mut request_extensions = context.extensions.clone();
+            if byte_tightening_level == 1 {
+                let base_limit = descriptor.max_request_bytes.unwrap_or(16 * 1024 * 1024);
+                request_extensions.insert(PayloadByteLimitOverride {
+                    max_request_bytes: Some(base_limit.saturating_mul(3) / 4),
+                    max_image_size_bytes: Some(150 * 1024),
+                    max_image_edge_px: Some(1024),
+                    max_recent_images: Some(6),
+                    strip_all_media: false,
+                });
+            } else if byte_tightening_level >= 2 {
+                request_extensions.insert(PayloadByteLimitOverride {
+                    strip_all_media: true,
+                    ..Default::default()
+                });
+            }
             let response = tokio::select! {
                 biased;
                 _ = context.cancelled() => Err(ModelError::Indeterminate("model invocation cancelled".into())),
@@ -698,7 +715,7 @@ impl ModelInvoker {
                     ChatRequest {
                         messages,
                         tools: call.tools.to_vec(),
-                        extensions: context.extensions.clone(),
+                        extensions: request_extensions,
                         options: call.options.clone(),
                     },
                     &invocation_context,
@@ -1168,6 +1185,20 @@ impl ModelInvoker {
                 }
                 Err(ModelError::ContextOverflow(message))
                     if !stream.emitted.load(Ordering::Acquire)
+                        && is_byte_limit_overflow(&message)
+                        && attempted_messages.iter().any(|m| m.content.has_media())
+                        && byte_tightening_level < 2 =>
+                {
+                    byte_tightening_level += 1;
+                    context
+                        .emit(AgentEvent::ModelRetry {
+                            step: call.step,
+                            attempt,
+                        })
+                        .await;
+                }
+                Err(ModelError::ContextOverflow(message))
+                    if !stream.emitted.load(Ordering::Acquire)
                         && recoveries < call.limits.max_overflow_recoveries =>
                 {
                     overflow = Some((message, attempted_messages));
@@ -1180,6 +1211,16 @@ impl ModelInvoker {
             }
         }
     }
+}
+
+fn is_byte_limit_overflow(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("byte limit")
+        || lower.contains("payload_too_large")
+        || lower.contains("payload too large")
+        || lower.contains("request_too_large")
+        || lower.contains("entity too large")
+        || lower.contains("http 413")
 }
 
 /// One attempt message as the committer stores it: the public record next to

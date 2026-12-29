@@ -22,6 +22,7 @@ pub enum ExternalCliKind {
     Codex,
     OpenCode,
     Dsh,
+    Agy,
 }
 #[derive(Debug, Clone)]
 pub struct ExternalCliRequest {

@@ -449,6 +449,7 @@ pub fn model_descriptor(config: &AgentModelConfig) -> fw::ModelDescriptor {
         .with_input_modalities([fw::Modality::Text, fw::Modality::Image]);
     descriptor.context_window_tokens = config.context_window_tokens.map(|v| v as usize);
     descriptor.max_output_tokens = config.max_tokens.filter(|v| *v > 0);
+    descriptor.max_request_bytes = config.max_request_bytes.filter(|v| *v > 0);
     descriptor
 }
 pub fn model_protocol(config: &AgentModelConfig) -> &'static str {

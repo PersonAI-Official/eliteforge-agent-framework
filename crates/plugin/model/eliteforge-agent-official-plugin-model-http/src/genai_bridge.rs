@@ -110,6 +110,18 @@ pub(crate) async fn generate(
     input.options.temperature = config.temperature;
     input.options.top_p = config.top_p;
     input.options.max_output_tokens = config.max_tokens;
+    let max_bytes = config
+        .max_request_bytes
+        .filter(|&bytes| bytes > 0)
+        .unwrap_or(crate::DEFAULT_MAX_REQUEST_BYTES);
+    let encoded_len = serde_json::to_vec(&(&input.messages, &input.tools))
+        .map_err(|_| fw::ModelError::Fatal("invalid model body".into()))?
+        .len();
+    if encoded_len > max_bytes {
+        return Err(fw::ModelError::ContextOverflow(format!(
+            "model request exceeds byte limit ({encoded_len} > {max_bytes} bytes)"
+        )));
+    }
     let result = adapter
         .generate_with_usage(&config.model_name, input, &Sink(sink))
         .await?;

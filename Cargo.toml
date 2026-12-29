@@ -54,7 +54,7 @@ resolver = "2"
 [workspace.package]
 license-file = "LICENSE"
 repository = "https://gitee.com/person-ai/eliteforge-agent-framework"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 
 [workspace.lints.clippy]

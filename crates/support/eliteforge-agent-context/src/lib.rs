@@ -13,6 +13,9 @@ pub use summary::*;
 mod media;
 pub use media::*;
 
+mod media_hydrator;
+pub use media_hydrator::*;
+
 mod image_evidence;
 pub use image_evidence::*;
 

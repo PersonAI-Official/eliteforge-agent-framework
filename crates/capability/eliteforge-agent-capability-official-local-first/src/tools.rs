@@ -15,9 +15,11 @@ pub use eliteforge_agent_official_plugin_tools_mcp::{
 pub use eliteforge_agent_context::{
     ArtifactChunk, ArtifactError, ArtifactId, ArtifactMetadata, ArtifactStore, ArtifactStorePlugin,
     ArtifactStoreService, AuthorizedArtifactSessions, DEFAULT_FILE_READ_MAX_BYTES,
-    DEFAULT_OFFLOAD_MAX_TOKENS, MAX_FILE_READ_MAX_BYTES, SessionAutoArtifactQuota,
-    TOOL_OUTPUT_OFFLOAD_PLUGIN_ID, ToolOutputOffloadConfig, ToolOutputOffloadPlugin,
-    approximate_token_count,
+    DEFAULT_MAX_IMAGE_EDGE_PX, DEFAULT_MAX_IMAGE_SIZE_BYTES, DEFAULT_MAX_IMAGE_SIZE_KB,
+    DEFAULT_MAX_RECENT_IMAGES, DEFAULT_MEDIA_HYDRATOR_PLUGIN_ID, DEFAULT_OFFLOAD_MAX_TOKENS,
+    DefaultMediaHydrator, MAX_FILE_READ_MAX_BYTES, MediaHydrationConfig,
+    MediaHydrationConfigProvider, SessionAutoArtifactQuota, TOOL_OUTPUT_OFFLOAD_PLUGIN_ID,
+    ToolOutputOffloadConfig, ToolOutputOffloadPlugin, approximate_token_count,
 };
 pub use eliteforge_agent_core::{
     FILE_READ_CALL_NAME, FILE_READ_TOOL_ID, FileFormatDecoder, FileFormatDecoderPlugin,
@@ -64,6 +66,7 @@ pub const HUMAN_INTERACTION_PACK: &str = "framework.tool-pack.human";
 pub const AGENT_COLLABORATION_PACK: &str = "framework.tool-pack.agent-collaboration";
 pub const TOOL_DISCOVERY_PACK: &str = "framework.tool-pack.discovery";
 pub const TOOL_OUTPUT_OFFLOAD_PACK: &str = "framework.tool-pack.artifact-offload";
+pub const MEDIA_HYDRATION_PACK: &str = "framework.media-hydration";
 
 /// Choose the local tool groups granted to one Agent. An empty selection grants
 /// no local tools. The existing individual packs remain available for callers
@@ -144,6 +147,29 @@ pub fn tool_output_offload_pack(config: ToolOutputOffloadConfig) -> CapabilityPa
     let plugin = ToolOutputOffloadPlugin::new(config);
     CapabilityPackBuilder::new(TOOL_OUTPUT_OFFLOAD_PACK, ())
         .plugin_factory(ConfiguredPluginFactory::from_config(plugin))
+}
+
+/// Default replaceable `framework.media-hydrator` capability pack with static config.
+pub fn media_hydration_pack(config: MediaHydrationConfig) -> CapabilityPackBuilder<()> {
+    CapabilityPackBuilder::new(MEDIA_HYDRATION_PACK, ()).plugin(
+        eliteforge_agent_core::MediaHydratorPlugin::new(
+            DEFAULT_MEDIA_HYDRATOR_PLUGIN_ID,
+            DefaultMediaHydrator::new(config),
+        ),
+    )
+}
+
+/// Default replaceable `framework.media-hydrator` capability pack with a hot-reload
+/// configuration provider.
+pub fn media_hydration_pack_with_provider(
+    provider: MediaHydrationConfigProvider,
+) -> CapabilityPackBuilder<()> {
+    CapabilityPackBuilder::new(MEDIA_HYDRATION_PACK, ()).plugin(
+        eliteforge_agent_core::MediaHydratorPlugin::new(
+            DEFAULT_MEDIA_HYDRATOR_PLUGIN_ID,
+            DefaultMediaHydrator::with_provider(provider),
+        ),
+    )
 }
 
 /// Group every configured MCP server under one pack. The empty selection

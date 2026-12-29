@@ -1,7 +1,7 @@
 use std::{path::Path, process::Stdio};
 
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 
@@ -215,6 +215,31 @@ impl ExternalCli {
             SystemAgentCliKind::OpenCode => {
                 unreachable!("opencode uses its own server protocol")
             }
+            SystemAgentCliKind::Agy => {
+                command.args([
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "--add-dir",
+                    working_directory,
+                ]);
+                if self.auto_approve {
+                    command.arg("--dangerously-skip-permissions");
+                }
+                if let Some(effort) = normalized_value(self.reasoning_effort.clone()) {
+                    command.arg("--effort");
+                    command.arg(effort);
+                }
+                if let Some(model_name) = normalized_value(context.model.clone()) {
+                    command.arg("--model");
+                    command.arg(model_name);
+                }
+                if let Some(session_id) = resume_session_id {
+                    command.arg("--conversation");
+                    command.arg(session_id);
+                }
+            }
         }
 
         Ok(command)
@@ -227,7 +252,12 @@ impl ExternalCli {
     ) -> Result<ExternalAgentResult, TransportError> {
         let mut command = self.build_command(&context)?;
         command.kill_on_drop(true);
-        command.stdin(Stdio::null());
+        let send_stream_json_prompt = self.kind == SystemAgentCliKind::Agy;
+        command.stdin(if send_stream_json_prompt {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
 
@@ -245,6 +275,32 @@ impl ExternalCli {
             .map_err(|error| {
                 TransportError::Failed(format!("CLI process ownership failed: {error}"))
             })?;
+        let mut reader_handles = Vec::with_capacity(3);
+        let stdin_task = if send_stream_json_prompt {
+            let mut stdin = child.stdin.take().ok_or_else(|| {
+                TransportError::Failed(format!(
+                    "{} command did not expose stdin stream",
+                    system_agent_name(self.kind)
+                ))
+            })?;
+            let payload = serde_json::json!({
+                "event": "user",
+                "message": { "content": context.prompt.trim() }
+            });
+            let mut bytes = serde_json::to_vec(&payload).map_err(|error| {
+                TransportError::Failed(format!("failed to serialize agy prompt: {error}"))
+            })?;
+            bytes.push(b'\n');
+            let task = tokio::spawn(async move {
+                // Ignore broken pipe when the child exits early with a structured error.
+                let _ = stdin.write_all(&bytes).await;
+                let _ = stdin.shutdown().await;
+            });
+            reader_handles.push(task.abort_handle());
+            Some(task)
+        } else {
+            None
+        };
         let stdout = child.stdout.take().ok_or_else(|| {
             TransportError::Failed(format!(
                 "{} command did not expose stdout stream",
@@ -296,7 +352,9 @@ impl ExternalCli {
         });
 
         // Reader tasks must not outlive a stopped/dropped Framework run.
-        let _readers = AbortReaders(vec![stdout_task.abort_handle(), stderr_task.abort_handle()]);
+        reader_handles.push(stdout_task.abort_handle());
+        reader_handles.push(stderr_task.abort_handle());
+        let _readers = AbortReaders(reader_handles);
         let status = child.wait().await.map_err(|error| {
             TransportError::Failed(format!(
                 "{} command failed while waiting: {error}",
@@ -305,6 +363,9 @@ impl ExternalCli {
         })?;
 
         tree.terminate();
+        if let Some(task) = stdin_task {
+            let _ = task.await;
+        }
         let stream_output = stdout_task
             .await
             .map_err(|error| {
@@ -326,11 +387,24 @@ impl ExternalCli {
             .map_err(TransportError::Failed)?;
 
         if !status.success() {
+            let diagnostic = stream_output
+                .parsed
+                .error
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or(&stderr);
             return Err(TransportError::Failed(format_command_failure(
                 self.kind,
                 status.code(),
                 &stream_output.stdout,
-                &stderr,
+                diagnostic,
+            )));
+        }
+
+        if let Some(error) = stream_output.parsed.error.as_deref() {
+            return Err(TransportError::Failed(format!(
+                "{} command failed: {error}",
+                system_agent_name(self.kind)
             )));
         }
 
@@ -436,6 +510,7 @@ fn system_agent_name(kind: SystemAgentCliKind) -> &'static str {
         SystemAgentCliKind::Codex => "codex",
         SystemAgentCliKind::OpenCode => "opencode",
         SystemAgentCliKind::Dsh => "dsh",
+        SystemAgentCliKind::Agy => "agy",
     }
 }
 

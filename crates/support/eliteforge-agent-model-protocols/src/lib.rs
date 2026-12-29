@@ -502,11 +502,18 @@ fn http_error(status: u16, body: &str) -> ModelError {
         .pointer("/error/code")
         .or_else(|| body.pointer("/error/type"))
         .and_then(|v| v.as_str());
-    if matches!(
-        code,
-        Some("context_length_exceeded" | "context_window_exceeded")
-    ) {
-        ModelError::ContextOverflow("model context limit exceeded".into())
+    if status == 413
+        || matches!(
+            code,
+            Some(
+                "context_length_exceeded"
+                    | "context_window_exceeded"
+                    | "payload_too_large"
+                    | "request_too_large"
+            )
+        )
+    {
+        ModelError::ContextOverflow("model request exceeds byte or context limit".into())
     } else if status == 429 || status == 408 || (500..=599).contains(&status) {
         ModelError::Transient(format!("model HTTP {status}"))
     } else {

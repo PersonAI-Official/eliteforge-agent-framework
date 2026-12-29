@@ -682,6 +682,9 @@ fn read_image(
     } else {
         MediaSource::Base64(STANDARD.encode(bytes))
     };
+    let estimated_tokens = config
+        .image_tokens
+        .map(|_| estimate_scaled_image_tokens(width, height, 1568));
     let data =
         json!({"path":path,"mimeType":mime,"width":width,"height":height,"sizeBytes":bytes.len()});
     Ok(ToolOutput {
@@ -695,12 +698,29 @@ fn read_image(
                     mime_type: mime.into(),
                     source,
                     name: Some(path),
-                    estimated_tokens: config.image_tokens,
+                    estimated_tokens,
                 },
             },
         ]),
         ..Default::default()
     })
+}
+
+fn estimate_scaled_image_tokens(width: u32, height: u32, max_edge: u32) -> usize {
+    let longest = width.max(height);
+    let (scaled_w, scaled_h) = if longest > max_edge && max_edge > 0 {
+        let sw = (u64::from(width) * u64::from(max_edge)).div_ceil(u64::from(longest)) as u32;
+        let sh = (u64::from(height) * u64::from(max_edge)).div_ceil(u64::from(longest)) as u32;
+        (sw.max(1), sh.max(1))
+    } else {
+        (width.max(1), height.max(1))
+    };
+    let tokens = u128::from(scaled_w)
+        .div_ceil(32)
+        .saturating_mul(u128::from(scaled_h).div_ceil(32))
+        .saturating_mul(12)
+        .div_ceil(10);
+    usize::try_from(tokens.clamp(1, 4096)).unwrap_or(1500)
 }
 
 struct TextBuffer<'a> {

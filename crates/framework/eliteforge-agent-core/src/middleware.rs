@@ -3,6 +3,17 @@ use crate::*;
 use async_trait::async_trait;
 use std::sync::Arc;
 
+/// Per-attempt override injected by `ModelInvoker` when retrying after a
+/// request byte-limit or HTTP 413 `ContextOverflow` error.
+#[derive(Debug, Clone, Default)]
+pub struct PayloadByteLimitOverride {
+    pub max_request_bytes: Option<usize>,
+    pub max_image_size_bytes: Option<usize>,
+    pub max_image_edge_px: Option<u32>,
+    pub max_recent_images: Option<usize>,
+    pub strip_all_media: bool,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ModelDispatchReport {
     pub model: ModelRef,
@@ -240,6 +251,64 @@ impl ModelNext<'_> {
     }
 }
 
+fn estimate_json_value_bytes(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null => 4,
+        serde_json::Value::Bool(true) => 4,
+        serde_json::Value::Bool(false) => 5,
+        serde_json::Value::Number(n) => n.to_string().len(),
+        serde_json::Value::String(s) => s.len().saturating_add(2),
+        serde_json::Value::Array(items) => items.iter().fold(2usize, |acc, item| {
+            acc.saturating_add(estimate_json_value_bytes(item) + 1)
+        }),
+        serde_json::Value::Object(map) => map.iter().fold(2usize, |acc, (k, v)| {
+            acc.saturating_add(k.len() + 4 + estimate_json_value_bytes(v))
+        }),
+    }
+}
+
+fn estimate_chat_request_bytes(request: &ChatRequest) -> usize {
+    let mut total = 256usize;
+    for message in &request.messages {
+        total = total.saturating_add(64);
+        for block in &message.content.0 {
+            match block {
+                ContentBlock::Text { text } => total = total.saturating_add(text.len() + 16),
+                ContentBlock::Json { value } => {
+                    total = total.saturating_add(estimate_json_value_bytes(value) + 16);
+                }
+                ContentBlock::Resource { resource } => {
+                    total = total.saturating_add(resource.uri.len() + 64);
+                }
+                ContentBlock::Media { media } => {
+                    let payload = match &media.source {
+                        MediaSource::Base64(data) => data.len(),
+                        MediaSource::Url(url) => url.len(),
+                    };
+                    total = total.saturating_add(payload + media.mime_type.len() + 96);
+                }
+            }
+        }
+        for call in &message.tool_calls {
+            total = total.saturating_add(
+                call.id.len()
+                    + call.call_name.len()
+                    + estimate_json_value_bytes(&call.arguments)
+                    + 64,
+            );
+        }
+    }
+    for tool in &request.tools {
+        total = total.saturating_add(
+            tool.call_name.len()
+                + tool.description.len()
+                + estimate_json_value_bytes(&tool.input_schema)
+                + 64,
+        );
+    }
+    total
+}
+
 #[doc(hidden)]
 pub async fn validate_model_request(
     request: &ChatRequest,
@@ -259,6 +328,14 @@ pub async fn validate_model_request(
         return Err(ModelError::ContextOverflow(
             "composed model request exceeds budget".into(),
         ));
+    }
+    if let Some(limit_bytes) = descriptor.max_request_bytes {
+        let estimated_bytes = estimate_chat_request_bytes(request);
+        if estimated_bytes > limit_bytes {
+            return Err(ModelError::ContextOverflow(format!(
+                "model request exceeds byte limit ({estimated_bytes} > {limit_bytes} bytes)"
+            )));
+        }
     }
     if !request.tools.is_empty() && descriptor.supports_tools == Some(false) {
         return Err(ModelError::Fatal(

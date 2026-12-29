@@ -7,6 +7,7 @@
 | 字段 | 必须满足 |
 | --- | --- |
 | `domains[].code` | 原样匹配 `^[A-Z0-9_]{1,64}$`，领域内无重名 |
+| `domains[].mainAgentPrompt` | 可选对象 `{ "mode": "Append" \| "Override", "content": "..." }`；`mode` 省略时默认为 `"Append"`，`content` 必须非空且不超过 65,536 字节。仅作用于 `main-agent`，不影响 PersonAI（`main-assistant`）及其他智能体；用户在管理界面修改后，能力包升级会保留用户编辑 |
 | `menus[].code` | 原样匹配 `^[A-Z0-9_]{1,64}$`，菜单内无重名 |
 | `menus[].menuType` | 只允许 `Group` / `PackPage` / `ExternalLink` / `Widget`；能力包不能使用 `Internal`（内置页面），`BuiltInPage` 不是合法类型 |
 | `layouts` 的对象键 | 与本包某个 `domains[].code` 完全相同 |

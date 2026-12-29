@@ -99,11 +99,16 @@ impl Default for ModelHttpClient {
     }
 }
 
+/// Default maximum serialized HTTP request body size (16 MiB) when no
+/// model- or provider-specific override is configured.
+pub const DEFAULT_MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+
 pub struct HttpModelTransport {
     client: ModelHttpClient,
     base_url: String,
     api_key: String,
     headers: reqwest::header::HeaderMap,
+    max_request_bytes: usize,
 }
 impl HttpModelTransport {
     pub fn new(
@@ -116,7 +121,14 @@ impl HttpModelTransport {
             base_url: base_url.into(),
             api_key: api_key.into(),
             headers: reqwest::header::HeaderMap::new(),
+            max_request_bytes: DEFAULT_MAX_REQUEST_BYTES,
         }
+    }
+    pub fn with_max_request_bytes(mut self, limit: Option<usize>) -> Self {
+        if let Some(limit) = limit.filter(|&bytes| bytes > 0) {
+            self.max_request_bytes = limit;
+        }
+        self
     }
     pub fn with_headers(
         mut self,
@@ -129,12 +141,14 @@ impl HttpModelTransport {
         if self.base_url.trim().is_empty() || path.trim_matches('/').is_empty() {
             return Err(ModelError::Fatal("model endpoint is required".into()));
         }
-        if serde_json::to_vec(body)
+        let encoded_len = serde_json::to_vec(body)
             .map_err(|_| ModelError::Fatal("invalid model body".into()))?
-            .len()
-            > 16 * 1024 * 1024
-        {
-            return Err(ModelError::Fatal("model request exceeds byte limit".into()));
+            .len();
+        if encoded_len > self.max_request_bytes {
+            return Err(ModelError::ContextOverflow(format!(
+                "model request exceeds byte limit ({encoded_len} > {} bytes)",
+                self.max_request_bytes
+            )));
         }
         let request = self
             .client
@@ -284,6 +298,7 @@ pub struct PersonAiModelTransport {
     context: crab_serverapi::AuthorizedClientContext,
     quality: crab_serverapi::gateway::QualityType,
     conversation: Option<String>,
+    max_request_bytes: usize,
 }
 impl PersonAiModelTransport {
     pub fn new(
@@ -308,7 +323,14 @@ impl PersonAiModelTransport {
             context,
             quality,
             conversation,
+            max_request_bytes: DEFAULT_MAX_REQUEST_BYTES,
         })
+    }
+    pub fn with_max_request_bytes(mut self, limit: Option<usize>) -> Self {
+        if let Some(limit) = limit.filter(|&bytes| bytes > 0) {
+            self.max_request_bytes = limit;
+        }
+        self
     }
     fn request(&self, path: &str, body: &Value) -> Result<reqwest::RequestBuilder, ModelError> {
         use crab_serverapi::crypto::ClientEnvelopeEncryptor;
@@ -323,12 +345,14 @@ impl PersonAiModelTransport {
                 body["conversation_id"] = Value::String(id.clone());
             }
         }
-        if serde_json::to_vec(&body)
+        let encoded_len = serde_json::to_vec(&body)
             .map_err(|_| ModelError::Fatal("invalid model body".into()))?
-            .len()
-            > 16 * 1024 * 1024
-        {
-            return Err(ModelError::Fatal("model request exceeds byte limit".into()));
+            .len();
+        if encoded_len > self.max_request_bytes {
+            return Err(ModelError::ContextOverflow(format!(
+                "model request exceeds byte limit ({encoded_len} > {} bytes)",
+                self.max_request_bytes
+            )));
         }
         let envelope =
             ClientEnvelopeEncryptor::encrypt_with_context(&self.context, &body.to_string())
@@ -429,8 +453,19 @@ pub fn status_error(status: u16, body: &Value) -> ModelError {
         .filter_map(Value::as_str)
         .find(|value| !value.trim().is_empty())
         .unwrap_or("");
-    if matches!(code, "context_length_exceeded" | "context_window_exceeded") {
-        return ModelError::ContextOverflow("model context exceeded".into());
+    if matches!(
+        code,
+        "context_length_exceeded"
+            | "context_window_exceeded"
+            | "payload_too_large"
+            | "request_too_large"
+    ) || status == 413
+    {
+        return ModelError::ContextOverflow(if status == 413 {
+            "model request exceeds byte limit (HTTP 413)".into()
+        } else {
+            "model context exceeded".into()
+        });
     }
     let message = [
         body.pointer("/error/message"),
@@ -443,6 +478,13 @@ pub fn status_error(status: u16, body: &Value) -> ModelError {
     .find(|value| !value.trim().is_empty())
     .unwrap_or("model request failed")
     .to_string();
+    let lower_message = message.to_ascii_lowercase();
+    if lower_message.contains("payload too large")
+        || lower_message.contains("request entity too large")
+        || lower_message.contains("exceeds byte limit")
+    {
+        return ModelError::ContextOverflow(format!("model request exceeds byte limit: {message}"));
+    }
     let code = if message.contains("device_unbound") || message.contains("设备已解绑") {
         "device_unbound"
     } else {
@@ -625,6 +667,7 @@ impl crate::ModelTransportFactory for HttpModelTransportFactory {
     ) -> Result<Arc<dyn ModelTransport>, ModelError> {
         Ok(Arc::new(
             HttpModelTransport::new(self.client.clone(), &config.base_url, &config.api_key)
+                .with_max_request_bytes(config.max_request_bytes)
                 .with_headers(&config.request_headers)?,
         ))
     }

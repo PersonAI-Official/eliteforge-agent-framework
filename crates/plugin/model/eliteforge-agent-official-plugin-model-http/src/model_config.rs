@@ -31,4 +31,7 @@ pub struct AgentModelConfig {
     pub context_window_tokens: Option<u32>,
     pub top_p: Option<f64>,
     pub max_retries: Option<u32>,
+    /// Optional serialized HTTP request body limit in bytes. `None` uses the transport default (16 MiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_request_bytes: Option<usize>,
 }

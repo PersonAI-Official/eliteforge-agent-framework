@@ -47,6 +47,7 @@ impl ExtensionContract {
             | "framework.context-assembler"
             | "framework.context-budget"
             | "framework.context-reducer"
+            | "framework.media-hydrator"
             | OAUTH2_ENGINE_EXTENSION => eliteforge_agent_core::ExtensionBinding::SelectOne,
             _ => eliteforge_agent_core::ExtensionBinding::Contributions,
         }

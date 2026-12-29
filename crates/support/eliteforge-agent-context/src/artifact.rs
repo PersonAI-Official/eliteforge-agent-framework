@@ -12,7 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use eliteforge_agent_core::{
     AgentError, BatchOutputBudget, ChatRequest, ChatResponse, Content, ContentBlock,
     FILE_READ_CALL_NAME, FILE_READ_TOOL_ID, FileFormatDecoder, MediaContent, MediaSource,
-    MediaSourceResolver, MediaSourceResolverPlugin, Modality, ModelError, ModelInvocationContext,
+    MediaSourceResolver, MediaSourceResolverPlugin, ModelError, ModelInvocationContext,
     ModelMiddleware, ModelMiddlewarePlugin, ModelNext, Plugin, PluginContext, PluginError,
     PluginReadyContext, ResourceReference, RunContext, SessionLifecycleStore,
     SessionLifecycleStoreService, StateError, ToolBatchItemResult, ToolBatchResult,
@@ -1612,20 +1612,6 @@ async fn read_full_artifact(
     Ok(out)
 }
 
-fn mime_modality(mime: &str) -> Modality {
-    if mime.starts_with("image/") {
-        Modality::Image
-    } else if mime.starts_with("audio/") {
-        Modality::Audio
-    } else if mime.starts_with("video/") {
-        Modality::Video
-    } else if mime.starts_with("text/") {
-        Modality::Text
-    } else {
-        Modality::Document
-    }
-}
-
 fn omitted_media_text(media: &MediaContent, reason: &str) -> String {
     let label = media
         .name
@@ -1637,11 +1623,14 @@ fn omitted_media_text(media: &MediaContent, reason: &str) -> String {
     format!("[Media unavailable: {label} — {reason}]")
 }
 
-/// Hydrates deferred internal media URIs (`local-media:` and `artifact:`) into inline Base64
-/// immediately before multimodal model requests, without writing Base64 back to durable checkpoints.
+/// Scheduling bridge middleware that delegates deferred and inline media hydration
+/// to the active `framework.media-hydrator` extension implementation. When no
+/// hydrator pack is active, internal deferred URIs are safely downgraded to text
+/// notices so they are never sent verbatim to model APIs.
 #[derive(Clone, Default)]
 pub struct MediaHydrator {
     resolvers: Arc<OnceLock<Vec<Arc<dyn MediaSourceResolver>>>>,
+    hydrator: Arc<OnceLock<Option<Arc<dyn eliteforge_agent_core::MediaHydrator>>>>,
 }
 
 impl MediaHydrator {
@@ -1654,11 +1643,16 @@ impl MediaHydrator {
         let _ = cell.set(resolvers);
         Self {
             resolvers: Arc::new(cell),
+            hydrator: Arc::new(OnceLock::new()),
         }
     }
 
     pub fn set_resolvers(&self, resolvers: Vec<Arc<dyn MediaSourceResolver>>) {
         let _ = self.resolvers.set(resolvers);
+    }
+
+    pub fn set_hydrator(&self, hydrator: Option<Arc<dyn eliteforge_agent_core::MediaHydrator>>) {
+        let _ = self.hydrator.set(hydrator);
     }
 }
 
@@ -1671,44 +1665,40 @@ impl ModelMiddleware for MediaHydrator {
         next: ModelNext<'_>,
     ) -> Result<ChatResponse, ModelError> {
         let resolvers = self.resolvers.get().map(Vec::as_slice).unwrap_or(&[]);
-        for message in &mut request.messages {
-            if !message.content.has_media() {
-                continue;
-            }
-            for block in &mut message.content.0 {
-                let ContentBlock::Media { media } = block else {
-                    continue;
-                };
-                let Some(uri) = media.source.deferred_uri().map(str::to_owned) else {
-                    continue;
-                };
-                let modality = mime_modality(&media.mime_type);
-                if !next.descriptor.input_modalities.contains(&modality) {
-                    *block = ContentBlock::Text {
-                        text: omitted_media_text(
-                            media,
-                            "target model does not support this modality",
-                        ),
-                    };
+        let active_hydrator = self.hydrator.get().and_then(Option::as_ref);
+        if let Some(hydrator) = active_hydrator {
+            let byte_limit_override = request
+                .extensions
+                .get::<eliteforge_agent_core::PayloadByteLimitOverride>()
+                .or_else(|| {
+                    context
+                        .run
+                        .extensions
+                        .get::<eliteforge_agent_core::PayloadByteLimitOverride>()
+                });
+            let hydration_ctx = eliteforge_agent_core::MediaHydrationContext {
+                model: context.model,
+                descriptor: next.descriptor,
+                run: context.run,
+                resolvers,
+                byte_limit_override: byte_limit_override.as_deref(),
+            };
+            hydrator.hydrate(&mut request, &hydration_ctx).await?;
+        } else {
+            for message in &mut request.messages {
+                if !message.content.has_media() {
                     continue;
                 }
-                let Some(resolver) = resolvers.iter().find(|resolver| resolver.supports(&uri))
-                else {
-                    *block = ContentBlock::Text {
-                        text: omitted_media_text(media, "no media source resolver registered"),
+                for block in &mut message.content.0 {
+                    let ContentBlock::Media { media } = block else {
+                        continue;
                     };
-                    continue;
-                };
-                match resolver.resolve(&uri, context.run).await {
-                    Ok(bytes) => {
-                        media.source = MediaSource::Base64(STANDARD.encode(bytes));
-                    }
-                    Err(AgentError::Cancelled) => {
-                        return Err(ModelError::Fatal("media resolution cancelled".into()));
-                    }
-                    Err(err) => {
+                    if media.source.deferred_uri().is_some() {
                         *block = ContentBlock::Text {
-                            text: omitted_media_text(media, &err.to_string()),
+                            text: omitted_media_text(
+                                media,
+                                "no media hydrator capability pack is active",
+                            ),
                         };
                     }
                 }
@@ -1961,6 +1951,12 @@ impl Plugin for ToolOutputOffloadPlugin {
         }
         self.hydrator
             .set_resolvers(context.extensions::<dyn MediaSourceResolver>());
+        self.hydrator.set_hydrator(
+            context
+                .extensions::<dyn eliteforge_agent_core::MediaHydrator>()
+                .into_iter()
+                .last(),
+        );
         let mut decoders = context.extensions::<dyn FileFormatDecoder>();
         decoders.sort_by_key(|decoder| std::cmp::Reverse(decoder.priority()));
         let _ = self.decoders_slot.set(decoders);

@@ -249,3 +249,29 @@ pub trait MediaSourceResolver: Send + Sync {
 }
 
 pub struct MediaSourceResolverService(pub std::sync::Arc<dyn MediaSourceResolver>);
+
+/// Standard extension point ID for replaceable media hydration and compression.
+pub const MEDIA_HYDRATOR_EXTENSION: &str = "framework.media-hydrator";
+
+/// Context passed to a [`MediaHydrator`] implementation before model dispatch.
+pub struct MediaHydrationContext<'a> {
+    pub model: &'a crate::ModelRef,
+    pub descriptor: &'a crate::ModelDescriptor,
+    pub run: &'a RunContext,
+    pub resolvers: &'a [std::sync::Arc<dyn MediaSourceResolver>],
+    pub byte_limit_override: Option<&'a crate::PayloadByteLimitOverride>,
+}
+
+/// Replaceable extension point that hydrates deferred media URIs (`local-media:` / `artifact:`)
+/// and optionally compresses, deduplicates, or trims inline images prior to model dispatch.
+#[crate::extension_point(select, adapter = crate::MediaHydratorPlugin)]
+#[async_trait::async_trait]
+pub trait MediaHydrator: Send + Sync {
+    async fn hydrate(
+        &self,
+        request: &mut crate::ChatRequest,
+        context: &MediaHydrationContext<'_>,
+    ) -> Result<(), crate::ModelError>;
+}
+
+pub struct MediaHydratorService(pub std::sync::Arc<dyn MediaHydrator>);
