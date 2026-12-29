@@ -2,7 +2,7 @@
 name: eliteforge-agent-ui-integration
 description: "指导其他 agent 将 @personai/agent-ui-* npm 包接入 React/Vue、React Native 或浏览器应用，包括包选择、统一版本、样式、ChatAdapter、A2UI action、消息交付文件、MCP 交互卡片、Composer 回调和终端 transport；也用于从本地链接迁移到 npm。"
 metadata:
-  version: 1.0.42
+  version: 1.0.43
 ---
 
 # EliteForge Agent UI 对接
@@ -18,7 +18,7 @@ metadata:
 ## 工作流程
 
 1. 检查宿主框架、构建工具、已有 UI/设计系统、所需功能及已安装包。按[包与安装](references/packages.md)选择所需包，核对目标版本的 `exports`、`peerDependencies` 和类型声明。源码分支中的新 API 不代表已在 npm 发布。
-2. 通过公共 npm 安装同一个明确版本的全部 Agent UI 依赖，并更新锁文件。当前已发布的基线版本为 `1.0.0-preview.47`；本文标注“自 `1.0.0-preview.43` 起”等具体版本起点的接口均以该版本为起点，并已包含在当前基线中。`latest` / `next` 都是可移动标签，不要假设它们指向该版本，以 `npm view ... dist-tags` 的实际结果和精确版本为准。用户另定版本时先核对该版本元数据。
+2. 通过公共 npm 安装同一个明确版本的全部 Agent UI 依赖，并更新锁文件。当前已发布的基线版本为 `1.0.0-preview.48`；本文标注“自 `1.0.0-preview.43` 起”等具体版本起点的接口均以该版本为起点，并已包含在当前基线中。`latest` / `next` 都是可移动标签，不要假设它们指向该版本，以 `npm view ... dist-tags` 的实际结果和精确版本为准。用户另定版本时先核对该版本元数据。
 3. 显式导入对应样式；评估全局主题对宿主的影响。只通过公开导出、属性、插槽、CSS 变量和主题挂点扩展。
 4. 按所需模块读取[宿主运行契约](references/host-contracts.md)，实现 adapter/transport/回调。先用 mock 验证 UI 可以，但交付时必须区分 mock 与真实后端的验证结果。
 5. 运行宿主已有类型检查、构建及相关检查，检查浏览器真实交互和资源释放。仅在用户要求时新增测试代码。
@@ -37,7 +37,7 @@ metadata:
 - 消息批注：`ChatMessage.annotations` 保存用户所选原文与评论。React/Vue 的 `ChatRuntimeWindow` / `ChatPanel` 提供 Web 的划线选择、编辑与待发送批注（`pendingAnnotations` / `onPendingAnnotationsChange`）；React Native 的 `ChatPanel` / `MessageList` 只展示消息上已有的批注，用户消息显示批注计数，并只在所属轮次的最终答复末尾列出未内联引用（`#chat-annotation-<id>`）的批注标签。`chat-core/headless` 导出平台无关的 `chatAnnotationsByMessage`、`chatAnnotationAnswerMessageIds`、`chatAnnotationTooltip`、`chatAnnotationForHref`；`annotationLabels` 和 `formatAnnotationCount(count)` 可覆盖文案，`MessageBubble` 单独使用时传入 `annotations` 和 `showAnnotationCitations`。RN 的批注展示自 `1.0.0-preview.43` 起提供。
 - A2UI 的协议 `version` / Catalog ID 与 npm 包版本不同；协议字段必须符合包内 schema，不得替换成 npm 版本号。A2UI 不自动发送网络请求或恢复审批。
 - 交付文件走 `ChatMessage.artifacts`（`version: "v1"` 的扁平 `items`），UI 不接收文件路径或 `source`。React/Vue adapter 实现 `artifactAction` / `artifactContentUrl` 并可按需声明 `supportsArtifacts`；`actions` 是权威列表，前两个动作以内联纯图标按钮展示（首个为主按钮，悬停或键盘聚焦时显示文案，其余动作进入保留文字的溢出菜单）；未知版本、畸形载荷或空 `items` 不渲染。RN 使用 `ArtifactList`，预览只能由宿主提供；状态用 `artifactStates` 表达，失败重试重复上次动作。Web 端纯图标按钮与 tooltip 样式自 `1.0.0-preview.43` 起提供。
-- MCP 交互卡片（自 `1.0.0-preview.46` 起提供，`1.0.0-preview.47` 完善）：`chat-react`、`chat-vue` 与 `chat-react-native` 均提供纯展示组件 `McpElicitationCard` 与 `McpStepUpAuthCard`，`chat-core`（含 `/headless`）导出表单 schema 解析/校验、URL 校验与默认文案工具；Agent UI 不承担 MCP 协议、后端 hub、API 提交、toast 或外部浏览器打开，全部由宿主负责。详见宿主运行契约。
+- MCP 交互卡片（自 `1.0.0-preview.46` 起提供，`1.0.0-preview.48` 完善）：`chat-react`、`chat-vue` 与 `chat-react-native` 均提供纯展示组件 `McpElicitationCard` 与 `McpStepUpAuthCard`，`chat-core`（含 `/headless`）导出表单 schema 解析/校验、URL 校验与默认文案工具；Agent UI 不承担 MCP 协议、后端 hub、API 提交、toast 或外部浏览器打开，全部由宿主负责。详见宿主运行契约。
 - A2UI 每条消息包含 `version` 和一个操作，`surfaceId`、`components` 放在操作对象内。`1.0.0-preview.4` 支持 `TextField.placeholder` 字符串/路径绑定；启用时必须核对前后端 Catalog 和渲染版本，不将提示作为字段值。
 - A2UI Surface 展示消息沿用所属运行的状态，不独立代表执行中。`1.0.0-preview.4` 修复 Surface 缺少历史记录导致已完成运行持续显示“工作中”的问题；验收时同时检查历史恢复与真实执行中的状态。
 - 浏览器终端通过宿主 PTY 服务工作，不在前端创建 shell。服务端凭据、模型密钥和权限判断留在服务端。

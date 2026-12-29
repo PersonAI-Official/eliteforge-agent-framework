@@ -276,7 +276,7 @@ submitterRef.current?.insertDraft("请总结当前番茄钟状态", "append");
 
 源码导航：`packages/chat-core/src/types.ts`、`packages/chat-react/src/{ChatPanel,ChatRuntimeWindow,ToolResultView}.tsx`、`packages/chat-vue/src/components/{ChatPanel,ChatRuntimeWindow,ChatBubble,ToolCard}.vue`、`packages/chat-vue/src/chatExtensionSlots.ts`、`docs/integration-guide.md`。
 
-## MCP 交互卡片（自 `1.0.0-preview.46` 起，`1.0.0-preview.47` 完善）
+## MCP 交互卡片（自 `1.0.0-preview.46` 起，`1.0.0-preview.48` 完善）
 
 `@personai/agent-ui-chat-core`（含 `/headless`）、`chat-react`、`chat-vue` 与 `chat-react-native` 均提供纯展示的 `McpElicitationCard` 与 `McpStepUpAuthCard`；Agent UI 不承担 MCP 协议、后端 hub、pending 恢复、AGUI 事件解析、API 提交、toast、i18n 或外部浏览器打开。
 
