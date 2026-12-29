@@ -275,3 +275,20 @@ submitterRef.current?.insertDraft("请总结当前番茄钟状态", "append");
 `PomodoroCard`、`MessageDrawer` 是示例中的宿主自定义组件。宿主可以把回调接到自己的插槽注册表（例如用 `context.toolName` / `context.toolId` 挑选卡片，用 `context.isError` / `context.status` 区分失败态）；插槽注册表属于宿主实现，不是 Agent UI 的公开 API。React 示例未命中工具时返回 `null`；Vue 示例用 `v-if` 让未命中的插槽渲染空内容，因而保留内置的可展开工具详情。
 
 源码导航：`packages/chat-core/src/types.ts`、`packages/chat-react/src/{ChatPanel,ChatRuntimeWindow,ToolResultView}.tsx`、`packages/chat-vue/src/components/{ChatPanel,ChatRuntimeWindow,ChatBubble,ToolCard}.vue`、`packages/chat-vue/src/chatExtensionSlots.ts`、`docs/integration-guide.md`。
+
+## MCP 交互卡片（自 `1.0.0-preview.46` 起）
+
+`@personai/agent-ui-chat-core`（含 `/headless`）、`chat-react`、`chat-vue` 与 `chat-react-native` 均提供纯展示的 `McpElicitationCard` 与 `McpStepUpAuthCard`；Agent UI 不承担 MCP 协议、后端 hub、pending 恢复、AGUI 事件解析、API 提交、toast、i18n 或外部浏览器打开。
+
+- **`McpElicitationCard`**：
+  - `request: McpElicitationRequest`
+  - `onSubmit: (action: "accept" | "decline" | "cancel", content?: Record<string, unknown>) => void | Promise<void>`（reject 时保留输入并展示内联错误；终态错误由宿主自行 toast 并移除卡片而非抛出）
+  - `onOpenUrl?: (url: string) => boolean | Promise<boolean>`（返回 `false` 时组件展示 `labels.popupBlocked` 内联提示）
+  - `labels?: Partial<McpElicitationLabels>`（英文默认标题为 `"Approve MCP operation"`，不含冗余模式或来源标签）
+- **`McpStepUpAuthCard`**：
+  - `request: McpStepUpAuthRequest`、`authorizeUrl?: string | null`、`busy?: boolean`、`error?: string | null`
+  - `onAuthorize: () => void | Promise<void>`、`onOpenUrl?: (url: string) => void | boolean | Promise<boolean>`、`onDismiss: () => void`
+  - `labels?: Partial<McpStepUpAuthLabels>`（英文默认标题为 `"Additional MCP authorization"`，仅保留 `403 insufficient_scope` 徽章）
+- Vue 端通过 callback props（`:on-submit` / `:on-open-url` / `:on-authorize` / `:on-dismiss`）接收异步结果与错误语义，与 React 和 React Native 保持一致。
+
+源码导航：`packages/chat-core/src/{mcpElicitation,mcpStepUpAuth}.ts`、`packages/chat-core/src/mcp-cards.css`、`packages/chat-react/src/{McpElicitationCard,McpStepUpAuthCard}.tsx`、`packages/chat-vue/src/components/{McpElicitationCard,McpStepUpAuthCard}.vue`、`packages/chat-react-native/src/{McpElicitationCard,McpStepUpAuthCard}.tsx`。

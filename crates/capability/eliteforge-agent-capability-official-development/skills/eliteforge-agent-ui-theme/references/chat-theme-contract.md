@@ -36,6 +36,8 @@
 | 对话历史索引 | `chat-history` | 无 |
 | 用户/助手/系统通知 | `chat-message-user` / `chat-message-assistant` / `chat-message-system` | `chat-message` |
 | 交付文件列表 | `chat-artifacts` | 无 |
+| MCP Elicitation 卡片 | `mcp-elicitation-card` | 无 |
+| MCP 补充授权卡片 | `mcp-step-up-auth-card` | 无 |
 | Composer 根 | `composer` | `composer` |
 | 输入框 | `chat-input` | `chat-input` |
 | Chat 弹窗 | 按实际组件核对 | `dialog` |
@@ -124,3 +126,12 @@ resolved from existing public color tokens. Spacing uses `--agent-ui-space-1`,
 ### 聊天扩展内容区
 
 自 `1.0.0-preview.43` 起，React/Vue 的聊天扩展内容使用两个稳定布局挂点：`.ef-chat__message-addon` 位于每条经 `ChatBubble` 渲染的普通消息（含 `SYSTEM` 通知消息；工作过程消息、异步任务通知与交互回执除外）操作行之后（`data-message-id` 标识所属消息），`.ef-chat__tool-result` 位于工具卡标题行下方（`data-tool-result-view="host"`）。两者只提供 `min-width: 0`、`max-width: 100%`、`align-self: stretch` 等布局约束，复用既有 `--agent-ui-chat-*` / `--agent-ui-*` 变量，不新增主题变量；宿主自定义卡片应自行使用这些变量，不依赖内部 DOM 层级。React 通过 `renderToolResult` / `renderMessageAddon`，Vue 通过 `#tool-result` / `#toolResult` 与 `#message-addon` / `#messageAddon` 接入（驼峰别名优先），详见 `docs/integration-guide.md` 与对接 skill 的宿主运行契约。
+
+### MCP 交互卡片（since 1.0.0-preview.46）
+
+React 与 Vue 的 `McpElicitationCard` 和 `McpStepUpAuthCard` 共用 `packages/chat-core/src/mcp-cards.css`（由两端 `styles.css` 导入并随构建合并，不是独立 npm 样式入口）；`packages/chat-theme/src/primitives.css` 已将 `.ef-chat__mcp-card` 纳入 scoped `:where(...)` 基础控件与减少动效规则，独立渲染或嵌套在 `.ef-chat` 中均可继承变量。
+
+- 挂点：`data-theme-part="mcp-elicitation-card"`（含 `data-mode="form" | "url"`）与 `data-theme-part="mcp-step-up-auth-card"`。
+- 题头规范：无左侧装饰图标；`McpElicitationCard` 统一显示标题，不渲染 `MCP` 或模式标签，URL 模式不渲染冗余安全提示文本；`McpStepUpAuthCard` 仅保留 `403 insufficient_scope` 警告徽章（不渲染 `MCP` 标签）。
+- 变量复用：仅复用既有 `--agent-ui-chat-*`、`--agent-ui-control-*`、`--agent-ui-panel-*`、`--agent-ui-motion-*` 与 `--color-*` 语义变量，不新增主题变量，也不在组件根节点重定义 `--agent-ui-chat-*`。
+- React Native：`McpElicitationCard` 与 `McpStepUpAuthCard` 复用 `ChatReactNativeTheme` 令牌，支持宿主传入 `theme` 覆盖。
