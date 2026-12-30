@@ -13,5 +13,5 @@ async-trait = "0.1"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
-# 模板复制后自成 workspace；合入已有 workspace 时删除本节并加入其 members。
+# Forms its own workspace when copied; remove this section and add to workspace members when merging into an existing workspace.
 [workspace]

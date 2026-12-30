@@ -1,8 +1,8 @@
-# 官方工具与 Skills
+# Official Tools and Skills
 
-本章沿用入门程序的官方包依赖。`official` 是构造中的 `LocalFirstCapabilityPack`，最终传给 `builder.capability_pack(official)`。`selection` 用于 `framework.agent(selection)`。
+This chapter reuses the official pack dependency from the starter program. `official` is a `LocalFirstCapabilityPack` under construction, eventually passed to `builder.capability_pack(official)`. `selection` is passed to `framework.agent(selection)`.
 
-## 1. 读取工作区文件
+## 1. Reading Workspace Files
 
 ```rust
 use eliteforge_agent_capability_official_local_first::tools::FileSystemToolsConfig;
@@ -17,20 +17,20 @@ let selection = AgentSelection {
 };
 ```
 
-先由宿主创建/确定 `workspace`。文件工具参数使用相对根目录路径；普通静态配置拒绝 `..`、绝对路径和符号链接。模型可以读取、列目录和搜索，但不能写入。
+Create or resolve `workspace` in the host first. File tool arguments use paths relative to the root; standard static configs reject `..`, absolute paths, and symlinks. The model can read, list directories, and search, but cannot write.
 
-要开放写入，额外调用 `.write_filesystem(FileSystemToolsConfig::new("./workspace"))`，并将 `framework.filesystem.write.tools` 加入同一 `tool_providers` 列表。不要用新的 selection 覆盖已有的业务工具选择。
+To enable writes, additionally call `.write_filesystem(FileSystemToolsConfig::new("./workspace"))` and add `framework.filesystem.write.tools` to the same `tool_providers` list. Do not overwrite existing business tool selections with a brand-new `selection`.
 
-| 模型工具 | 使用方法 | 返回值需要检查什么 |
+| Model Tool | Usage | What to Inspect in the Response |
 | --- | --- | --- |
-| `fs_read_text` | `items: [{path|fileRef, startLine?, endLine?, maxBytes?}]`，单项也用数组 | 实际返回范围、截断与内容；`fileRef` 分块流式走 `FileReferenceReader::read_range`，到 `endLine`/`maxBytes` 早停；附件不授予工作区编辑凭证 |
-| `fs_write_text` | `items: [{path, content, mode}]`；mode 必填 create/overwrite/append | 按输入顺序的逐项结果；独立批量允许部分成功 |
-| `fs_apply_patch` | `items: [{mode, ...}]`；每项用 `mode: text` 配合 path/oldText/newText，或 `mode: patch` 配合 Begin Patch 内容 | status、受影响路径、diff 和冲突原因 |
-| `search_grep` / `search_glob` / `search_path` | 传查询及根内范围；`search_grep` 可改用 `fileRef`（与 `root` 互斥）直接检索 offloaded_output / session_attachment；有 nextCursor 可续页 | complete、limitReason、truncated |
+| `fs_read_text` | `items: [{path|fileRef, startLine?, endLine?, maxBytes?}]`; single items still use an array | Actual returned range, truncation, and content; `fileRef` streams in chunks via `FileReferenceReader::read_range` and stops early at `endLine`/`maxBytes`; attachments do not grant workspace edit tokens |
+| `fs_write_text` | `items: [{path, content, mode}]`; `mode` required (`create`/`overwrite`/`append`) | Per-item results in input order; independent batch items allow partial success |
+| `fs_apply_patch` | `items: [{mode, ...}]`; each item uses `mode: text` with `path`/`oldText`/`newText`, or `mode: patch` with Begin Patch content | `status`, affected paths, diff, and conflict reason |
+| `search_grep` / `search_glob` / `search_path` | Query and scope within root; `search_grep` may pass `fileRef` instead (mutually exclusive with `root`) to search `offloaded_output` / `session_attachment` directly; paginate via `nextCursor` | `complete`, `limitReason`, `truncated` |
 
-这是破坏性协议更新。不要调用 `fs_apply_unified_patch`，不要传 `expectedVersion`/`expectedVersions` 或旧 action/target 参数。text 模式要求非空 oldText，默认唯一精确匹配；多处替换必须同时给出 replaceAll=true 与准确 expectedCount。patch 模式可选 cwd/dryRun，不接受 text 模式参数；移动文件使用 `*** Update File: 旧路径` 加下一行 `*** Move to: 新路径`。授权或路径变化导致未执行时先核对当前状态，再发起新调用。
+This is a breaking protocol update. Do not call `fs_apply_unified_patch`, and do not pass `expectedVersion`/`expectedVersions` or legacy `action`/`target` parameters. `text` mode requires a non-empty `oldText` and defaults to a unique exact match; multi-site replacement requires both `replaceAll=true` and an exact `expectedCount`. `patch` mode accepts optional `cwd`/`dryRun` and rejects `text`-mode fields; to move a file, use `*** Update File: old_path` followed by `*** Move to: new_path` on the next line. If authorization or path changes prevented execution, inspect current state before issuing a new call.
 
-`fs_apply_patch` 与其他文件工具一致使用 `items` 批量入口，单项也必须包装成数组；每项独立校验和执行。同一文件的多个写项会因重叠被拒绝；同一文件的多处修改应写成一个 `mode: patch` 项，在同一个 `*** Update File: 路径` 块下按文件顺序列出多个 `@@` hunk。该 patch 项在同一文件租约下整次提交，任一 hunk 冲突都会回滚，不会留下逐项执行的半完成状态。一个 patch 信封内不要为同一路径重复写多个 Update File 块。
+Like other file tools, `fs_apply_patch` uses the `items` batch entry point—even a single item must be wrapped in an array, and each item is validated and executed independently. Multiple write items targeting the same file are rejected as overlapping; put multiple edits to the same file into a single `mode: patch` item with multiple `@@` hunks ordered by file position under one `*** Update File: path` block. That patch item commits atomically under a single file lease, rolling back if any hunk conflicts instead of leaving partial per-item edits. Do not repeat multiple `Update File` blocks for the same path inside one patch envelope.
 
 ```json
 {"items":[{"path":"a.txt","content":"A","mode":"create"},{"path":"b.txt","content":"B","mode":"create"}]}
@@ -44,15 +44,15 @@ let selection = AgentSelection {
 {"items":[{"mode":"patch","patch":"*** Begin Patch\n*** Update File: note.txt\n@@\n-old\n+new\n*** End Patch"}]}
 ```
 
-创建要求目标不存在；覆盖已有文件和删除要求完整且未过期的读取基线；移动要求源版本未变、目标不存在；追加在锁内写入最新的已有内容。局部修改的旧文本与上下文必须实际读过。整文件哈希变化后仍可在最新内容上精确匹配，保留其他主体的无关修改；缺失或歧义才要求重读相关片段。dryRun 不授予读取凭证。
+Creation requires the target not to exist; overwriting an existing file or deleting requires a complete, unexpired read baseline; moving requires an unchanged source version and a non-existent destination; appending writes against the latest existing content while holding the lock. Partial edits require that `oldText` and context were actually read. After a whole-file hash change, exact matching still proceeds against the latest content, preserving unrelated edits from other actors; re-reading is required only on missing or ambiguous matches. `dryRun` does not grant read tokens.
 
-文件工具共享 `coordination::FileCoordinationBackend` 单实例扩展，默认使用进程级共享的 `LocalFileCoordination`。能力包可通过 `file_coordination_pack(Arc<dyn FileCoordinationBackend>)` 注册后端；重复注册在装配时报错，显式后端故障不退回本地。后端负责租约与读取状态，编辑器负责哈希、精确匹配、暂存和回滚。
+File tools share the singleton extension `coordination::FileCoordinationBackend`, defaulting to the process-wide `LocalFileCoordination`. Capability packs can register a backend via `file_coordination_pack(Arc<dyn FileCoordinationBackend>)`; duplicate registrations fail at assembly time, and an explicit backend failure never falls back to local. The backend manages leases and read state, while the editor handles hashing, exact matching, staging, and rollback.
 
-宿主每轮通过 `FileCoordinationIdentity(FileSubject { security_domain, session_id, task_instance_id })` 提供可信主体；同一任务续跑使用相同身份，子任务必须不同。省略身份的独立集成采用保守的 run 级隔离。通过 `FileSystemToolsConfig::with_coordination_root(root, storage_namespace, workspace_id)` 配置工作区身份；不同 worktree 使用不同 ID，同一共享存储的不同挂载使用同一 ID。revision 只使读取凭证失效，不改变同文件锁身份。
+On each turn, the host supplies a trusted identity via `FileCoordinationIdentity(FileSubject { security_domain, session_id, task_instance_id })`; resuming the same task reuses the same identity, while child tasks must use distinct ones. Standalone integrations omitting identity fall back to conservative run-level isolation. Configure workspace identity via `FileSystemToolsConfig::with_coordination_root(root, storage_namespace, workspace_id)`: distinct worktrees use distinct IDs, while different mounts of the same shared storage use the same ID. A `revision` invalidates only read tokens, not the file-lock identity.
 
-本轮只提供本地后端。未来 Redis 能力包必须实现状态、条件更新、租约校验/续期/丢失通知，不能只替换 mutex。租约 token 不代表普通文件系统支持 fencing。结果可能为 notApplied/applied/rolledBack/indeterminate；结果不确定时核对路径，禁止盲目重放。这不是跨进程、跨文件原子可见或断电恢复事务。会话/任务关闭时调用后端 invalidate 清理凭证；路径锁只覆盖参与协调的文件工具，不覆盖 Shell 或外部程序。
+Only the local backend is provided in this release. A future Redis capability pack must implement state, conditional updates, and lease validation/renewal/loss notification—not just swap a mutex. A lease token does not imply that an ordinary filesystem supports fencing. Outcomes may be `notApplied`, `applied`, `rolledBack`, or `indeterminate`; on an indeterminate result, inspect the path and never replay blindly. This is not a cross-process, cross-file atomically visible, or power-loss-safe transaction. Call backend `invalidate` when a session or task closes to clean up tokens; path locks cover only participating file tools, not shells or external programs.
 
-## 2. 执行命令
+## 2. Executing Commands
 
 ```rust
 use eliteforge_agent_capability_official_local_first::tools::{FileSystemToolsConfig, SystemCommandConfig};
@@ -63,15 +63,15 @@ let official = official.system_commands(
 );
 ```
 
-Agent 选择 `framework.system-command.tools`。命令权限由宿主工具策略和审批链路控制；`SystemCommandConfig` 不再提供旧的命令名白名单配置。`SystemCommandConfig::new()` 不是安全沙箱，不应直接用于未受信任用户。
+Select `framework.system-command.tools` on the Agent. Command permissions are governed by host tool policies and the approval pipeline; `SystemCommandConfig` no longer exposes the legacy command-name allowlist. `SystemCommandConfig::new()` is not a security sandbox and must not be exposed directly to untrusted users.
 
-模型入口 `command_exec` 只接收一个完整 `command` 字符串，由宿主 Shell 解释命令串联、管道、重定向和含空格路径。底层 `CommandRequest`／`invocation(command, Some(args))` 仍支持直接程序加独立参数，供能力包和内部调用使用；不要把这个旧接口重新暴露成模型字段。需要展示给模型的 schema 更窄时，可用 `ToolDescriptor::with_model_input_schema`，执行和校验仍使用完整 schema。
+The model entry point `command_exec` accepts only a single full `command` string interpreted by the host shell for chaining, pipes, redirection, and paths with spaces. Underlying `CommandRequest` / `invocation(command, Some(args))` still supports passing a program and separate argument vector for capability packs and internal callers; do not re-expose that legacy interface as model fields. When the schema shown to the model should be narrower, use `ToolDescriptor::with_model_input_schema`; execution and validation continue to enforce the full schema.
 
-需要持续终端时，从 `eliteforge_agent_capability_official_local_first::tools` 导入终端类型和装配函数，构造共享 `PtyService` 并用 `pty_pack(service)` 安装。宿主终端 UI 和 Agent 复用同一个 service，关闭由其 owner 管理。每轮工作目录/权限变化的应用使用 `scoped_local_tools_pack(provider, service)`：`LocalToolScopeProvider` 从已认证的运行上下文返回授权快照；同一 revision 不能表示不同授权。不要让模型提交 root 后直接作为授权目录。
+For persistent terminals, import the terminal types and assembly functions from `eliteforge_agent_capability_official_local_first::tools`, construct a shared `PtyService`, and install it with `pty_pack(service)`. The host terminal UI and Agent share the same service, whose owner manages shutdown. For applications whose working directory or permissions change per turn, use `scoped_local_tools_pack(provider, service)`: `LocalToolScopeProvider` returns an authorization snapshot from the authenticated run context, and the same revision must never represent different permissions. Never accept a model-supplied `root` directly as an authorized directory.
 
-## 3. 接入 MCP
+## 3. Integrating MCP
 
-不为 MCP 已有工具再写一层 `Tool`。下面连接一个宿主已经安装的 stdio 服务；路径需要替换成真实可执行文件：
+Do not write another `Tool` wrapper for tools an MCP server already provides. The snippet below connects to a stdio server already installed on the host; replace the path with the real executable:
 
 ```rust
 use eliteforge_agent_capability_official_local_first::mcp::{McpConfig, McpToolsPlugin, McpTransport};
@@ -89,28 +89,28 @@ let mcp = McpToolsPlugin::new(
 let official = official.mcp(mcp);
 ```
 
-在 `AgentSelection.tool_providers` 中加入 `orders.mcp`。服务运行所需环境通过 `env` 显式传入；关闭环境继承后不要依赖 shell 初始化脚本。连接已有 HTTP 服务时改为：
+Add `orders.mcp` to `AgentSelection.tool_providers`. Pass required runtime environment variables explicitly via `env`; when environment inheritance is disabled, do not rely on shell startup scripts. To connect to an existing HTTP service instead:
 
 ```rust
 let transport = McpTransport::StreamableHttp {
     url: "https://your-mcp-service.example/mcp".into(),
     headers: Default::default(),
-    auth_provider: None, // Option<Arc<dyn McpHttpAuthProvider>>，见 3.1
+    auth_provider: None, // Option<Arc<dyn McpHttpAuthProvider>>, see 3.1
 };
 let mut config = McpConfig::new("orders", transport);
-config.fallback_url = Some("/mcp/v1self".into()); // 无头回退端点，可绝对或相对主 URL
-config.elicitation = Some(handler);              // 见 3.2；None = 不声明 elicitation
-config.skills_enabled = true;                    // 默认 true，见 3.3
+config.fallback_url = Some("/mcp/v1self".into()); // Headless fallback endpoint; absolute or relative to primary URL
+config.elicitation = Some(handler);              // See 3.2; None disables elicitation declaration
+config.skills_enabled = true;                    // Defaults to true; see 3.3
 let mcp = McpToolsPlugin::new("orders.mcp", config);
 ```
 
-该 URL 是示意值，替换为用户的真实服务。静态 header 可用于不需要动态刷新的简单认证；动态 Bearer 必须用 `auth_provider`（二者不能同时带 `authorization`）。构建 Framework 会连接 MCP，stdio 会启动进程。多个 MCP 插件使用不同 ID 与命名空间。
+The URL above is a placeholder—replace it with the user's real service. Static headers work for simple authentication without dynamic refresh; dynamic Bearer tokens must use `auth_provider` (both cannot set `authorization` simultaneously). Building the Framework connects to MCP, and stdio spawns the process. Use distinct IDs and namespaces across multiple MCP plugins.
 
-`McpConfig` 的关键字段（除 `namespace`/`transport` 外都有默认值，通常只需改少数字段）：`stdio_framing`（`JsonLines` / `ContentLength` / `Auto`）、`connect_timeout`、`request_timeout`、`cancellation_timeout`、`close_timeout`、`max_pages`、`max_tools`、`max_result_bytes`、`max_concurrent_requests`、`elicitation`（`Option<Arc<dyn McpElicitationHandler>>`）、`elicitation_timeout`、`headless`（bool）、`fallback_url`、`skills_enabled`、`max_skills`、`mrtr_mode`、`max_mrtr_rounds`。`McpConfig::validate()` 对 namespace、超时、分页/结果上限与 URL 做同口径检查；默认 `headless = false`、`skills_enabled = true`、`mrtr_mode = Interaction`、`elicitation = None`。
+Key fields on `McpConfig` (all except `namespace`/`transport` have defaults, so usually only a few need overriding): `stdio_framing` (`JsonLines` / `ContentLength` / `Auto`), `connect_timeout`, `request_timeout`, `cancellation_timeout`, `close_timeout`, `max_pages`, `max_tools`, `max_result_bytes`, `max_concurrent_requests`, `elicitation` (`Option<Arc<dyn McpElicitationHandler>>`), `elicitation_timeout`, `headless` (`bool`), `fallback_url`, `skills_enabled`, `max_skills`, `mrtr_mode`, and `max_mrtr_rounds`. `McpConfig::validate()` applies consistent checks on namespace, timeouts, pagination/result limits, and URLs; defaults are `headless = false`, `skills_enabled = true`, `mrtr_mode = Interaction`, and `elicitation = None`.
 
-也可以用能力包 manifest 声明 MCP（`mcp[]` / 模板的 `mcp/servers.json`）。`LocalFirstCapabilityPack` 已通过 `mcp_tools_pack` 安装 `McpDeclarationFactoryPlugin`，会把声明的 `transport`、`fallback_url`、`skills.enabled` 物化成 `McpToolsPlugin`；`auth` 与 `elicitation` 策略需由宿主在运行级连接时接到 `auth_provider` / `elicitation` / `headless`。声明字段与安全边界见[三层能力包与 MCP 声明](capability-tiers.md#4-mcp-声明的新字段)。
+MCP can also be declared in a capability pack manifest (`mcp[]` / `mcp/servers.json` in templates). `LocalFirstCapabilityPack` installs `McpDeclarationFactoryPlugin` via `mcp_tools_pack`, materializing declared `transport`, `fallback_url`, and `skills.enabled` into `McpToolsPlugin`; `auth` and `elicitation` policies must still be wired to `auth_provider` / `elicitation` / `headless` by the host during run-level connection. See [Three-Tier Capability Packs and MCP Declarations](capability-tiers.md#4-new-fields-in-mcp-declarations) for declaration fields and security boundaries.
 
-构建后可由宿主查看真实工具目录：
+After building, the host can inspect the real tool catalog:
 
 ```rust
 use eliteforge_agent_capability_official_local_first::mcp::DiscoverMcpTools;
@@ -118,26 +118,26 @@ let tools = agent.execute(DiscoverMcpTools { plugin_id: "orders.mcp".into() }).a
 for tool in tools { println!("{} -> {}", tool.id, tool.call_name); }
 ```
 
-再按返回的内部 ID 收紧 `selection.tools`，不要猜测 MCP 的调用名和 ID。仅提供 resources 的 MCP 不会自动变成系统提示；宿主按资源工具/上下文需求接入。
+Then narrow `selection.tools` using the returned internal IDs—never guess MCP call names or IDs. An MCP server providing only resources does not automatically become system prompt text; wire it via resource tools or context contributors as needed.
 
-### 3.1 动态认证、401 重试与 403 Step-Up
+### 3.1 Dynamic Authentication, 401 Retry, and 403 Step-Up
 
-`McpHttpAuthProvider` 是宿主实现的动态令牌源（在 `StreamableHttp.auth_provider` 提供）：
+`McpHttpAuthProvider` is the host-implemented dynamic token source (supplied via `StreamableHttp.auth_provider`):
 
 ```rust
 #[async_trait]
 pub trait McpHttpAuthProvider: Send + Sync {
-    async fn bearer_token(&self) -> Option<String>;   // 每次请求前注入，不带 "Bearer " 前缀
-    async fn force_refresh(&self) -> Option<String>;   // 幂等操作收到 401 后最多刷新一次
+    async fn bearer_token(&self) -> Option<String>;   // Injected before each request without the "Bearer " prefix
+    async fn force_refresh(&self) -> Option<String>;   // Refreshed at most once after a 401 on an idempotent operation
 }
 ```
 
-- 每次 HTTP 请求前都重新调用 `bearer_token()`，不把短期令牌固化进连接。实现内部应做单飞刷新；`force_refresh` 只在 `tools/list`、`skills/list`、`resources/read` 等幂等操作的一次 401 重试中使用，**`tools/call` 永不重放**。返回 `None` 时请求以无认证发出，让服务端返回 `401 WWW-Authenticate`。
-- 401 结构化错误为 `McpError::Unauthorized { error, error_description, resource_metadata }`；403 `insufficient_scope` 为 `McpError::InsufficientScope { required_scopes, resource_metadata, error_description }`。宿主据此发起增量授权并把结果反馈给用户。
-- 工具调用中的 401/403 也会作为普通（非 indeterminate）错误结果携带结构化信息：`ToolOutput.structured` 的 `kind = MCP_TOOL_ERROR_KIND`（`"mcp_tool_error"`），`code` 为 `MCP_TOOL_FAILURE_INSUFFICIENT_SCOPE`（`"insufficient_scope"`）或 `MCP_TOOL_FAILURE_AUTHORIZATION_REQUIRED`（`"authorization_required"`）。用 `mcp_tool_failure(&output) -> Option<McpToolFailure>` 读取；不要重试已经可能产生副作用的调用。
-- 认证实现可以复用 `ExternalAccountBroker` 的 `ExternalCredentialRequest`（含 `resource`）；默认内置 OAuth2 引擎提供发现与授权协议步骤，见[扩展开发：外部账号与 OAuth2 引擎](extensions.md#7-外部账号与-oauth2-引擎)。
+- `bearer_token()` is called before every HTTP request so short-lived tokens are never baked into the connection. Implementations should coalesce refreshes (single-flight); `force_refresh` is used only for a single 401 retry on idempotent operations such as `tools/list`, `skills/list`, and `resources/read`—**`tools/call` is never replayed**. Returning `None` sends the request unauthenticated so the server can respond with `401 WWW-Authenticate`.
+- A structured 401 error is `McpError::Unauthorized { error, error_description, resource_metadata }`; a 403 `insufficient_scope` is `McpError::InsufficientScope { required_scopes, resource_metadata, error_description }`. The host uses these to initiate step-up authorization and report the outcome to the user.
+- A 401/403 during a tool call is also surfaced as a normal (non-indeterminate) error result carrying structured data: `ToolOutput.structured` has `kind = MCP_TOOL_ERROR_KIND` (`"mcp_tool_error"`) and `code` equal to `MCP_TOOL_FAILURE_INSUFFICIENT_SCOPE` (`"insufficient_scope"`) or `MCP_TOOL_FAILURE_AUTHORIZATION_REQUIRED` (`"authorization_required"`). Read it with `mcp_tool_failure(&output) -> Option<McpToolFailure>`; never retry calls that may already have caused side effects.
+- Auth implementations can reuse `ExternalAccountBroker`'s `ExternalCredentialRequest` (including `resource`); the default built-in OAuth2 engine handles discovery and authorization protocol steps—see [Extension Development: External Accounts and OAuth2 Engine](extensions.md#7-external-accounts-and-oauth2-engine).
 
-### 3.2 Elicitation（Form / URL）与 MRTR
+### 3.2 Elicitation (Form / URL) and MRTR
 
 ```rust
 #[async_trait]
@@ -150,22 +150,22 @@ pub trait McpElicitationHandler: Send + Sync {
 }
 ```
 
-- 设置 `McpConfig.elicitation = Some(handler)` 才会声明 elicitation 能力；`headless = true` 时从不声明，并在配置了 `fallback_url` 时改连回退端点。`elicitation_timeout` 到期会自动回复 `cancel` 并让 `cancellation` 触发。
-- `McpElicitationRequest`（camelCase）：`mode: Form|Url`、`message`、可选 `requested_schema`（受限扁平 schema）、可选 `url`（仅 `https://`）与 `origin`（`scheme://host[:port]`，用于醒目展示目标 Origin）、可选 `elicitation_id`。凭据绝不进入模型上下文。`McpElicitationError::{Cancelled, Timeout, Failed(String)}`。
-- `ElicitResult` / `ElicitationAction` / `InputResponses` 由插件重导出（来自 rmcp 模型）。Form 只接受受限扁平 JSON Schema；URL 模式只展示 HTTPS Origin；非法请求返回 `McpError::InvalidElicitation`。
-- `McpMrtrMode::Interaction`（默认）：`tools/call` 收到 `2026-07-28` 的 `input_required` 时，经 `ToolOutput::request_input(InteractionRequest)` 暂停；`presentation.kind` 恒为 `MCP_ELICITATION_PRESENTATION_KIND`（`"mcp_elicitation"`），`McpElicitationPresentation::from_interaction(&request)` 可解析 `namespace`、`tool`、`requests: Vec<McpElicitationPrompt>` 与 `request_state`。宿主持久化后用 `McpElicitationPresentation` 中的 `requests[].id` 作为 `inputResponses` 键。
-- `McpMrtrMode::InFlight`：把每个 `input_required` 直接交给 `elicitation` handler 在同一个开放 `tools/call` 中完成，适合已有 in-flight 交互 UI 的宿主。`max_mrtr_rounds` 限制一次调用的轮数，耗尽返回 `ToolError::Failed`（`MCP tool call exceeded the MRTR round limit`）。
-- 需要手动恢复持久化的 MRTR 暂停时，用 `McpClient::resume_tool_call(name, arguments, input_responses, request_state, &cancellation)`；它可能再次返回 `ToolOutput::request_input`。`Interaction` 模式不会自动重放原 `tools/call`，宿主必须自己续调（或保持 run 打开）。
+- Setting `McpConfig.elicitation = Some(handler)` declares elicitation capability; when `headless = true`, elicitation is never declared and the client connects to `fallback_url` if configured. When `elicitation_timeout` expires, it replies `cancel` automatically and triggers `cancellation`.
+- `McpElicitationRequest` (camelCase): `mode: Form|Url`, `message`, optional `requested_schema` (restricted flat schema), optional `url` (`https://` only) and `origin` (`scheme://host[:port]`, displayed prominently so users see the target origin), and optional `elicitation_id`. Credentials must never enter model context. `McpElicitationError::{Cancelled, Timeout, Failed(String)}`.
+- `ElicitResult` / `ElicitationAction` / `InputResponses` are re-exported by the plugin (from the `rmcp` model). Form mode accepts only restricted flat JSON Schema; URL mode displays only the HTTPS origin; invalid requests return `McpError::InvalidElicitation`.
+- `McpMrtrMode::Interaction` (default): when `tools/call` receives a `2026-07-28` `input_required`, it pauses via `ToolOutput::request_input(InteractionRequest)`; `presentation.kind` is always `MCP_ELICITATION_PRESENTATION_KIND` (`"mcp_elicitation"`), and `McpElicitationPresentation::from_interaction(&request)` parses `namespace`, `tool`, `requests: Vec<McpElicitationPrompt>`, and `request_state`. After persisting it, the host uses `requests[].id` from `McpElicitationPresentation` as keys in `inputResponses`.
+- `McpMrtrMode::InFlight`: hands each `input_required` straight to the `elicitation` handler inside the same open `tools/call`, fitting hosts that already have an in-flight interactive UI. `max_mrtr_rounds` caps rounds per call and fails with `ToolError::Failed` (`MCP tool call exceeded the MRTR round limit`) when exhausted.
+- To manually resume a persisted MRTR pause, call `McpClient::resume_tool_call(name, arguments, input_responses, request_state, &cancellation)`; it may return `ToolOutput::request_input` again. `Interaction` mode never replays the original `tools/call` automatically—the host must continue it (or keep the run open).
 
-### 3.3 SEP-2640 Skills 与 `RunSkillProviders`
+### 3.3 SEP-2640 Skills and `RunSkillProviders`
 
-`McpConfig.skills_enabled`（默认 true）且服务端声明 `io.modelcontextprotocol/skills` 扩展时，`McpClient::supports_skills()` 为 true：
+When `McpConfig.skills_enabled` is `true` (default) and the server advertises the `io.modelcontextprotocol/skills` extension, `McpClient::supports_skills()` returns `true`:
 
-- `McpClient::list_skills(&cancellation) -> Result<McpSkillCatalog, McpError>`：分页获取轻量目录，带字节、数量、页数与 cursor 循环防护；`catalog.supported`、`skills: Vec<McpSkill>`、`diagnostics: Vec<McpSkillDiagnostic>`。
-- `McpClient::get_skill(...)` / `read_skill_file(uri, expected_sha256, &cancellation)`：按需读取正文或资源，**强制校验 SHA-256**；篡改返回 `McpError::SkillIntegrity`。`McpSkill` 含 `name`、`description`、`uri`、`digest`、`size`、`files`、`license`、`compatibility`、`allowed_tools`、`metadata`。
-- `McpSkillProvider::new(server_code, client, skills)` 实现核心 `SkillProvider`，名称空间固定为 `mcp.<server_code>.<skill_name>`（`McpSkillProvider::namespaced_name`），不会覆盖本地 Skill；`catalog()` 只给摘要，`load()` / `read_resource()` 才从同一个已连接 `McpClient` 读取并校验摘要。
+- `McpClient::list_skills(&cancellation) -> Result<McpSkillCatalog, McpError>`: paginates a lightweight catalog with byte, item-count, page-count, and cursor-cycle guards; returns `catalog.supported`, `skills: Vec<McpSkill>`, and `diagnostics: Vec<McpSkillDiagnostic>`.
+- `McpClient::get_skill(...)` / `read_skill_file(uri, expected_sha256, &cancellation)`: fetches body text or resources on demand with **mandatory SHA-256 verification**; tampering fails with `McpError::SkillIntegrity`. `McpSkill` includes `name`, `description`, `uri`, `digest`, `size`, `files`, `license`, `compatibility`, `allowed_tools`, and `metadata`.
+- `McpSkillProvider::new(server_code, client, skills)` implements Core's `SkillProvider` under the fixed namespace `mcp.<server_code>.<skill_name>` (`McpSkillProvider::namespaced_name`) so it never shadows local Skills; `catalog()` returns summaries only, while `load()` / `read_resource()` read and verify digests over the same connected `McpClient`.
 
-把 MCP 技能挂到**一次 Run**（不写全局注册表，Run 结束自动释放）：
+Attach MCP skills to a **single Run** (without mutating the global registry; released automatically when the Run ends):
 
 ```rust
 use eliteforge_agent_capability_official_local_first::mcp::McpSkillProvider;
@@ -178,24 +178,24 @@ let provider = std::sync::Arc::new(McpSkillProvider::new(
 let mut providers = RunSkillProviders::new();
 providers.push("mcp.orders", provider.clone());
 
-let mut request = RunRequest::new("chat-1", "按技能检查订单");
+let mut request = RunRequest::new("chat-1", "Check the order according to the skill");
 request.extensions.insert(providers);
 request.extensions.insert(SkillAccess {
     names: provider.namespaced_names().into_iter().collect(),
 });
 ```
 
-- `RunSkillProviders { providers: Vec<(String, Arc<dyn SkillProvider>)> }` 通过 `RunRequest.extensions` 进入本次逻辑运行的 `RunContext.extensions`；`SkillsRuntime` 在构建该 `run_id` 的不可变快照时，把宿主全局 provider 与它们合并，统一做 `SkillAccess` 授权与重名校验，并按归属路由 `load`/`read_resource`；run 结束统一 `release`。同一运行后续调用必须保持同一组 provider 实例（按 `Arc` 身份比较），否则报配置错误。
-- 只用 `AgentSelection.skills` 的静态授权时，框架会把宿主的 `SkillAccess` 与所选列表取交集。要让宿主动态加入的命名空间自动可用，应让 Agent 以 `skills_from_host: true` 使用宿主 `SkillAccess`（每次请求都必须由宿主放入），或把动态名称并入 `AgentSelection.skills`。使用默认 `SkillsPlugin` 时仍需在 `tool_providers` 与 `context_sources` 中选择 `"skills.default"`，并配置 Skills runtime 与资源根目录；`RunSkillProviders` 不会替你选择 catalog/tool。
-- 只想做一次性发现/预览时，可直接使用 `McpClient::list_skills`，不创建 provider；`McpSkillCatalog` 可序列化缓存。读取技能正文前必须校验摘要，不要跳过 `read_skill_file` 的 `expected_sha256`。
+- `RunSkillProviders { providers: Vec<(String, Arc<dyn SkillProvider>)> }` flows from `RunRequest.extensions` into the logical run's `RunContext.extensions`. When building the immutable snapshot for that `run_id`, `SkillsRuntime` merges them with the host's global providers, applies unified `SkillAccess` authorization and duplicate-name checks, routes `load`/`read_resource` by owner, and calls `release` when the run ends. Subsequent calls within the same run must pass the same provider instances (compared by `Arc` identity) or fail with a configuration error.
+- With static `AgentSelection.skills` authorization, the framework intersects the host's `SkillAccess` with the selected list. To make dynamically attached namespaces available automatically, either run the Agent with `skills_from_host: true` using host-supplied `SkillAccess` (inserted on every request) or include the dynamic names in `AgentSelection.skills`. When using the default `SkillsPlugin`, you must still select `"skills.default"` in both `tool_providers` and `context_sources` and configure the Skills runtime and resource root; `RunSkillProviders` does not select the catalog or tools for you.
+- For one-off discovery or preview, call `McpClient::list_skills` directly without creating a provider; `McpSkillCatalog` can be serialized and cached. Always verify digests before reading skill content—never bypass `expected_sha256` on `read_skill_file`.
 
-### 3.4 声明式 HTTP 工具
+### 3.4 Declarative HTTP Tools
 
-没有官方远程 MCP 的 REST 服务可用 manifest 顶层 `http_tools`（Tier 1 内置工厂，零编译、零 sidecar）。`LocalFirstCapabilityPack` 已默认安装 `HttpDeclarationFactoryPlugin`；其他宿主需要自行安装 `eliteforge_agent_official_plugin_tools_http::HttpDeclarationFactoryPlugin`。它把 `urlTemplate`、`allowedHosts`、映射与凭证声明物化为 `HttpToolsPlugin`，模型永远不会选择目标主机。字段、校验与安全护栏见[三层能力包：`http_tools`](capability-tiers.md#3-tier-1http_tools-声明式-http-工具)。
+REST services without an official remote MCP server can use top-level `http_tools` in the manifest (Tier 1 built-in factory; zero compilation, zero sidecar). `LocalFirstCapabilityPack` installs `HttpDeclarationFactoryPlugin` by default; other hosts must install `eliteforge_agent_official_plugin_tools_http::HttpDeclarationFactoryPlugin`. It materializes `urlTemplate`, `allowedHosts`, mappings, and credential declarations into `HttpToolsPlugin`, so the model never chooses the target host. See [Three-Tier Capability Packs: `http_tools`](capability-tiers.md#3-tier-1-declarative-http-tools-http_tools) for fields, validation, and security guardrails.
 
-## 4. 让 Agent 使用本地 Skills
+## 4. Letting an Agent Use Local Skills
 
-目录结构：
+Directory layout:
 
 ```text
 company-skills/
@@ -205,18 +205,18 @@ company-skills/
         └── policy.md
 ```
 
-`SKILL.md` 最少包含：
+Minimum contents of `SKILL.md`:
 
 ```markdown
 ---
 name: order-review
-description: 查询订单并按售后规则判断是否需要人工处理。
+description: Look up an order and determine whether manual handling is needed under after-sales rules.
 ---
-先用 lookup_order 查询真实状态，再按 references/policy.md 的规则处理。
-缺少订单号时向用户询问，不编造状态。
+First call lookup_order to inspect real status, then follow the rules in references/policy.md.
+If the order ID is missing, ask the user; never fabricate status.
 ```
 
-配置来源并完成三项选择：
+Configure the source and complete all three selections:
 
 ```rust
 use eliteforge_agent_capability_official_local_first::skills::{FileSystemSkillsConfig, SkillsPlugin};
@@ -235,32 +235,32 @@ let selection = AgentSelection {
 };
 ```
 
-没有订单包时删去两个 `shop.*` 项，并相应修改技能中的业务工具说明。
+If you do not have the orders pack, remove the two `shop.*` entries and update the business tool references in the skill accordingly.
 
-第一次模型输入含技能摘要；模型按需 `skill_load` 读取正文，`skill_read_resource` 读取 `references/policy.md`。来源已安装、技能名已授权、工具 Provider 已选择、目录上下文已选择，这四步缺一不可。`allowed-tools` 不会自动授予权限；技能里的脚本不会自动执行。
+The first model input contains only skill summaries; the model calls `skill_load` on demand for the body and `skill_read_resource` for `references/policy.md`. All four prerequisites are required: source installed, skill name authorized, tool provider selected, and catalog context selected. `allowed-tools` does not grant permissions automatically, and scripts inside a skill are not executed automatically.
 
-## 5. 随业务包发布 Skills
+## 5. Shipping Skills with a Business Pack
 
-在业务 crate 的 `skills/order-review/` 中放入上述文件。`Cargo.toml` 同时声明：
+Place the files above under `skills/order-review/` in your business crate, and declare in `Cargo.toml`:
 
 ```toml
 [build-dependencies]
 eliteforge-agent-core = { path = "../eliteforge-agent-framework/crates/framework/eliteforge-agent-core" }
 ```
 
-`build.rs` 完整内容：
+Full contents of `build.rs`:
 
 ```rust
 fn main() { eliteforge_agent_core::capability_skills_build!(); }
 ```
 
-包入口改为 `.skills(eliteforge_agent_core::capability_skills!())`；宿主 builder 配置 `.capability_skills_root("./agent-data/resources")`。只用内嵌来源时，官方包的 Skills 可改为 `SkillsPlugin::sources_only()`，避免额外扫描目录。Agent 的技能名、Provider 和上下文选择仍需要显式配置。
+Change the pack entry point to `.skills(eliteforge_agent_core::capability_skills!())`, and configure `.capability_skills_root("./agent-data/resources")` on the host builder. When using only embedded sources, set the official pack's Skills to `SkillsPlugin::sources_only()` to skip extra directory scans. Agent skill names, provider, and context selections must still be configured explicitly.
 
-产品如果有“技能管理中心”，安装时还要遍历实际选中的包及其子包，读取 `CapabilityPack::registry_skill_sources()` 同步名称、来源、版本与资源。运行时 Provider 注册不会自动写入产品数据库，也不会自动给产品中的 Agent 分配技能。
+If the product includes a "Skills Management Center", installation must also walk the actually selected packs and their child packs, reading `CapabilityPack::registry_skill_sources()` to sync names, sources, versions, and resources. Runtime provider registration neither writes to the product database nor assigns skills to Agents automatically.
 
-## 6. Web、Media、Discovery
+## 6. Web, Media, and Discovery
 
-在官方包的 Cargo 依赖中加 `features = ["web", "media", "discovery"]`。按需使用，不必全部启用：
+Add `features = ["web", "media", "discovery"]` to the official pack's Cargo dependency. Enable only what you need:
 
 ```rust
 use eliteforge_agent_capability_official_local_first::{
@@ -271,11 +271,11 @@ let official = official
     .media(MediaToolsConfig::new("./workspace"));
 ```
 
-Agent 分别选择 `framework.web.tools`、`framework.media.tools`。搜索还需 `.search(backend)`；只有 fetch 配置不会凭空产生搜索服务。Media 提供根目录内图片/PDF 读取，不等于浏览器自动化。
+Select `framework.web.tools` and `framework.media.tools` respectively on the Agent. Search also requires `.search(backend)`—fetch config alone does not provide a search service. Media reads images/PDFs under the root directory and is not browser automation.
 
-`MediaToolsConfig` 默认对本地文件/附件返回零复制延迟引用（`local-media:`），在视觉模型调用前由 `ToolOutputOffloadPlugin` 挂载的 `MediaHydrator` 调度桥委托给当前生效的 `framework.media-hydrator`（`#[extension_point(select)] trait MediaHydrator`）实现执行水合与压缩。官方默认实现由 `media_hydration_pack` / `media_hydration_pack_with_provider`（`DefaultMediaHydrator`，默认单图压缩上限 `300 KiB`、保留最近 `20` 张、最大长边 `1568 px`、URI/SHA-256 去重与字节预算保护）提供，宿主或自定义能力包可注册新的 `MediaHydratorPlugin` 实现以替换默认策略；模型请求字节上限由 `ModelDescriptor::max_request_bytes` 与 `AgentModelConfig::max_request_bytes`（默认 `16 MiB`）控制，超限与 HTTP `413` 统一映射为可恢复的 `ModelError::ContextOverflow`，由 `ModelInvoker` 自动经 `PayloadByteLimitOverride` 阶梯收紧重试。需要回退为直接返回 Base64 时调用 `.with_inline_base64(true)`。按会话动态切换工作区根目录的宿主，应向 `FrameworkBuilder` 安装 `scoped_local_media_resolver(base_config, scope_provider)`，并装配 `tools::tool_output_offload_pack(ToolOutputOffloadConfig::default())`（`LocalFirstCapabilityPack` 默认包含）。该插件会在 `64 KiB` 文本阈值（或 `ToolOutputOffloadConfig::max_tokens` 近似 token 阈值）与 `0` 字节内存 Base64 媒体阈值下自动转存至 `ArtifactStore`（`offloaded_output` 引用）、提供 `framework.context.artifact-offload`（统一读取入口 `session_file_read`，隐藏 legacy alias `artifact_read`），并在视觉模型请求前统一通过 `framework.media-hydrator` 扩展点水合延迟媒体，而 AG-UI 与历史记录仅保留公开 URL 与元数据。自动转存的会话级 FIFO 配额由 `ToolOutputOffloadConfig::auto_artifact_quota` 配置（默认 64 MiB / 64 个文件）。
+By default, `MediaToolsConfig` returns zero-copy deferred references (`local-media:`) for local files and attachments. Before a vision model call, the `MediaHydrator` dispatch bridge mounted by `ToolOutputOffloadPlugin` delegates hydration and compression to the active `framework.media-hydrator` (`#[extension_point(select)] trait MediaHydrator`) implementation. The official default is provided by `media_hydration_pack` / `media_hydration_pack_with_provider` (`DefaultMediaHydrator`, defaulting to `300 KiB` per-image compression cap, retaining the latest `20` images, max long edge `1568 px`, URI/SHA-256 deduplication, and byte-budget protection); hosts or custom capability packs may register a new `MediaHydratorPlugin` implementation to replace the default policy. Model request byte limits are controlled by `ModelDescriptor::max_request_bytes` and `AgentModelConfig::max_request_bytes` (default `16 MiB`); overflows and HTTP `413` map uniformly to recoverable `ModelError::ContextOverflow`, which `ModelInvoker` automatically retries by stepping down `PayloadByteLimitOverride`. To fall back to inline Base64, call `.with_inline_base64(true)`. Hosts that switch workspace roots dynamically per session should install `scoped_local_media_resolver(base_config, scope_provider)` on `FrameworkBuilder` and assemble `tools::tool_output_offload_pack(ToolOutputOffloadConfig::default())` (included by default in `LocalFirstCapabilityPack`). That plugin automatically offloads text above `64 KiB` (or the approximate token threshold `ToolOutputOffloadConfig::max_tokens`) and in-memory Base64 media above `0` bytes into `ArtifactStore` (`offloaded_output` references), provides `framework.context.artifact-offload` (unified reader `session_file_read`, hidden legacy alias `artifact_read`), and hydrates deferred media through `framework.media-hydrator` before vision model requests, while AG-UI and history keep only public URLs and metadata. Per-session FIFO quotas for auto-offloaded artifacts are configured via `ToolOutputOffloadConfig::auto_artifact_quota` (default `64 MiB` / `64` files).
 
-工具太多时，把 Provider 交给 Discovery，而不是同时直接安装：
+When there are too many tools, hand the provider to Discovery instead of installing it directly as well:
 
 ```rust
 use eliteforge_agent_capability_official_local_first::{
@@ -287,46 +287,46 @@ let discovery = ToolDiscoveryPlugin::new().provider(
 let official = official.tool_discovery(discovery);
 ```
 
-此时只选择 `framework.tools.discovery`；模型先看见 `tool_search`、`tool_schema`、`tool_execute` 三个基础入口。`tool_search` 只返回调用名和描述摘要，`tool_schema` 按精确调用名返回执行时使用的完整 schema（批量工具带 `items` 包装，单项工具保持原结构），`tool_execute` 执行网关后的工具。这里的 Web Provider 不再通过 `.web(...)` 安装第二次。发现只改变已授权工具的可见性，不扩大权限。
+Select only `framework.tools.discovery`; the model initially sees the three core entry points: `tool_search`, `tool_schema`, and `tool_execute`. `tool_search` returns only call names and short descriptions, `tool_schema` returns the exact execution schema by call name (with `items` wrapping for batch tools, unchanged for single-item tools), and `tool_execute` executes gated tools. Do not install the Web provider a second time via `.web(...)`. Discovery changes only visibility of already-authorized tools and never widens permissions.
 
-需要让少数已授权工具直接出现在模型工具列表中时，在 `RunRequest.extensions` 放入运行级白名单。白名单按稳定工具 ID 选择暴露方式，不注册执行器、不授予权限；未准入、隐藏或撤权的工具不会被暴露：
+To expose a small number of already-authorized tools directly in the model's tool list, insert a run-scoped whitelist into `RunRequest.extensions`. The whitelist selects exposure style by stable tool ID without registering executors or granting permissions; unadmitted, hidden, or revoked tools remain unexposed:
 
 ```rust
 request.extensions.insert(eliteforge_agent_core::NativeToolWhitelist::new()
     .with("system.command.exec"));
 ```
 
-原生工具仍走同一 binding、权限、审批、批量拆解和审计链路，调用时沿用 `{"items":[...]}` 契约（单项工具除外）。白名单默认为空，网关工具列表保持“三个基础入口 + 白名单中可用的原生工具”的确定性排序。
+Native tools still pass through the same binding, permission, approval, batch-splitting, and audit pipeline, keeping the `{"items":[...]}` contract (except single-item tools). The whitelist defaults to empty, keeping the gated tool list deterministically ordered as "the three core entry points + available native tools from the whitelist".
 
-### 命令输出、游标与文件捕获
+### Command Output, Cursors, and File Capture
 
-`command_exec` 默认只返回 stdout/stderr 各 16 KiB 的初始预览（首屏截断时为首尾 Head + Tail，见下），即使进程已完成也不能直接当作全量。`stdout` / `stderr` 是结构化页对象：
+By default, `command_exec` returns only an initial preview of up to 16 KiB each for stdout and stderr (Head + Tail when truncated on the first page; see below), so even for a finished process it cannot be assumed complete. `stdout` / `stderr` are structured page objects:
 
-| 字段 | 含义 |
+| Field | Meaning |
 | --- | --- |
-| `content` | 本页 UTF-8 文本 |
-| `headPreview?` | 仅当命令已结束且该路输出超过 16 KiB 的截断首屏：流开头最多 4 KiB 的 UTF-8 文本（与 `content` 的尾部不重叠） |
-| `headPreviewBytes?` | `headPreview` 覆盖的从字节 0 开始的原始字节跨度（≤ 4096）；普通游标读或整条流可一次返回时省略 |
-| `pageStartCursor` | 本页首个字节的流内游标；`pageStartCursor = 请求 cursor + droppedBytes + omittedPrefixBytes` |
-| `nextCursor` | 下一页游标，即本页返回内容的结束位置 |
-| `endCursor` | 整条流的绝对结束游标，**不是本页末尾** |
+| `content` | UTF-8 text of this page |
+| `headPreview?` | Present only on a truncated initial page when the command has finished and that stream exceeded 16 KiB: up to 4 KiB of UTF-8 text from the start of the stream (non-overlapping with `content`'s tail) |
+| `headPreviewBytes?` | Raw byte span from byte 0 covered by `headPreview` (≤ 4096); omitted on ordinary cursor reads or when the entire stream fits |
+| `pageStartCursor` | Stream cursor of the first byte on this page: `pageStartCursor = requested cursor + droppedBytes + omittedPrefixBytes` |
+| `nextCursor` | Cursor for the next page (end position of the content returned on this page) |
+| `endCursor` | Absolute end cursor of the entire stream (**not** the end of this page) |
 | `hasMore` | `nextCursor < endCursor` |
-| `droppedBytes` | 自请求游标起已被环形缓冲**永久淘汰**的字节数（`retainedStart - 请求 cursor`，未淘汰时为 0）；仍缓冲但被省略的字节不计入这里 |
-| `omittedPrefixBytes` | `pageStartCursor` 之前仍留在缓冲里的字节，等于 `pageStartCursor - retainedStart`（Head + Tail 首屏下包含已由 `headPreview` 展示的开头部分）；或游标落在 UTF-8 标量中间时跳过的 1–3 字节对齐。普通页边界读取为 0，仍可用更小游标读到 |
-| `returnedBytes` | 本页实际消费/返回的字节跨度：`nextCursor - pageStartCursor`；**不是** `content.length`（无效 UTF-8 经有损替换后 content 可能更长） |
-| `remainingBufferedBytes` | `endCursor - nextCursor`，`nextCursor` 之后仍缓冲的字节数 |
-| `captureStatus` / `captureError` | `running`、`eof`、`read_error`、`drain_timeout`；不要用进程退出状态替代采集状态 |
-| `fileCapture?` | 存在捕获时的元数据，见下 |
+| `droppedBytes` | Bytes since the requested cursor that were **permanently evicted** by the ring buffer (`retainedStart - requested cursor`; 0 if none evicted). Bytes still buffered but skipped are not counted here |
+| `omittedPrefixBytes` | Bytes still buffered before `pageStartCursor`, equal to `pageStartCursor - retainedStart` (on a Head + Tail initial page, this includes the prefix shown in `headPreview`), or 1–3 bytes skipped for UTF-8 scalar alignment when the requested cursor falls mid-character. Zero on ordinary page-boundary reads; still readable with a smaller cursor |
+| `returnedBytes` | Actual byte span consumed/returned on this page: `nextCursor - pageStartCursor`; **not** `content.length` (lossy UTF-8 replacement can make `content` longer) |
+| `remainingBufferedBytes` | `endCursor - nextCursor`: bytes still buffered after `nextCursor` |
+| `captureStatus` / `captureError` | `running`, `eof`, `read_error`, `drain_timeout`; never substitute process exit status for capture status |
+| `fileCapture?` | Metadata when file capture is active (see below) |
 
-**首屏 Head + Tail 预览**：命令已经结束且某一路输出超过 16 KiB 时，`command_exec` 的初始页返回 `headPreview`（流开头最多 4 KiB）与 `content`（保留缓冲中最后最多 12 KiB 的**纯连续尾部**，按 UTF-8 标量边界对齐），两者合计 ≤ 16 KiB（`headPreviewBytes + returnedBytes ≤ 16384`）。`content` 仍是纯连续尾部切片：`pageStartCursor` 指向尾部起点，`nextCursor=endCursor`、`hasMore=false`、`remainingBufferedBytes=0`；`droppedBytes` 只统计被环形缓冲淘汰的字节（`retainedStart`，≤64 KiB 输出为 0），`pageStartCursor` 之前仍缓冲的字节（含 `headPreview` 覆盖的开头段）记在 `omittedPrefixBytes = pageStartCursor - retainedStart`（20 KiB 输出：`headPreviewBytes=4096, pageStartCursor=8192, droppedBytes=0, omittedPrefixBytes=8192`；200 KiB 输出：`droppedBytes=retainedStart, pageStartCursor=192512, omittedPrefixBytes=53248`）。恒有 `pageStartCursor = 请求 cursor + droppedBytes + omittedPrefixBytes`，且 `headPreview` 与 `content` 不重叠。`headPreview` / `headPreviewBytes` 只在截断首屏出现，普通游标读（`command_exec_write`）与未超过 16 KiB 的流省略。游标读取仍是权威口径：用 `command_exec_write` 传 `stdoutCursor`/`stderrCursor`；传 `0` 从当前最早保留字节重新开始，传小于 `pageStartCursor` 的游标则从该位置（按保留窗口裁剪）读取，`omittedPrefixBytes` 指向的字节仍可这样读到。被环形缓冲淘汰的字节无法从内存恢复，`droppedBytes>0` 的游标读即不可恢复缺口。
+**First-page Head + Tail preview**: When a command has finished and a stream exceeds 16 KiB, `command_exec`'s initial page returns `headPreview` (up to 4 KiB from the start of the stream) and `content` (a **pure contiguous tail** of up to the last 12 KiB in the retained buffer, aligned on UTF-8 scalar boundaries), totaling ≤ 16 KiB (`headPreviewBytes + returnedBytes ≤ 16384`). `content` remains a pure contiguous tail slice: `pageStartCursor` points to the tail's start, `nextCursor=endCursor`, `hasMore=false`, and `remainingBufferedBytes=0`. `droppedBytes` counts only bytes evicted by the ring buffer (`retainedStart`, 0 for outputs ≤ 64 KiB); buffered bytes before `pageStartCursor` (including the prefix covered by `headPreview`) are reported in `omittedPrefixBytes = pageStartCursor - retainedStart` (for a 20 KiB output: `headPreviewBytes=4096, pageStartCursor=8192, droppedBytes=0, omittedPrefixBytes=8192`; for a 200 KiB output: `droppedBytes=retainedStart, pageStartCursor=192512, omittedPrefixBytes=53248`). The invariant `pageStartCursor = requested cursor + droppedBytes + omittedPrefixBytes` always holds, and `headPreview` never overlaps `content`. `headPreview` / `headPreviewBytes` appear only on a truncated initial page and are omitted on ordinary cursor reads (`command_exec_write`) and streams ≤ 16 KiB. Cursor reads remain authoritative: pass `stdoutCursor`/`stderrCursor` to `command_exec_write`; passing `0` restarts from the earliest retained byte, and passing a cursor smaller than `pageStartCursor` reads from that position (clamped to the retained window), so bytes counted in `omittedPrefixBytes` remain readable. Bytes evicted from the ring buffer cannot be recovered from memory; a cursor read with `droppedBytes>0` indicates an unrecoverable gap.
 
-**回读全量日志的两条路径**：`fileCapture.fileRef` 存在时，**全量回读或检索大日志必须使用 `session_file_read(fileRef)`（按 `nextOffset` 翻页）或 `search_grep(fileRef)`**；`command_exec_write` 只能访问最后 64 KiB 的尾部环形缓冲（`droppedBytes>0` 时开头已不在缓冲内），不要用 `command_exec_write(cursor=0)` 试图读全量。`command_exec_write` 只用于：向交互式进程写 stdin、轮询运行中任务，或读取该 64 KiB 尾部环形缓冲。
+**Two paths for reading full logs**: When `fileCapture.fileRef` is present, **reading or searching the full large log must use `session_file_read(fileRef)` (paginating by `nextOffset`) or `search_grep(fileRef)`**. `command_exec_write` accesses only the last 64 KiB tail ring buffer (the beginning is already gone when `droppedBytes>0`), so do not attempt to read full output with `command_exec_write(cursor=0)`. Use `command_exec_write` only to write stdin to an interactive process, poll a running task, or read that 64 KiB tail ring buffer.
 
-**回显收敛**：`command` / `args` 在 `command_exec`、`command_exec_write` 与任务摘要的返回结果中仅做回显：单字段最多 512 B，整个 `args` 最多 1 KiB；超出时按 UTF-8 边界截断并附 `…[N bytes omitted]`，`args` 多余参数折叠为单条 `…[N more args, M bytes omitted]`。截断只作用于模型回显 DTO，不影响进程实际执行与审计。
+**Echo capping**: `command` and `args` in the return payloads of `command_exec`, `command_exec_write`, and task summaries are echoed only for reference: each field is capped at 512 B and total `args` at 1 KiB. Overflowing values are truncated on UTF-8 boundaries with `…[N bytes omitted]`, and excess arguments collapse into a single `…[N more args, M bytes omitted]`. Truncation affects only the model-echo DTO, not actual process execution or auditing.
 
-**翻页**：`command_exec_write` 的 `data` 省略或为空且 `closeStdin=false` 时是**纯读取**：不写 stdin，对运行中、后台（非交互）以及已结束的任务都可用。传 `taskId`、上一页的 `stdoutCursor`/`stderrCursor`（默认 0）、可选 `maxBytes`（1–65536，默认 16384）与 `waitMs`（0 或省略表示立即快照；正数等待到新输出或退出，最长 10 秒）。**不要用 `command_exec_stop` 翻页**：它总是请求终止进程，只用于停止任务；停止后也会返回一页输出。只有从游标 0 连续读取、所有页 `droppedBytes=0`、两路 `captureStatus=eof` 且 `hasMore=false`，才能确认拿到了完整环形输出；否则以 `fileCapture.fileRef` 指向的转存文件为准。
+**Pagination**: When `data` is omitted or empty and `closeStdin=false`, `command_exec_write` performs a **pure read**: it writes nothing to stdin and works on running, background (non-interactive), and finished tasks alike. Pass `taskId`, the previous page's `stdoutCursor`/`stderrCursor` (default 0), optional `maxBytes` (1–65536, default 16384), and `waitMs` (0 or omitted for an immediate snapshot; positive waits for new output or exit, up to 10 seconds). **Do not use `command_exec_stop` to paginate**: it always requests process termination and is strictly for stopping tasks (it also returns a page of output after stopping). Confirm you received the complete ring output only when reading contiguously from cursor 0 with `droppedBytes=0` on every page, `captureStatus=eof` on both streams, and `hasMore=false`; otherwise rely on the offloaded file referenced by `fileCapture.fileRef`.
 
-**文件捕获与自动溢出**：宿主须在运行扩展注入 `CommandOutputCaptureService(Arc<dyn CommandOutputCaptureProvider>)`；不提供时，显式 `captureToFile: true` 会在进程启动前报错。`SystemCommandConfig::with_auto_capture_overflow(true)` 开启自动溢出捕获，阈值由 `SystemCommandConfig::with_auto_capture_threshold_bytes(usize)` 配置，默认 16 KiB；`capturedBytes` 超过阈值才调用 `publish` 持久化。任务 id（`cmd-<uuid>`）在打开捕获前生成，也作为 `taskId` 返回。
+**File capture and auto-overflow**: The host must inject `CommandOutputCaptureService(Arc<dyn CommandOutputCaptureProvider>)` into run extensions; without it, explicit `captureToFile: true` errors before spawning the process. `SystemCommandConfig::with_auto_capture_overflow(true)` enables automatic overflow capture at a threshold configured by `SystemCommandConfig::with_auto_capture_threshold_bytes(usize)` (default 16 KiB); `publish` is invoked only when `capturedBytes` exceeds the threshold. The task ID (`cmd-<uuid>`) is generated before opening capture and is also returned as `taskId`.
 
 ```rust
 #[async_trait]
@@ -335,7 +335,7 @@ pub trait CommandOutputCaptureProvider: Send + Sync {
         &self,
         stream: &str,                   // "stdout" | "stderr"
         mode: CommandOutputCaptureMode,  // AutoOverflow | ExplicitCapture
-        task_id: &str,                   // 已生成的 cmd-<uuid>
+        task_id: &str,                   // Pre-generated cmd-<uuid>
         run: &RunContext,
     ) -> Result<CommandOutputFile, ToolError>;
 }
@@ -350,26 +350,26 @@ pub enum CommandOutputPublish {
 }
 ```
 
-- `ExplicitCapture`（`captureToFile: true`）：宿主写入用户可见的**会话附件**，`publish` 返回 `Published({"kind":"session_attachment","attachmentCode":"..."})`；建议用 `explicit_capture_file_name(task_id, stream)` 命名（`cmd-<任务 UUID 前 8 位>-<stream>.txt`）。
-- `AutoOverflow`（自动溢出）：宿主**不得**创建会话附件，应写入会话级 `ArtifactStore` 自动转存，`publish` 返回 `Published({"kind":"offloaded_output","id":"<uuid>"})`。推荐调用 `ArtifactStore::put_auto_overflow(bytes, session, SessionAutoArtifactQuota::default(), cancellation)`（默认每会话 64 MiB / 64 个文件，超限 FIFO 淘汰）再以 `ArtifactMetadata.id` 构造 `fileRef`；配额不足（`ArtifactError::TooLarge` / `InvalidLimits`）时返回 `Ok(CommandOutputPublish::SkippedQuota)`，不要当成 `Err`。
-- `create` 可以只创建临时 sink，`publish` 时才真正持久化；自动溢出流未超过阈值时工具会直接丢弃 writer 而不调用 `publish`。临时文件须在 drop 时清理，已发布文件沿用会话资源/自动转存的生命周期。
+- `ExplicitCapture` (`captureToFile: true`): the host writes a user-visible **session attachment** and `publish` returns `Published({"kind":"session_attachment","attachmentCode":"..."})`; consider naming it with `explicit_capture_file_name(task_id, stream)` (`cmd-<first 8 chars of task UUID>-<stream>.txt`).
+- `AutoOverflow` (automatic overflow): the host **must not** create a session attachment. Write to session-scoped `ArtifactStore` auto-overflow storage and return `Published({"kind":"offloaded_output","id":"<uuid>"})`. Prefer `ArtifactStore::put_auto_overflow(bytes, session, SessionAutoArtifactQuota::default(), cancellation)` (default 64 MiB / 64 files per session, FIFO eviction on overflow), then build `fileRef` from `ArtifactMetadata.id`; on quota exhaustion (`ArtifactError::TooLarge` / `InvalidLimits`), return `Ok(CommandOutputPublish::SkippedQuota)` rather than `Err`.
+- `create` may open only a temporary sink and defer persistence to `publish`; when an auto-overflow stream does not exceed the threshold, the tool drops the writer without calling `publish`. Temporary files must be cleaned up on drop; published files follow the session resource / auto-offload lifecycle.
 
-`fileCapture` 字段：`status`（`writing`、`saved`、`limit_exceeded`、`skipped_quota`、`write_error`、`publish_error`）、`capturedBytes`、`maxBytes`、`truncated`（`status == "limit_exceeded"`，即达到 `maxBytes` 被截断）、`savedBytes`（等于 `capturedBytes`）、`fileRef`、可选 `retrievalHint`（仅当 `fileRef` 存在）与 `error`。空流不生成 `fileRef`；自动溢出未超过阈值时整个 `fileCapture` 省略。`skipped_quota` 时 `fileRef` 为空、没有 `retrievalHint`，命令结果本身不受影响。`saved` 只代表发布成功；要求 `captureStatus=eof` 且 `capturedBytes == endCursor` 才能认定文件完整。
+`fileCapture` fields: `status` (`writing`, `saved`, `limit_exceeded`, `skipped_quota`, `write_error`, `publish_error`), `capturedBytes`, `maxBytes`, `truncated` (`status == "limit_exceeded"`, i.e. capped at `maxBytes`), `savedBytes` (equals `capturedBytes`), `fileRef`, optional `retrievalHint` (only when `fileRef` is present), and `error`. Empty streams produce no `fileRef`; when auto-overflow does not exceed the threshold, `fileCapture` is omitted entirely. On `skipped_quota`, `fileRef` is null and `retrievalHint` is absent, while the command result itself is unaffected. `saved` confirms only successful publication; require `captureStatus=eof` and `capturedBytes == endCursor` to conclude the file is complete.
 
-### 统一 fileRef 与 session_file_read
+### Unified `fileRef` and `session_file_read`
 
-会话文件统一用 `fileRef` 表达为两种类型：
+Session files use `fileRef` with two unified kinds:
 
-- `{"kind":"offloaded_output","id":"<uuid-v4>"}`：自动转存到 `ArtifactStore` 的工具输出（`command_exec` 自动溢出、单工具超 64 KiB 文本阈值、batch/轮次预算降级等）；不再叫 `artifact`。
-- `{"kind":"session_attachment","attachmentCode":"..."}`：用户上传的聊天附件，或显式 `captureToFile` 生成的附件。
+- `{"kind":"offloaded_output","id":"<uuid-v4>"}`: tool outputs automatically offloaded to `ArtifactStore` (`command_exec` auto-overflow, single-tool outputs exceeding the 64 KiB text threshold, batch/turn budget degradation, etc.); no longer called `artifact`.
+- `{"kind":"session_attachment","attachmentCode":"..."}`: user-uploaded chat attachments or attachments created by explicit `captureToFile`.
 
-`session_file_read` 是统一读取入口：入参 `{fileRef, offset?(默认 0), maxBytes?(默认 65536，上限 131072)}`，返回 `{fileRef, sizeBytes, offset, returnedBytes, nextOffset, eof, encoding:"utf8"|"base64", content}`，按 `nextOffset` 翻页直到 `eof`。UTF-8 页以 `utf8` 返回（页尾拆分的标量留到下一页），非 UTF-8 页以 `base64` 无损返回。它**不接受** `workspace_path`，也不读工作区文件；工作区仍由 `fs_read_text` 负责。宿主应把 `session.file.read` / `session_file_read` 放入原生基础设施白名单（`session.file.read` 是工具 ID，`session_file_read` 是调用名）。
+`session_file_read` is the unified read entry point: inputs `{fileRef, offset?(default 0), maxBytes?(default 65536, max 131072)}`, returning `{fileRef, sizeBytes, offset, returnedBytes, nextOffset, eof, encoding:"utf8"|"base64", content}`. Paginate via `nextOffset` until `eof`. UTF-8 pages return with `utf8` (incomplete trailing scalars are deferred to the next page); non-UTF-8 pages return losslessly as `base64`. It **does not accept** `workspace_path` and never reads workspace files—workspace access remains owned by `fs_read_text`. Hosts should add `session.file.read` / `session_file_read` to the native infrastructure whitelist (`session.file.read` is the tool ID; `session_file_read` is the call name).
 
-`offloaded_output` 读取必须做跨会话鉴权：用 `SessionLifecycleStore::has_artifact(session, artifact_id)` 校验当前 `RunContext.session_id` 加上受信任扩展 `AuthorizedArtifactSessions`（例如委派来源会话）中的会话，至少一个命中；缺失生命周期服务或查询失败按 fail-closed 处理，未命中统一返回“不存在/未授权”，不泄漏其它会话是否存在该 artifact。可用核心导出的 `artifact_access_granted(run, &dyn SessionLifecycleStore, artifact_id)` 做同口径判断。`session_attachment` 的鉴权交由宿主 `FileReferenceReader`（`run.extensions` 中的 `FileReferenceReaderService`）。宿主还需向运行扩展提供 `ArtifactStoreService`（类型来自 `eliteforge_agent_context_contracts`，能力包 `tools` 已重导出；`Arc<dyn SessionLifecycleStore>` 由框架在运行开始时注入，也接受 `SessionLifecycleStoreService`）。
+Reading `offloaded_output` requires cross-session authorization: call `SessionLifecycleStore::has_artifact(session, artifact_id)` across the current `RunContext.session_id` plus any sessions in the trusted extension `AuthorizedArtifactSessions` (such as a delegating parent session), requiring at least one hit. Treat a missing lifecycle service or query failure as fail-closed, and return a uniform "not found / unauthorized" error on misses so you never leak whether another session owns the artifact. Core exports `artifact_access_granted(run, &dyn SessionLifecycleStore, artifact_id)` for consistent enforcement. Authorization for `session_attachment` is delegated to the host's `FileReferenceReader` (`FileReferenceReaderService` in `run.extensions`). The host must also supply `ArtifactStoreService` in run extensions (type from `eliteforge_agent_context_contracts`, re-exported by the pack's `tools` module; `Arc<dyn SessionLifecycleStore>` is injected by the framework at run start, and `SessionLifecycleStoreService` is also accepted).
 
-旧模型入口 `artifact_read`（`{id, length, offset}`，仅 UUID）和 `chat_attachment_read_text` 降级为**隐藏 legacy alias**，内部转发到同一套鉴权与范围读；新会话默认目录不再列出它们，但已持久化历史会话与旧脚本仍可调用。不要在新文档或提示里引导使用它们。
+The legacy model entry points `artifact_read` (`{id, length, offset}`, UUID only) and `chat_attachment_read_text` are demoted to **hidden legacy aliases**, forwarding internally to the same authorization and range-read logic. They are omitted from the default catalog for new sessions, while persisted historical sessions and legacy scripts can still invoke them. Do not recommend them in new docs or prompts.
 
-转存后直接返回的 `retrievalHint` 形状固定为：
+The fixed `retrievalHint` shape returned directly after offloading is:
 
 ```json
 {"tool":"session_file_read","toolId":"session.file.read",
@@ -377,17 +377,17 @@ pub enum CommandOutputPublish {
  "description":"Call session_file_read with this fileRef; continue with offset=nextOffset until eof."}
 ```
 
-### fileRef 检索与 fs_read_text
+### Searching `fileRef` and `fs_read_text`
 
-`search_grep` 新增可选 `fileRef`（与 `root` 互斥）：对 `offloaded_output` 走 `ArtifactStore` + 同样的会话鉴权，对 `session_attachment` 走 `FileReferenceReader::read_range`；以 256 KiB 分块流式扫描（默认上限 32 MiB、15 秒、10000 条结果 / 2 MiB 行数据），无需把 20 MiB 日志整块读入上下文。`contextLines`（0–100）用流式上下文窗口附带前后行；`mode=content|files|count`，其中 `files` 在首个匹配后即停止扫描。content 行含 `path`、`line`、`byteOffset`、`text`、`textTruncated`、`isMatch`：`byteOffset` 是返回的 `text` 首字节的绝对偏移，可作为 `session_file_read` 的 `offset`；不超过 8 KiB 的行整行匹配且 `byteOffset` 等于行首。超过 8 KiB 的长行按至多约 80 KiB（64 KiB 步进 + 两侧各 8 KiB 重叠）的重叠窗口流式匹配：单次匹配文本不超过 8 KiB 时跨窗口/分块必能找到，超过该重叠的单个超长匹配可能漏检，`^`/`$` 只在真实行边界解释；命中后返回匹配位置附近至多 8 KiB 的 UTF-8 安全窗口（`byteOffset` 为该窗口起点、可能大于行首；`textTruncated` 表示窗口被裁剪），不会把整行缓冲进内存。结果同样使用 120 秒快照分页（`nextCursor`）；`complete` / `limitReason` 表示是否完整扫描，`scannedBytes` / `scannedLines` / `sizeBytes` 描述实际扫描量。`fileRef` 与 `root` 同时给出、非法 kind/id、无权或不存在都会明确报错。原有按 `root` 的忽略规则、glob 与分页行为不变。
+`search_grep` adds an optional `fileRef` (mutually exclusive with `root`): for `offloaded_output` it uses `ArtifactStore` with the same session authorization, and for `session_attachment` it uses `FileReferenceReader::read_range`. It scans in 256 KiB streaming chunks (default limits: 32 MiB, 15 s, 10,000 results / 2 MiB line data) without loading a 20 MiB log wholly into context. `contextLines` (0–100) attaches surrounding lines via a streaming context window; `mode=content|files|count`, where `files` stops scanning after the first match. Content entries contain `path`, `line`, `byteOffset`, `text`, `textTruncated`, and `isMatch`: `byteOffset` is the absolute offset of the first byte of the returned `text`, usable as `session_file_read`'s `offset`; lines ≤ 8 KiB match as whole lines with `byteOffset` at line start. Lines longer than 8 KiB are scanned with overlapping streaming windows of up to ~80 KiB (64 KiB stride + 8 KiB overlap on each side): any single match ≤ 8 KiB spanning a window or chunk boundary is guaranteed to be found, while single matches longer than that overlap may be missed, and `^`/`$` apply only at true line boundaries; hits return a UTF-8-safe window of up to 8 KiB around the match (`byteOffset` is the window start and may exceed line start; `textTruncated` indicates window trimming) without buffering the full line in memory. Results also support 120-second snapshot pagination (`nextCursor`); `complete` / `limitReason` report whether scanning finished, and `scannedBytes` / `scannedLines` / `sizeBytes` report actual work performed. Passing both `fileRef` and `root`, an invalid kind/ID, unauthorized access, or missing files all fail explicitly. Existing `root`-based ignore rules, globbing, and pagination remain unchanged.
 
-`fs_read_text` 的 `fileRef` 分支（非 `workspace_path`）按 256 KiB 分块调用 `FileReferenceReader::read_range` **流式**渲染，不再先收集整文件：内存中只保留当前分块、受限的当前行前缀与返回内容；达到 `endLine` 或 `maxBytes` 输出预算耗尽（`truncated=true`）即停止读取，因此 `startLine=1,endLine=50` 不会读完大文件。首个 range 的 `size_bytes` 超过 `max_edit_bytes` 时在继续读取前报错。UTF-8 校验（跨分块保留不完整标量，非法 UTF-8 报错；只校验实际扫描到的字节，早停后未读部分不校验）、NUL 二进制拒绝、`\r\n` 行切分、`maxBytes` 的字符边界截断与 `startLine`/`endLine` 语义均与工作区读取一致。`workspace_path` 仍转换为普通工作区路径，行为（含 `version`/`totalLines`）不变；`fileRef` 读取**没有工作区编辑凭证**：`version` 为空字符串，`totalLines` 只是已扫描到的行数（早停或截断时是真实总行数的下界，只有扫描到 EOF 才等于全文件行数）。返回字段仍为 `content`、`startLine`、`endLine`（最后一条完整返回的行，截断行不计）、`version`、`totalLines`、`truncated`、`path`（fileRef 为 null）、`fileName`、`fileRef`。宿主 `FileReferenceReader::read_range` 应实现真正的范围读并返回 `ReferencedFileRange {name, reference, size_bytes, offset, bytes}`；缺省回退到 `read(offset + max_bytes)`，其 `size_bytes` 可能只是下界。
+The `fileRef` branch of `fs_read_text` (non-`workspace_path`) streams via `FileReferenceReader::read_range` in 256 KiB chunks instead of collecting the entire file: memory holds only the current chunk, a bounded current-line prefix, and the returned content. Reading stops as soon as `endLine` is reached or the `maxBytes` output budget is exhausted (`truncated=true`), so `startLine=1,endLine=50` does not read an entire large file. If the first range's `size_bytes` exceeds `max_edit_bytes`, it errors before reading further. UTF-8 validation (carrying incomplete scalars across chunks and rejecting invalid UTF-8; validating only scanned bytes, not unread bytes after early stop), NUL binary rejection, `\r\n` line splitting, character-boundary truncation for `maxBytes`, and `startLine`/`endLine` semantics match workspace reads. `workspace_path` continues to translate to a normal workspace path with unchanged behavior (including `version`/`totalLines`). A `fileRef` read **grants no workspace edit token**: `version` is an empty string, and `totalLines` counts only scanned lines (a lower bound when stopping early or truncating; equal to the full line count only when EOF is reached). Returned fields remain `content`, `startLine`, `endLine` (last complete line returned; truncated lines excluded), `version`, `totalLines`, `truncated`, `path` (`null` for `fileRef`), `fileName`, and `fileRef`. A host's `FileReferenceReader::read_range` should perform a true range read returning `ReferencedFileRange {name, reference, size_bytes, offset, bytes}`; the default fallback calls `read(offset + max_bytes)`, where `size_bytes` may be only a lower bound.
 
-### 工具输出预算
+### Tool Output Budgets
 
-模型可见的工具结果还受两层字节预算约束，由 `ToolOutputOffloadConfig` 配置：
+Model-visible tool results are also governed by two byte-budget layers configured on `ToolOutputOffloadConfig`:
 
-- `batch_output_budget`（`BatchOutputBudget`，默认 64 KiB）：一个批量结果。
-- `turn_output_budget`（`TurnOutputBudget`，默认 128 KiB）：一步内所有独立顶层结果合计。
+- `batch_output_budget` (`BatchOutputBudget`, default 64 KiB): one batch result.
+- `turn_output_budget` (`TurnOutputBudget`, default 128 KiB): sum of all independent top-level results within one step.
 
-超限时先将完整原始结果或各批量项转存到 `ArtifactStore`，模型看到等份额的有界预览，并带整批、单项或嵌套的 `fileRef` 与 `retrievalHint`；turn 预算从最大的输出开始降级，直到合计达标。`session_file_read` 的显式分页结果不按单工具阈值再次转存，但仍计入 turn 预算。宿主可提供自定义 `ToolOutputBudgetGuard`（经 `ToolOutputBudgetService` 安装）替换预算与转存策略；未安装 guard 时引擎按预算做结构化截断作为兜底。转存结果仍是 `offloaded_output`，按上面的 `session_file_read` 读取。
+When exceeded, the full raw result or individual batch items are offloaded to `ArtifactStore`, and the model receives equal-share bounded previews carrying whole-batch, per-item, or nested `fileRef` and `retrievalHint` fields; the turn budget degrades from the largest output down until the total fits. Explicit paginated reads from `session_file_read` are not re-offloaded under the single-tool threshold, but still count toward the turn budget. Hosts may supply a custom `ToolOutputBudgetGuard` (installed via `ToolOutputBudgetService`) to override budgeting and offloading policies; when no guard is installed, the engine applies structured truncation as a fallback. Offloaded outputs remain `offloaded_output`, read via `session_file_read` above.

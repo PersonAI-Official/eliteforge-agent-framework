@@ -1,7 +1,7 @@
-// Tron 原生能力包 UI 入口：宿主以 ES module 动态加载本文件。
-// React 必须复用 window.__TRON_UI_RUNTIME__.React，不要打包第二份 React。
-// 导出 apply(ctx)，用 ctx.slots.register(surfaceId, Component) 把组件注册到
-// tron/surfaces.json 声明的插槽。
+// Tron native capability pack UI entrypoint: dynamically loaded by the host as an ES module.
+// Reuse React from window.__TRON_UI_RUNTIME__.React; do not bundle a second copy of React.
+// Export apply(ctx) and call ctx.slots.register(surfaceId, Component) to register components
+// onto the surfaces declared in tron/surfaces.json.
 
 function hostRuntime() {
   const runtime = window.__TRON_UI_RUNTIME__;
@@ -17,7 +17,7 @@ function Overview({ ctx, locale, active }) {
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState("");
   const english = String(locale || ctx.locale || "").startsWith("en");
-  // 页面可能在 keepAlive 下后台挂载；只有当前激活的页面才能把上下文并入对话。
+  // The page may stay mounted in the background under keepAlive; only the active page should push context into the conversation.
   const visible = active !== false;
 
   React.useEffect(() => {

@@ -14,7 +14,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = std::env::var("ELITEFORGE_SKILL_AGENT_FRAMEWORK_ENDPOINT")?;
     let question = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "查询订单 A100 的状态".into());
+        .unwrap_or_else(|| "Check the status of order A100".into());
     std::fs::create_dir_all("agent-data/artifacts")?;
     #[cfg(unix)]
     {
@@ -40,8 +40,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         )
         .capability_pack(shop_pack(ShopConfig {
-            name: "星河商店".into(),
-            orders: Arc::new(BTreeMap::from([("A100".into(), "已发货".into())])),
+            name: "Starlight Store".into(),
+            orders: Arc::new(BTreeMap::from([("A100".into(), "Shipped".into())])),
         }))
         .build()
         .await?;
@@ -63,8 +63,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = framework.close().await;
     let result = outcome?;
     if !shutdown.is_success() {
-        return Err(format!("关闭失败：{shutdown:?}").into());
+        return Err(format!("Shutdown failed: {shutdown:?}").into());
     }
-    println!("状态：{:?}\n{}", result.status, result.output);
+    println!("Status: {:?}\n{}", result.status, result.output);
     Ok(())
 }

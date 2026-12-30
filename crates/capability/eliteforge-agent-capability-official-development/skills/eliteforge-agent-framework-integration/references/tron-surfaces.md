@@ -1,11 +1,11 @@
-# Tron 原生插槽与能力包界面声明
+# Tron Native Slots and Capability Pack UI Declarations
 
-本页仅适用于 Tron 宿主。能力包通过 `tron/surfaces.json`（版本 1）把原生 React 组件注册进 Tron 的 11 个标准插槽；需要强隔离或非 React 技术栈时，可改用整页 `iframe` 沙箱。旧的 `tron/pages.json` 解析路径已移除，不再兼容。
+This page applies only to the Tron host. Capability packs register native React components into Tron's 11 standard slots via `tron/surfaces.json` (version 1). When strong isolation or a non-React stack is needed, use a full-page `iframe` sandbox instead. The legacy `tron/pages.json` parser path has been removed and is no longer supported.
 
-- 声明文件：`tron/surfaces.json` 必须列入 `manifest.json.resources`。
-- 原生入口：`ui/client.js`（单个 ES module 文件，`export function apply(ctx)`），可选 `ui/client.css`。
-- 可选声明：`tron/agents.json`（专属内部 Agent）、`tron/avatars.json`（可选智能体头像）、`tron/navigation.json`（菜单/领域）。
-- 宿主实现参考（https://github.com/PersonAI-Official/Tron-Harness）：`tron-backend/src/application/agent/framework_runtime/host_surfaces.rs`、`host_agents.rs`、`host_avatars.rs` 与 `tron-frontend/src/domain/capability-ui/`。
+- Declaration file: `tron/surfaces.json` must be listed in `manifest.json.resources`.
+- Native entrypoint: `ui/client.js` (a single ES module file with `export function apply(ctx)`), plus optional `ui/client.css`.
+- Optional declarations: `tron/agents.json` (pack-owned internal Agents), `tron/avatars.json` (optional Agent avatars), and `tron/navigation.json` (menus/domains).
+- Host implementation references (https://github.com/PersonAI-Official/Tron-Harness): `tron-backend/src/application/agent/framework_runtime/host_surfaces.rs`, `host_agents.rs`, `host_avatars.rs`, and `tron-frontend/src/domain/capability-ui/`.
 
 ## 1. `tron/surfaces.json`
 
@@ -60,55 +60,55 @@
 }
 ```
 
-### 顶层字段
+### Top-Level Fields
 
-| 字段 | 规则 |
+| Field | Rules |
 | --- | --- |
-| `version` | 必须为 `1` |
-| `surfaces` | 数组，最多 32 项；`id` 在包内唯一且匹配 `^[A-Za-z0-9_-]{1,64}$` |
-| `entry` | 原生模式必填；单个 JS 文件（`ui/` 下、以 `.js` 结尾、≤ 4 MiB），且已列入 `manifest.resources` |
-| `style` | 可选；CSS 文件（`ui/` 下、以 `.css` 结尾、≤ 1 MiB），且已列入 `manifest.resources` |
-| `permissions` | 可省略（等价于空数组）；每项必须是受支持的权限且不得重复；必须是 `manifest.permissions` 的子集（见第 6 节） |
+| `version` | Must be `1` |
+| `surfaces` | Array of up to 32 entries; `id` is unique within the pack and matches `^[A-Za-z0-9_-]{1,64}$` |
+| `entry` | Required for native mode; single JS file under `ui/`, ending in `.js`, ≤ 4 MiB, listed in `manifest.resources` |
+| `style` | Optional; CSS file under `ui/`, ending in `.css`, ≤ 1 MiB, listed in `manifest.resources` |
+| `permissions` | Optional (equivalent to an empty array); each entry must be supported and unique, and must be a subset of `manifest.permissions` (see Section 6) |
 
-### surface 字段
+### Surface Fields
 
-| 字段 | 规则 |
+| Field | Rules |
 | --- | --- |
-| `id` | 必填；`^[A-Za-z0-9_-]{1,64}$`，包内唯一；`page` 插槽的 id 同时是 `PackPage.pageCode` 的目标 |
-| `slot` | 必填；只允许下表 11 个插槽 id |
-| `mode` | `"native"`（默认）或 `"iframe"`；`iframe` 仅可用于 `page` 插槽，且该 surface 必须声明自己的 `entry`（如 `ui/details.html`） |
-| `title` | 必填；`zh-CN` 与 `en-US` 都必须是非空字符串 |
-| `icon` | 可选图标名（沿用宿主 `DynamicIcon` 名称） |
-| `order` | 可选整数，默认 `100`；升序排列 |
-| `keepAlive` | 可选布尔值；`page` 插槽切换 Tab 时保留状态 |
-| `scopes` | 可选；只允许 `global` / `chat` / `topic` / `task`，用于 `right-panel.tab` 过滤 |
-| `matchTools` | 只在 `chat.tool-card` 允许；非空数组，每项必须是本包工具身份：manifest `tools` 的 `descriptor.id` / `descriptor.call_name`；`http_tools` 的 `id` 或由 `callName`（缺省 `id`）清洗得到的调用名（**不含** `http_tools[].name`）；WASM 的 `${packId}__<tool>` 或 `wasm/${packId}/<tool>`；MCP 的 `mcp_<sanitizedServerCode>_<suffix>`（也可带 `tron.` 前缀）。MCP/WASM 工具名以 `GET /api/v1/capabilities/packs/{id}/tools` 返回的 `callName` 为准，不要手写 |
-| `messageRoles` | 只在 `chat.message.action` 允许；取值为 `user` / `assistant` |
-| `placement` | 只在 `chat.message.action` 使用；`"actions"`（默认）或 `"addon"` |
+| `id` | Required; `^[A-Za-z0-9_-]{1,64}$`, unique within the pack; the `id` of a `page` slot is also the target for `PackPage.pageCode` |
+| `slot` | Required; must be one of the 11 slot IDs in the table below |
+| `mode` | `"native"` (default) or `"iframe"`; `iframe` is allowed only on the `page` slot, and that surface must declare its own `entry` (e.g., `ui/details.html`) |
+| `title` | Required; both `zh-CN` and `en-US` must be non-empty strings |
+| `icon` | Optional icon name (reusing host `DynamicIcon` names) |
+| `order` | Optional integer, default `100`; sorted ascending |
+| `keepAlive` | Optional boolean; preserves state when switching tabs on the `page` slot |
+| `scopes` | Optional; allows only `global` / `chat` / `topic` / `task`, used to filter `right-panel.tab` |
+| `matchTools` | Allowed only on `chat.tool-card`; non-empty array where each item must be a tool identity belonging to this pack: `descriptor.id` / `descriptor.call_name` for manifest `tools`; `id` or sanitized `callName` (defaulting to `id`) for `http_tools` (**excluding** `http_tools[].name`); `${packId}__<tool>` or `wasm/${packId}/<tool>` for WASM; `mcp_<sanitizedServerCode>_<suffix>` for MCP (optionally prefixed with `tron.`). Use the `callName` returned by `GET /api/v1/capabilities/packs/{id}/tools` for MCP/WASM tools rather than constructing it by hand |
+| `messageRoles` | Allowed only on `chat.message.action`; values are `user` / `assistant` |
+| `placement` | Used only on `chat.message.action`; `"actions"` (default) or `"addon"` |
 
-资源与安全边界：所有界面资源（包括 iframe 的 `entry` 与素材）必须位于包内 `ui/`，逐项列入 `manifest.resources`，不得越界或包含符号链接；界面静态资源合计不超过 16 MiB。宿主按 manifest 资源清单读取，`tron/surfaces.json` 本身也必须在 `manifest.resources` 中。
+Resources and security boundaries: all UI assets (including iframe `entry` and media) must reside under `ui/` inside the pack, be listed individually in `manifest.resources`, and not escape the directory or contain symlinks. Total UI static assets must not exceed 16 MiB. The host reads assets strictly from the manifest resource list, so `tron/surfaces.json` itself must also be listed in `manifest.resources`.
 
-### 11 个插槽
+### The 11 Slots
 
-| 插槽 id | 组合形态 | 宿主挂载点与说明 |
+| Slot ID | Composition | Host Mount Point and Notes |
 | --- | --- | --- |
-| `page` | keyed | 路由 `/capability-pages/:packId/:surfaceId`；native 组件或 iframe 整页 |
-| `sidebar.widget` | keyed | 侧栏微件；折叠态或 Flyout 由宿主包装，无需自报尺寸 |
-| `topbar.action` | list | 顶栏操作按钮/实时状态胶囊 |
-| `right-panel.tab` | keyed | 右侧栏 Tab，按 `scopes` 过滤并注入当前路由上下文 |
-| `bottom-panel.tab` | keyed | 底部面板 Tab，与终端并列 |
-| `shell.overlay` | list | 跨页面存活的悬浮层（可用 `ctx.ui.FloatingPanelFrame` 或自绘） |
-| `workspace.home` | list | 无打开标签页时的起始页卡片/微件 |
-| `settings.page` | keyed | 设置路由 `/settings/capability-pages/:packId/:surfaceId`，进入扩展设置分组 |
-| `chat.composer.action` | list | 对话输入区工具栏；用 `ctx.chat.insertDraft` / `attachContext` 回填上下文 |
-| `chat.tool-card` | chain | 按 `matchTools` 匹配本包工具，渲染富结果卡片；宿主自动附带「查看原始 JSON」回退 |
-| `chat.message.action` | list | 消息级操作按钮或内联 addon，按 `messageRoles` / `placement` 过滤 |
+| `page` | keyed | Route `/capability-pages/:packId/:surfaceId`; native component or full-page iframe |
+| `sidebar.widget` | keyed | Sidebar widget; collapsed state or Flyout is wrapped by the host, so no self-reported sizing is needed |
+| `topbar.action` | list | Topbar action button / live status pill |
+| `right-panel.tab` | keyed | Right-panel tab, filtered by `scopes` and injected with the current route context |
+| `bottom-panel.tab` | keyed | Bottom-panel tab, alongside the terminal |
+| `shell.overlay` | list | Floating overlay persisting across pages (use `ctx.ui.FloatingPanelFrame` or custom rendering) |
+| `workspace.home` | list | Home-screen card/widget shown when no tab is open |
+| `settings.page` | keyed | Settings route `/settings/capability-pages/:packId/:surfaceId`, under the Extensions settings group |
+| `chat.composer.action` | list | Chat composer toolbar; use `ctx.chat.insertDraft` / `attachContext` to inject context |
+| `chat.tool-card` | chain | Matches this pack's tools via `matchTools` to render rich result cards; the host automatically attaches a "View Raw JSON" fallback |
+| `chat.message.action` | list | Message-level action button or inline addon, filtered by `messageRoles` / `placement` |
 
-`page` 插槽的 native 组件也可以挂到 `tron/navigation.json` 的 `PackPage` 菜单：`pageCode` 填该 `page` surface 的 `id`。
+A native `page` slot component can also be mounted in a `tron/navigation.json` `PackPage` menu by setting `pageCode` to that `page` surface's `id`.
 
-## 2. 原生入口 `ui/client.js`
+## 2. Native Entrypoint `ui/client.js`
 
-原生包是一个 ES module 单文件，由宿主动态 `import()`；**不要 import React、不要打包第二份 React、不要使用相对 import 或 CDN**。宿主在全局只读冻结对象中提供唯一运行时：
+A native pack ships a single ES module file dynamically loaded via `import()`. **Do not import React, do not bundle a second copy of React, and do not use relative imports or CDNs.** The host provides the single runtime via a read-only frozen global object:
 
 ```js
 window.__TRON_UI_RUNTIME__ = {
@@ -120,49 +120,49 @@ window.__TRON_UI_RUNTIME__ = {
 }
 ```
 
-`FloatingPanelFrame` 是宿主提供的可拖拽/缩放浮窗容器，既可从 `window.__TRON_UI_RUNTIME__.FloatingPanelFrame` 读取，也通过 `ctx.ui.FloatingPanelFrame` 暴露。
+`FloatingPanelFrame` is a host-provided draggable/resizable floating window container, accessible via both `window.__TRON_UI_RUNTIME__.FloatingPanelFrame` and `ctx.ui.FloatingPanelFrame`.
 
-入口导出 `apply(ctx)`，用 `ctx.slots.register(surfaceId, Component)` 把组件注册到 `tron/surfaces.json` 声明的 surface（注册后返回 disposer；也可以依赖 loader 在包停用/卸载时自动回收）：
+The entrypoint exports `apply(ctx)` and registers components for the surfaces declared in `tron/surfaces.json` with `ctx.slots.register(surfaceId, Component)` (it returns a disposer; the loader also automatically reclaims registrations when the pack is disabled or uninstalled):
 
 ```js
 export function apply(ctx) {
   ctx.slots.register("dashboard", Dashboard);
-  ctx.onDispose(() => { /* 清理定时器、全局监听等；插槽注册由宿主自动回收 */ });
+  ctx.onDispose(() => { /* Clean up timers, global listeners, etc.; slot registrations are reclaimed automatically by the host */ });
 }
 ```
 
-最小完整示例见生成器产出的 `ui/client.js`。组件收到以下 props：
+See the generated `ui/client.js` for a minimal complete example. Components receive the following props:
 
 ```ts
 {
   ctx: CapabilityUiContext;
   surface: CapabilitySurfaceDescriptor; // { id, slot, mode, title, icon?, order?, ... }
-  locale: string;                        // 当前语言
+  locale: string;                        // Current locale
   appearance: "light" | "dark";
   workspaceCode: string | null;
-  active?: boolean;                      // page 插槽是否激活；keepAlive 后台页面为 false，此时不要继续写 pageContext
-  scope?: string;                        // right-panel.tab 当前 scope
+  active?: boolean;                      // Whether a page slot is active; false for keepAlive background pages, which must stop writing pageContext
+  scope?: string;                        // Current scope for right-panel.tab
   route?: { pathname: string; search: string; sessionCode?: string; taskCode?: string; topicCode?: string };
   message?: ChatMessage;                 // chat.message.action
   toolResult?: { toolName: string; toolId?: string; callName?: string; args: unknown; result: string; message?: ChatMessage; toolCallId?: string; isError?: boolean; status?: string };
 }
 ```
 
-`ctx` 是每包一份且冻结的宿主观测面：
+`ctx` is a frozen per-pack host surface:
 
-- `ctx.packId`；`ctx.locale`、`ctx.appearance`、`ctx.workspaceCode` 是实时 getter。
-- `ctx.packAgents`：`tron/agents.json` 同步出的本包专属 Agent（含最终 `code`）。
-- `ctx.slots.register(surfaceId, component)`：注册插槽组件；返回 disposer。
-- `ctx.events.subscribe(listener)`：订阅本包 SSE（`tool.completed`、Sidecar 自定义 topic、`pack.invalidated`）；返回退订函数。一个 pack 只维护一条 SSE 连接，宿主负责断线重连。
-- `ctx.api.request(path, init)` / `ctx.api.stream(path, init)`：**唯一**业务访问通道；只允许同源 `/api/v1/...` 白名单路由，自动注入凭据、语言、工作区。`request` 会解包 `ApiResponse.data`；`stream` 返回原始 `Response`（AG-UI/SSE）。
-- `ctx.chat.openSession(code)`、`openAssistant({ prefill?, autoSend? })`、`insertDraft(text, mode?)`、`attachContext(context)`。
-- `ctx.context.setPageContext(context | null)`：把当前界面上下文（`packId`、`surfaceId`、`summary`、`data`）并入对话的 `AgentPageContext`；卸载/切换时清空。
-- `ctx.ui.toast(message, options?)`、`ctx.ui.confirm(message, options?)`、`ctx.ui.navigate(path)`、`ctx.ui.FloatingPanelFrame`（宿主浮窗容器组件）。
-- `ctx.onDispose(fn)`：注册卸载回调；停用/卸载/升级/StrictMode 重挂载时按 LIFO 回收。定时器、订阅、全局监听应在此清理。
+- `ctx.packId`; `ctx.locale`, `ctx.appearance`, and `ctx.workspaceCode` are live getters.
+- `ctx.packAgents`: this pack's dedicated Agents synced from `tron/agents.json` (including their final `code`).
+- `ctx.slots.register(surfaceId, component)`: registers a slot component and returns a disposer.
+- `ctx.events.subscribe(listener)`: subscribes to this pack's SSE stream (`tool.completed`, custom sidecar topics, `pack.invalidated`); returns an unsubscribe function. Each pack maintains a single SSE connection, and the host handles reconnection.
+- `ctx.api.request(path, init)` / `ctx.api.stream(path, init)`: the **only** business API access channel; allows only same-origin `/api/v1/...` allowlisted routes and automatically injects credentials, locale, and workspace. `request` unwraps `ApiResponse.data`; `stream` returns the raw `Response` (AG-UI/SSE).
+- `ctx.chat.openSession(code)`, `openAssistant({ prefill?, autoSend? })`, `insertDraft(text, mode?)`, `attachContext(context)`.
+- `ctx.context.setPageContext(context | null)`: merges current UI context (`packId`, `surfaceId`, `summary`, `data`) into the conversation's `AgentPageContext`; clear on unmount or switch.
+- `ctx.ui.toast(message, options?)`, `ctx.ui.confirm(message, options?)`, `ctx.ui.navigate(path)`, `ctx.ui.FloatingPanelFrame` (host floating window component).
+- `ctx.onDispose(fn)`: registers a teardown callback invoked in LIFO order on disable, uninstall, upgrade, or StrictMode remount. Clean up timers, subscriptions, and global listeners here.
 
-每个插槽组件由宿主独立包裹 `CapabilityErrorBoundary`：单个组件抛错只降级自身，不能拖垮主界面。原生组件在宿主 React 树中运行，安全边界依靠「显式安装 + 后端凭据隔离 + `host.*` 路由授权」。
+Each slot component is wrapped individually in a `CapabilityErrorBoundary` so a single component error degrades only itself without crashing the main UI. Native components execute inside the host React tree; security relies on explicit installation, backend credential isolation, and `host.*` route authorization.
 
-### 调用本包工具与实时刷新
+### Invoking Pack Tools and Live Refresh
 
 ```js
 const base = `/api/v1/capabilities/packs/${encodeURIComponent(ctx.packId)}`;
@@ -174,23 +174,23 @@ await ctx.api.request(`${base}/tools/${encodeURIComponent(tool.callName)}/invoke
 });
 ```
 
-`tools` 接口要求声明 `tools.call`。Agent 或界面调用本包工具成功后，宿主的 SSE 会推送 `tool.completed`；`ctx.events.subscribe` 收到后刷新本地状态即可。Tier 3 Sidecar 的 `PageSession::publish` 自定义 topic 也走同一条 SSE。
+The `tools` endpoint requires declaring `tools.call`. After an Agent or UI successfully invokes a tool belonging to this pack, the host SSE stream pushes `tool.completed`; refresh local state inside `ctx.events.subscribe`. Custom topics from a Tier 3 sidecar's `PageSession::publish` travel over the same SSE stream.
 
-> Tier 3 的 `/backend-call` 由宿主根据 `tron/surfaces.json` 构造 `PageDescriptor`（优先 `page` 插槽的 surface，其次任一 native surface，再其次第一个 surface；`manifest.pages` 不再是必需）。宿主通过 `PageSession::new_for_pack` 建立 `page.call` / `PageMessage` 会话，所以仅声明 surfaces 的包也能到达 `page.call`。注意 Framework 的 Tier 3 backend SDK `BackendServer` 只会处理 `manifest.pages` 中声明的 page id；sidecar 若要真正处理 `page.call`，仍需在 `manifest.pages` 声明相同 id（`manifest.pages` 是 Framework 的页面贡献字段，与已移除的 `tron/pages.json` 无关；`tron/surfaces.json` 只是 UI 声明），否则 SDK 可能返回 `unknown page`。
+> For Tier 3 `/backend-call`, the host synthesizes a `PageDescriptor` from `tron/surfaces.json` (preferring a `page`-slot surface, then any native surface, then the first surface; `manifest.pages` is no longer mandatory). The host creates the `page.call` / `PageMessage` session via `PageSession::new_for_pack`, so packs that declare only surfaces can still reach `page.call`. Note that the Framework's Tier 3 backend SDK `BackendServer` handles only page IDs declared in `manifest.pages`; if the sidecar actually handles `page.call`, declare the same ID in `manifest.pages` (`manifest.pages` is the Framework page contribution field, unrelated to the removed `tron/pages.json`; `tron/surfaces.json` is purely the UI declaration), otherwise the SDK may return `unknown page`.
 
-## 3. 可选整页 `iframe` 模式
+## 3. Optional Full-Page `iframe` Mode
 
-`mode: "iframe"` 的 `page` surface 用自身 `entry` 指向一个 HTML 文件（如 `ui/details.html`），宿主把入口及其目录下已声明的资源以 base64 bundle 通过 `srcDoc` 注入沙箱：
+A `mode: "iframe"` `page` surface points its own `entry` to an HTML file (e.g., `ui/details.html`). The host injects the entry and declared assets under its directory as a base64 bundle via `srcDoc`:
 
-- `sandbox="allow-scripts allow-forms"`、`referrerPolicy="no-referrer"`。
-- CSP：`default-src 'none'; script-src nonce; style-src 'unsafe-inline'; img-src blob:; font-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`。
-- 允许普通 `<form>`（可不带 `action`/`method`，由页面 JS 的 `onSubmit` 处理）；仍拒绝 `action`、`method`、`formaction` 与服务端外发，外发请求被 CSP 拦截。
-- 脚本通过 `window.tronPage` 与宿主交互：`context` / `onContext`、`request` / `stream`、`setPageContext`、`openSession` / `openAssistant`。语义与 `ctx.api` 相同，仍受路由白名单与权限约束。
-- 不要生成远程脚本、CDN、ES module、动态 import、嵌套 iframe 或表单外发。
+- `sandbox="allow-scripts allow-forms"`, `referrerPolicy="no-referrer"`.
+- CSP: `default-src 'none'; script-src nonce; style-src 'unsafe-inline'; img-src blob:; font-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`.
+- Allows plain `<form>` elements (without `action`/`method`, handled via JS `onSubmit`); still rejects `action`, `method`, `formaction`, and server submissions, and outbound requests are blocked by CSP.
+- Scripts interact with the host via `window.tronPage`: `context` / `onContext`, `request` / `stream`, `setPageContext`, `openSession` / `openAssistant`. Semantics match `ctx.api`, subject to route allowlists and permissions.
+- Do not generate remote scripts, CDNs, ES modules, dynamic imports, nested iframes, or outbound form submissions.
 
-## 4. 可选 `tron/agents.json`
+## 4. Optional `tron/agents.json`
 
-包可以提供最多 8 个专属内部 Agent。声明后 Tron 在 `reconcile_capability_resources` 中创建/更新平台内部 Agent（`CapabilityResource{kind:"agent"}`），启用时生效、停用时禁用、卸载时删除并释放归属；默认 `isolatePackCapabilities: true`，本包工具与技能不自动进入其他通用 Agent 的 `AllTools` / 全局技能池（显式按分类/工具授权仍可用）。
+A pack can provide up to 8 dedicated internal Agents. Once declared, Tron creates or updates platform internal Agents (`CapabilityResource{kind:"agent"}`) in `reconcile_capability_resources`—activating them on enable, disabling them on disable, and deleting them while releasing ownership on uninstall. `isolatePackCapabilities` defaults to `true`, so the pack's tools and skills are not automatically added to other general-purpose Agents' `AllTools` / global skill pool (explicit per-category or per-tool grants still work).
 
 ```json
 {
@@ -211,14 +211,14 @@ await ctx.api.request(`${base}/tools/${encodeURIComponent(tool.callName)}/invoke
 }
 ```
 
-- `code`：必填，`^[a-z0-9_-]{1,32}$`，包内唯一。Tron 生成的全局最终编码是 `pack-<sanitized-packId>-<code>`：`pack.` / `<packId>` / `<code>` 中的 `.` 等字符清洗为 `-`，总长超过 64 时截断并加哈希后缀；冲突则拒绝安装该包。不要手工拼写最终编码，目录/详情与前端 `ctx.packAgents[].code` 暴露的就是这个实际值，优先读取 `ctx.packAgents`。
-- `name` 需要非空 `zh-CN`、`en-US`；`rolePrompt` 必填；`bindPackTools` / `bindPackMcp` / `bindPackSkills` 默认只绑定本包对应资源。
-- `isolatePackCapabilities` 在提供 `tron/agents.json` 时默认 `true`。
-- `tron/agents.json` 必须列入 `manifest.resources`。
+- `code`: required, `^[a-z0-9_-]{1,32}$`, unique within the pack. Tron generates the final global code `pack-<sanitized-packId>-<code>`: characters such as `.` in `<packId>` / `<code>` are replaced with `-`, and totals exceeding 64 characters are truncated with a hash suffix; collisions reject installation. Do not construct the final code by hand—directory/details endpoints and `ctx.packAgents[].code` expose the actual value, so read from `ctx.packAgents`.
+- `name` requires non-empty `zh-CN` and `en-US`; `rolePrompt` is required; `bindPackTools` / `bindPackMcp` / `bindPackSkills` bind only this pack's corresponding resources by default.
+- `isolatePackCapabilities` defaults to `true` when `tron/agents.json` is provided.
+- `tron/agents.json` must be listed in `manifest.resources`.
 
-## 5. 可选 `tron/avatars.json`
+## 5. Optional `tron/avatars.json`
 
-包可以贡献最多 64 个可选智能体头像（供用户在 Agent 配置中选择）。声明后 Tron 在 `reconcile` 阶段注册到头像目录，停用/卸载时自动移除；运行时按已安装 `checksums.json` 校验 SHA-256。
+A pack can contribute up to 64 optional Agent avatars selectable in Agent configuration. Once declared, Tron registers them in the avatar catalog during `reconcile` and removes them automatically on disable/uninstall. At runtime, SHA-256 checksums are verified against the installed `checksums.json`.
 
 ```json
 {
@@ -234,37 +234,37 @@ await ctx.api.request(`${base}/tools/${encodeURIComponent(tool.callName)}/invoke
 }
 ```
 
-- `version`：必须为 `1`。
-- `id`：必填，`^[a-z0-9][a-z0-9_-]{0,31}$`，包内唯一；持久化头像 ID 为 `pack:<packId>/<id>`。
-- `label`：必填，包含非空 `zh-CN` 与 `en-US`（各 ≤ 60 个字符，无控制字符）；其它 locale 键也须 ≤ 32 字符且无控制字符。
-- `file`：必填，安全相对路径，支持 `png` / `jpg` / `jpeg` / `gif` / `webp` / `svg` / `ico`，单文件 ≤ 2 MiB。
-- `pixelated`：可选布尔值，像素风头像设为 `true`。
-- `tron/avatars.json`（≤ 256 KiB）以及每条 `avatars[].file` 都必须列入 `manifest.resources`。
+- `version`: must be `1`.
+- `id`: required, `^[a-z0-9][a-z0-9_-]{0,31}$`, unique within the pack; persisted avatar ID is `pack:<packId>/<id>`.
+- `label`: required, containing non-empty `zh-CN` and `en-US` (each ≤ 60 characters, no control characters); other locale keys must be ≤ 32 characters with no control characters.
+- `file`: required, safe relative path supporting `png` / `jpg` / `jpeg` / `gif` / `webp` / `svg` / `ico`, ≤ 2 MiB per file.
+- `pixelated`: optional boolean; set `true` for pixel-art avatars.
+- `tron/avatars.json` (≤ 256 KiB) and every `avatars[].file` must be listed in `manifest.resources`.
 
-## 6. 权限
+## 6. Permissions
 
-`tron/surfaces.json.permissions` 可声明下列界面权限，并必须同时列入 `manifest.permissions`：
+`tron/surfaces.json.permissions` may declare the UI permissions below, and each must also be listed in `manifest.permissions`:
 
-| 权限 | 含义 |
+| Permission | Meaning |
 | --- | --- |
-| `tools.call` | 列出并调用本包工具（`/packs/{id}/tools*`） |
-| `backend.call` | 调用本包 Tier 3 Sidecar（`/packs/{id}/backend-call`） |
-| `agent.read` | 只读访问：`GET`/`HEAD` 的 `/api/v1/agents*`（不含 `/agents/runs`、`/agents/agui`）、`/api/v1/skills*`（另含只读查询 `POST /api/v1/skills/search`）、`/api/v1/models*`、`/api/v1/model-providers*`、`/api/v1/prompts*`、`/api/v1/mcp*` |
-| `host.<area>.read` / `host.<area>.write` / `host.chat.run` 等 | 敏感宿主 REST 路由；前端首次调用会弹原生授权框，授权持久化在服务端 |
+| `tools.call` | List and invoke this pack's tools (`/packs/{id}/tools*`) |
+| `backend.call` | Call this pack's Tier 3 sidecar (`/packs/{id}/backend-call`) |
+| `agent.read` | Read-only access: `GET`/`HEAD` on `/api/v1/agents*` (excluding `/agents/runs` and `/agents/agui`), `/api/v1/skills*` (plus read-only query `POST /api/v1/skills/search`), `/api/v1/models*`, `/api/v1/model-providers*`, `/api/v1/prompts*`, and `/api/v1/mcp*` |
+| `host.<area>.read` / `host.<area>.write` / `host.chat.run`, etc. | Sensitive host REST routes; the frontend prompts with a native authorization dialog on first call and persists grants on the server |
 
-`manifest.permissions` / `surfaces.json.permissions` 的语法由 crate 根 `validate_permission_entry` 统一校验：条目不超 128 字节，不能含空白、控制字符或 `*` 通配符。`host.*` 必须是合法的 `host.<segment>(.<segment>)*`：段非空，仅小写 ASCII 字母、数字、`_`、`-`；空段、大写、空白都会被拒绝。其他已知命名空间（`http`、`variable`、`external_account`、`storage`、`log`、`tools`、`backend`、`agent`、`thread`、`context`、`estimator`、`model`、`conversation`、`extension`、`interaction`、`state`，以及单段 `output`）也必须使用数据驱动规则中的精确小写权限名——例如 `storage.read`、`tools.call`、`tools.list`、`tools.invoke`、`agent.spawn_child`——不能写通配符或拼写错误；未知命名空间仍按兼容性接受。前端 `capabilityRoutePermission(method, path)` 把路由映射为所需权限；未匹配路由直接拒绝。敏感 `host.*` 未授权时宿主打开确认框，同意后 `PUT /api/v1/capabilities/packs/{id}/permissions`，拒绝则抛出权限错误、不发起请求。不要在界面代码中自行保存或读取任何令牌，凭据只在宿主侧。
+Syntax for `manifest.permissions` / `surfaces.json.permissions` is validated uniformly by crate-root `validate_permission_entry`: entries must be ≤ 128 bytes with no whitespace, control characters, or `*` wildcards. `host.*` must match `host.<segment>(.<segment>)*` with non-empty segments containing only lowercase ASCII letters, digits, `_`, and `-`; empty segments, uppercase letters, and whitespace are rejected. Other known namespaces (`http`, `variable`, `external_account`, `storage`, `log`, `tools`, `backend`, `agent`, `thread`, `context`, `estimator`, `model`, `conversation`, `extension`, `interaction`, `state`, and single-segment `output`) must likewise use the exact lowercase permission names from the data-driven rules—for example `storage.read`, `tools.call`, `tools.list`, `tools.invoke`, `agent.spawn_child`—without wildcards or typos; unknown namespaces remain accepted for compatibility. The frontend helper `capabilityRoutePermission(method, path)` maps routes to required permissions and rejects unmatched routes. When a sensitive `host.*` permission is ungranted, the host opens a confirmation dialog; approving calls `PUT /api/v1/capabilities/packs/{id}/permissions`, while denying throws a permission error without sending the request. Never store or read tokens in UI code—credentials stay strictly on the host side.
 
-## 7. 导航
+## 7. Navigation
 
-`tron/navigation.json` 的 `PackPage` 菜单 `pageCode` 填本包某个 `page` 插槽 surface 的 `id`（例如 `dashboard`），不要再引用已移除的 `tron/pages.json`。`PackPage` 路由统一为 `/capability-pages/{packId}/{surfaceId}`。
+For `PackPage` menus in `tron/navigation.json`, set `pageCode` to the `id` of a `page`-slot surface in this pack (for example `dashboard`); do not reference the removed `tron/pages.json`. The unified `PackPage` route is `/capability-pages/{packId}/{surfaceId}`.
 
-`sidebar.widget` 插槽通过 `tron/navigation.json` 中 `menuType: "Widget"` 的菜单配置：`pageCode` 必须原样写 `pack:<packId>/<surfaceId>`，`<surfaceId>` 必须是本包 `sidebar.widget` surface 的 `id`，`url` 省略或为 `null`；不能指向内置微件（`chat.projects` / `chat.directories` / `chat.recents`）或其他包。Tron 读取后会规范化为本包前缀。能力包导航也不接受 `Internal`（内置页面）类型。详细编码、布局与示例见 [Tron 导航契约](tron-navigation.md)。
+For the `sidebar.widget` slot, add a menu with `menuType: "Widget"` in `tron/navigation.json`: `pageCode` must be verbatim `pack:<packId>/<surfaceId>`, where `<surfaceId>` is the `id` of a `sidebar.widget` surface in this pack, and `url` is omitted or `null`. Do not point to built-in widgets (`chat.projects` / `chat.directories` / `chat.recents`) or other packs. Tron normalizes the prefix to this pack when reading. Capability pack navigation also rejects `Internal` (built-in page) menus. See [Tron Navigation Contract](tron-navigation.md) for encoding, layout, and examples.
 
-## 8. 生成与校验
+## 8. Generation and Validation
 
 ```sh
 node "<pack-skill-dir>/assets/tron-harness-cap-template/scripts/tron-cap.mjs" create \
-  --id com.example.assistant --name "示例助手" --runtime native --out ./example-assistant --with-agent --with-avatars
+  --id com.example.assistant --name "Example Assistant" --runtime native --out ./example-assistant --with-agent --with-avatars
 ```
 
-生成器维护在同级 `eliteforge-agent-capability-pack-development` 技能的 `assets/tron-harness-cap-template/` 中，支持 `--runtime native|wasm|declarative`、`--category`、`--with-agent`（`tron/agents.json`）与 `--with-avatars`（`tron/avatars.json`）。会产出 `tron/surfaces.json`、原生 `ui/client.js` + `ui/client.css` 与 `PackPage` 导航。生成项目的 `make lint` 会做静态校验（manifest/资源/技能/MCP/surfaces/agents/avatars/导航引用），`make build` 编译（如需）并生成最终 ZIP。完整宿主校验（`matchTools` 归属、权限、资源细节）仍由 Tron 安装/启用时执行；静态检查通过不等于已实机验收。
+The generator lives in `assets/tron-harness-cap-template/` inside the sibling `eliteforge-agent-capability-pack-development` skill and supports `--runtime native|wasm|declarative`, `--category`, `--with-agent` (`tron/agents.json`), and `--with-avatars` (`tron/avatars.json`). It outputs `tron/surfaces.json`, native `ui/client.js` + `ui/client.css`, and `PackPage` navigation. The generated project's `make lint` runs static validation (manifest/resources/skills/MCP/surfaces/agents/avatars/navigation references), and `make build` compiles (if needed) and builds the final ZIP. Full host validation (`matchTools` ownership, permissions, resource details) still runs during Tron installation/activation; passing static checks does not guarantee live verification.

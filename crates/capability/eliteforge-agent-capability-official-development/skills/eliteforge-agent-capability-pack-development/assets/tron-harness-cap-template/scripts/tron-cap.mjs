@@ -13,22 +13,22 @@ const optionalTemplates = path.join(rootDir, 'optional-templates');
 
 const RUNTIMES = new Set(['native', 'wasm', 'declarative']);
 
-const usage = `Tron 能力包完整模板（对齐 Framework ^1.2.0）
-  tron-cap create --id com.example.assistant --name "示例助手" --out ./example-assistant \\
+const usage = `Tron capability pack full template (aligned with Framework ^1.2.0)
+  tron-cap create --id com.example.assistant --name "Example Assistant" --out ./example-assistant \\
     [--version 0.1.0] [--runtime native|wasm|declarative] [--category productivity] \\
     [--with-agent] [--with-avatars]
 
-运行层：
-  native       (默认) Tier 3 原生侧车（native/），构建当前平台 ZIP
-  wasm         Tier 2b wasm32-wasip2 沙箱组件（wasm-src/ → wasm/*.wasm），构建 universal ZIP
-  declarative  Tier 2a 纯声明包（无 backend，支持 http_tools/mcp/oauth2/skills/surfaces），构建 universal ZIP
+Runtimes:
+  native       (default) Tier 3 native sidecar (native/), builds a platform-specific ZIP
+  wasm         Tier 2b wasm32-wasip2 sandbox component (wasm-src/ → wasm/*.wasm), builds a universal ZIP
+  declarative  Tier 2a declarative pack (no backend; supports http_tools/mcp/oauth2/skills/surfaces), builds a universal ZIP
 
-可选贡献：
-  --with-agent    生成 tron/agents.json 专属内部 Agent（isolatePackCapabilities: true）
-  --with-avatars  生成 tron/avatars.json 与 avatars/default.svg 可选智能体头像
+Optional contributions:
+  --with-agent    Generate tron/agents.json dedicated internal agent (isolatePackCapabilities: true)
+  --with-avatars  Generate tron/avatars.json and avatars/default.svg optional agent avatar
 
-预建 skills、ui、tron、mcp、resources、scripts 目录及对应运行层目录；拒绝覆盖已有目录。
-需要 Node.js >= 22；native 构建另需 Rust/Cargo，wasm 构建另需 wasm32-wasip2 target。`;
+Pre-creates skills, ui, tron, mcp, resources, scripts, and the matching runtime directory; refuses to overwrite an existing directory.
+Requires Node.js >= 22; native builds also require Rust/Cargo, and wasm builds also require the wasm32-wasip2 target.`;
 
 function create(options) {
   const id = options.id;
@@ -38,17 +38,18 @@ function create(options) {
   const category = options.category?.trim() || undefined;
   assertIdentity(id);
   assertVersion(version);
-  if (!RUNTIMES.has(runtime)) throw new Error(`不支持的 --runtime：${runtime}（可选 native、wasm、declarative）`);
-  if (!options.out) throw new Error('必须指定 --out');
+  if (!RUNTIMES.has(runtime)) throw new Error(`Unsupported --runtime: ${runtime} (expected native, wasm, or declarative)`);
+  if (!options.out) throw new Error('--out is required');
   if (typeof name !== 'string' || !name.trim() || name.length > 120 || /[\x00-\x1f\x7f-\u009f]/.test(name)) {
-    throw new Error('名称必须是 1–120 个字符的单行文字');
+    throw new Error('Name must be a single-line string of 1–120 characters');
   }
   if (category !== undefined && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(category)) {
-    throw new Error('category 必须是 1–64 个小写字母、数字、下划线或连字符，且以字母或数字开头');
+    throw new Error('category must be 1–64 lowercase letters, digits, underscores, or hyphens, starting with a letter or digit');
   }
 
-  // Tron 的专属 Agent 名称上限是 100 个字符；包名称上限是 120。拼接后缀时按
-  // Unicode 码点截断，避免生成超过上限的 Agent 名称（代理对也不会被拆开）。
+  // Tron caps dedicated agent names at 100 characters while pack names allow 120.
+  // Truncate by Unicode code points when appending the suffix so agent names stay
+  // within the limit without splitting surrogate pairs.
   const agentName = (suffix, limit = 100) => {
     const characters = [...name];
     const suffixCharacters = [...suffix];
@@ -71,13 +72,13 @@ function create(options) {
   const render = text => text.replace(/__([A-Z_]+)__/g, (match, key) => {
     if (key in values) return values[key];
     if (literals.has(key)) return match;
-    throw new Error(`未知模板参数：${match}`);
+    throw new Error(`Unknown template parameter: ${match}`);
   });
 
   const files = new Map();
   function collect(directory, relative = '') {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      if (entry.isSymbolicLink()) throw new Error('模板不能包含符号链接');
+      if (entry.isSymbolicLink()) throw new Error('Template must not contain symbolic links');
       const source = path.join(directory, entry.name);
       const target = path.posix.join(relative, render(entry.name).replace(/\.tpl$/, ''));
       if (entry.isDirectory()) collect(source, target);
@@ -208,13 +209,13 @@ function create(options) {
     throw error;
   }
   const next = runtime === 'wasm'
-    ? '接下来填写 wasm-src 业务实现，执行 make install、make build（需已安装 wasm32-wasip2 target）。'
-    : '接下来填写业务实现，再执行 make install、make lint 和 make build。';
-  console.log(`已生成完整能力包项目（${runtime}）：${destination}\n${next}`);
+    ? 'Next, implement the business logic in wasm-src, then run make install and make build (requires the wasm32-wasip2 target).'
+    : 'Next, implement the business logic, then run make install, make lint, and make build.';
+  console.log(`Generated full capability pack project (${runtime}): ${destination}\n${next}`);
 }
 
 try {
-  if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('需要 Node.js >= 22');
+  if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Node.js >= 22 is required');
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: {
@@ -233,6 +234,6 @@ try {
   else if (positionals.length === 1 && positionals[0] === 'create') create(values);
   else throw new Error(usage);
 } catch (error) {
-  console.error(`错误：${error.message}`);
+  console.error(`Error: ${error.message}`);
   process.exitCode = 1;
 }

@@ -1,10 +1,10 @@
-# 模型接入
+# Model Integration
 
-入门程序通过官方包的 `model` 模块导出 Genai 类型。若不使用官方包，依赖 `eliteforge-agent-official-plugin-model-genai`，与 Framework 使用同一 checkout，将下方导入前缀改为该 crate 即可。
+The starter program exports Genai types through the official pack's `model` module. If you do not use the official pack, depend on `eliteforge-agent-official-plugin-model-genai` from the same Framework checkout and switch the import prefix below to that crate.
 
-## 一个端点，一个模型
+## One Endpoint, One Model
 
-以下函数接收宿主配置，不读取或打印凭据：
+The function below accepts host configuration without reading or printing credentials:
 
 ```rust
 use eliteforge_agent_capability_official_local_first::model::{AdapterKind, AuthData, GenaiPlugin};
@@ -18,21 +18,21 @@ fn chat_plugin(model: &str, endpoint: &str, auth: AuthData) -> GenaiPlugin {
 }
 ```
 
-将返回值传给官方包的 `.model(...)` 或 builder 的 `.plugin(...)`。入门程序的 `AuthData::from_env("ELITEFORGE_SKILL_AGENT_FRAMEWORK_API_KEY")` 可直接作为 `auth`。不重复安装官方包原有模型。
+Pass the returned plugin to the official pack's `.model(...)` or the builder's `.plugin(...)`. `AuthData::from_env("ELITEFORGE_SKILL_AGENT_FRAMEWORK_API_KEY")` from the starter program can be passed directly as `auth`. Do not install the official pack's default model alongside it.
 
-| 服务协议 | `AdapterKind` | 注意 |
+| Service Protocol | `AdapterKind` | Notes |
 | --- | --- | --- |
-| OpenAI Chat Completions 兼容 | `OpenAI` | 服务根地址通常含 `/v1/` |
-| OpenAI Responses | `OpenAIResp` | 不要以为名称相近就能与 Chat Completions 互换 |
-| Gemini 原生协议 | `Gemini` | 使用对应 API 版本前缀 |
-| Ollama | `Ollama` | 本地无认证服务可用 `AuthData::None` |
-| Cohere | `Cohere` | 核对模型实际支持的操作 |
+| OpenAI Chat Completions compatible | `OpenAI` | The service root URL usually ends with `/v1/` |
+| OpenAI Responses | `OpenAIResp` | Do not assume similar names are interchangeable with Chat Completions |
+| Native Gemini protocol | `Gemini` | Include the corresponding API version prefix |
+| Ollama | `Ollama` | Local unauthenticated services may use `AuthData::None` |
+| Cohere | `Cohere` | Verify which operations the model actually supports |
 
-`GenaiPlugin::new(model)` 使用显式配置；`default()` 才读取框架默认环境配置。模板选显式配置以避免隐含模型来源。使用不同协议时，同时更新 adapter、endpoint、认证和模型能力，不仅修改模型名。
+`GenaiPlugin::new(model)` uses explicit configuration; only `default()` reads the framework's default environment configuration. The template uses explicit configuration to avoid implicit model sources. When switching protocols, update the adapter, endpoint, authentication, and model capabilities together—not just the model name.
 
-## 同一连接注册多个模型
+## Registering Multiple Models on One Connection
 
-`connection` 是宿主定义的连接身份，`model` 是该连接内的模型 ID。示例函数中的三个参数均由宿主配置提供：
+`connection` is the host-defined connection identity, and `model` is the model ID within that connection. All three parameters in the example function are supplied by host configuration:
 
 ```rust
 use eliteforge_agent_framework::ModelDescriptor;
@@ -48,7 +48,7 @@ fn multi_model_plugin(endpoint: &str, planner: &str, writer: &str, auth: AuthDat
 }
 ```
 
-模型 ID 不能重复；如果 planner 与 writer 相同，只注册一次。Agent 固定选择其中一个：
+Model IDs must not repeat; if `planner` and `writer` are the same, register it once. Pin an Agent to one of them:
 
 ```rust
 use eliteforge_agent_framework::{AgentSelection, ModelRef};
@@ -58,9 +58,9 @@ let selection = AgentSelection {
 };
 ```
 
-`writer` 是上面已注册的真实模型 ID。连接 ID 是 `primary`，插件 ID 为 `model.genai.primary`，不能把后者写进 `ModelRef`。
+`writer` is a real model ID registered above. The connection ID is `primary`, while the plugin ID is `model.genai.primary`; never put the plugin ID in `ModelRef`.
 
-多个端点分别创建不同 `.connection(...)` 的插件。需要阶段策略时，在 builder 上注册：
+For multiple endpoints, create separate plugins with distinct `.connection(...)` values. When you need a stage strategy, register it on the builder:
 
 ```rust
 use eliteforge_agent_framework::*;
@@ -74,11 +74,11 @@ let selection = AgentSelection {
 };
 ```
 
-阶段映射用 `StageModelStrategy { stages, fallback }`，值为 `Arc<dyn ModelSelectionStrategy>`。阶段名称必须与实际执行器传给模型的阶段一致；策略本身不会创建“规划/执行”工作流。显式 `model` 与策略同时存在时先明确调用优先级，不通过添加更多插件猜测选择结果。
+For stage mapping, use `StageModelStrategy { stages, fallback }`, whose values are `Arc<dyn ModelSelectionStrategy>`. Stage names must match the stage identifiers the executor actually passes to the model; the strategy itself does not create a "plan/execute" workflow. When both an explicit `model` and a strategy are present, define their precedence clearly instead of adding more plugins to guess the selection outcome.
 
-## 自定义模型适配器
+## Custom Model Adapter
 
-已有模型 SDK 时，实现 Core 的 `ChatModel`，保留流和最终结果的一致性。下面是完整的离线演示实现，只用于理解协议，不是生产模型：
+When you already have a model SDK, implement Core's `ChatModel`, keeping streamed output consistent with the final result. The complete offline demo below is solely for illustrating the contract and is not a production model:
 
 ```rust
 use async_trait::async_trait;
@@ -90,46 +90,46 @@ impl ChatModel for DemoModel {
     async fn generate(
         &self, _: &str, _: ChatRequest, stream: &dyn ChatStream,
     ) -> Result<ChatResponse, ModelError> {
-        let answer = "这是本地适配器的固定答复。";
+        let answer = "This is a fixed response from the local adapter.";
         stream.text_delta(answer).await;
         Ok(ChatResponse::text(answer))
     }
 }
 ```
 
-通过 `.model(ChatModelPlugin::new(DemoModel))` 替换官方包模型。生产适配器将 `ChatRequest` 转为 SDK 输入，转发文本增量、工具调用、用量和结束原因；不要丢弃思考续接数据、工具结果配对或多模态块。不支持的输入应返回明确错误。
+Replace the official pack's model with `.model(ChatModelPlugin::new(DemoModel))`. A production adapter converts `ChatRequest` into SDK input and forwards text deltas, tool calls, usage, and finish reasons; never drop thinking continuation data, tool-result pairing, or multimodal blocks. Return an explicit error for unsupported inputs.
 
-## Embedding 与其他模型操作
+## Embeddings and Other Model Operations
 
-在已有 Genai 插件链上加 `.embedding_model(embedding_model_id)`；该 ID 必须是服务支持的向量模型。Chat 和 Embedding 可共用认证，但不是同一个操作绑定。
+Chain `.embedding_model(embedding_model_id)` onto an existing Genai plugin; that ID must be an embedding model supported by the service. Chat and Embedding can share authentication, but they are separate operation bindings.
 
-注册完成并构建 Agent 后：
+After registering and building the Agent:
 
 ```rust
 use eliteforge_agent_framework::{EmbeddingRequest, ModelRef};
-let mut request = EmbeddingRequest::texts(["订单退款期限", "商品配送方式"]);
+let mut request = EmbeddingRequest::texts(["Order refund window", "Shipping methods"]);
 request.choice.model = Some(ModelRef::new("primary", embedding_model_id));
 let response = agent.embed(request).await?;
-// 将 response 中的向量及其模型/空间信息一并交给宿主索引层。
+// Hand the vectors in response together with their model/space metadata to the host indexing layer.
 ```
 
-这直接执行向量操作，不让 Chat 模型生成工具调用。检索时必须沿用建库的 `EmbeddingSpace`，调用 `agent.embed_query(&space, request)`；不能用自动路由随机更换向量空间。模型、版本、维度和预处理变化需要新索引或显式迁移。
+This invokes the embedding operation directly without asking a Chat model to emit a tool call. Retrieval must reuse the `EmbeddingSpace` used to build the index and call `agent.embed_query(&space, request)`; never let automatic routing swap vector spaces. Changes to the model, version, dimensionality, or preprocessing require a new index or an explicit migration.
 
-| 操作 | Agent 入口 | 所需实现 |
+| Operation | Agent Entry Point | Required Implementation |
 | --- | --- | --- |
-| 文本/多模态向量 | `embed` / `embed_query` | `EmbeddingModel` |
-| 文档重排 | `rerank` | `RerankModel` |
-| 图像生成 | `generate_image` | `ImageGenerationModel` |
-| 视频任务 | `generate_video` | `VideoGenerationModel` |
-| 语音识别/合成 | 对应语音操作 | `SpeechRecognitionModel` / `SpeechSynthesisModel` |
-| 实时会话 | 对应 realtime 操作 | `RealtimeModel` |
+| Text / multimodal embeddings | `embed` / `embed_query` | `EmbeddingModel` |
+| Document reranking | `rerank` | `RerankModel` |
+| Image generation | `generate_image` | `ImageGenerationModel` |
+| Video generation tasks | `generate_video` | `VideoGenerationModel` |
+| Speech recognition / synthesis | Corresponding speech ops | `SpeechRecognitionModel` / `SpeechSynthesisModel` |
+| Realtime sessions | Corresponding realtime ops | `RealtimeModel` |
 
-Core 有契约不等于 Genai 实现了所有操作。需要对应提供方插件或 PersonAI 包注册实现；不要把所有模型操作都强行转成 Chat HTTP 请求。
+Having a contract in Core does not mean Genai implements every operation. Register implementations through the matching provider plugin or the PersonAI pack; do not force every model operation through a Chat HTTP request.
 
-只生成标题/摘要、不需要 Agent 会话时，用宿主已构造的 `ModelClient`。固定模型走 `chat`；自动文本选择走 `text_generation(request, &limits, stage)`；需要用量报告走对应 `*_observed` 调用。它们不自动创建用户会话或持久化对话。
+When you only need titles or summaries without an Agent session, use the host's `ModelClient`: `chat` for a fixed model, `text_generation(request, &limits, stage)` for automatic text selection, and the matching `*_observed` calls when usage reporting is needed. None of these automatically create user sessions or persist conversations.
 
-## 故障处理
+## Error Handling
 
-端点 404 先核对基础路径与协议，401/403 先核对当前账号和授权。不能通过无条件换模型规避认证错误。`ModelRecoveryPlugin(ModelRecoveryPolicy { candidates, allow_explicit_model_replacement: false })` 可为符合条件的模型不可用错误配置候选恢复；默认不替换用户显式选定模型，已输出内容或预算不足时也不会随意重试。
+For HTTP 404, verify the base path and protocol first; for 401/403, verify the active account and authorization. Never bypass authentication errors by unconditionally switching models. `ModelRecoveryPlugin(ModelRecoveryPolicy { candidates, allow_explicit_model_replacement: false })` configures candidate fallback for eligible model-unavailable errors; by default it does not replace an explicitly selected model, nor does it retry recklessly after output has already been emitted or when budget is exhausted.
 
-不要把 tokenizer 估算当账单用量。上下文预算遵守模型窗口，费用统计优先使用供应商返回的实际 usage。
+Do not treat tokenizer estimates as billing usage. Context budgets must respect the model window, and cost accounting should prefer the actual `usage` returned by the provider.

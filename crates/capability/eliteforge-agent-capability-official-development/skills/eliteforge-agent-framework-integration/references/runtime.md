@@ -1,11 +1,11 @@
-# 运行、交互与恢复
+# Execution, Interaction, and Recovery
 
-本章沿用已构建的 `agent`、`framework`，使用 `eliteforge_agent_framework::*`。`?` 片段位于返回 `Result` 的异步函数中。SSE 示例使用入门程序的官方包，JSON 示例增加 `serde_json = "1"`。
+This chapter assumes an already-built `agent` and `framework`, using `eliteforge_agent_framework::*`. Snippets with `?` live inside an async function returning `Result`. The SSE example uses the official pack from the starter program; the JSON examples add `serde_json = "1"`.
 
-## 1. 普通请求与限制
+## 1. Standard Requests and Limits
 
 ```rust
-let mut request = RunRequest::new("chat-1", "查询订单 A100");
+let mut request = RunRequest::new("chat-1", "Check order A100");
 request.limits.max_steps = 12;
 request.limits.max_tool_calls = 20;
 request.limits.max_parallel_tools = 1;
@@ -19,21 +19,21 @@ let result = agent.run(request).await?;
 println!("{:?}: {}", result.status, result.output);
 ```
 
-这些值是应用示例，应按实际模型窗口和任务调整。计数的“无限”使用 `RunLimits::UNLIMITED_COUNT`；token 的“无限”使用 `RunLimits::UNLIMITED_TOKENS`。不要把 UI 的 0 当无限，`max_tool_calls = 0` 明确不允许工具。
+These values are application examples; adjust them to fit the actual model window and task. Use `RunLimits::UNLIMITED_COUNT` for unlimited counts and `RunLimits::UNLIMITED_TOKENS` for unlimited tokens. Do not treat `0` from a UI as unlimited—`max_tool_calls = 0` explicitly forbids tools.
 
-同一 Agent 同一 Session 同时只运行一个请求，服务端排队或明确返回忙碌。不同 session_id 表示不同历史，但不等于不同访问权限。
+A given Agent runs at most one request per Session at a time; the server should queue concurrent requests or explicitly return busy. Distinct `session_id` values isolate conversation history, not access permissions.
 
-## 2. 将 AG-UI 流送到前端
+## 2. Streaming AG-UI to the Frontend
 
 ```rust
 use eliteforge_agent_capability_official_local_first::agui::AgUiStream;
 
 let (handle, mut stream) = agent.start_with_output::<AgUiStream>(
-    RunRequest::new("chat-1", "查询订单 A100"),
+    RunRequest::new("chat-1", "Check order A100"),
 )?;
 let send = async {
     while let Some(frame) = stream.recv_sse().await? {
-        // frame 已是 SSE 格式；在 HTTP handler 中写到响应 body。
+        // frame is already SSE-formatted; write it to the response body in your HTTP handler.
         print!("{frame}");
     }
     Ok::<(), eliteforge_agent_capability_official_local_first::agui::ag_ui::Error>(())
@@ -43,20 +43,20 @@ sent?;
 let result = result?;
 ```
 
-HTTP 层返回 `Content-Type: text/event-stream`，及时刷新。消费流和等待结果要并发进行。不能先完整 `wait` 再尝试消费有界通道；也不能只读流而丢弃 RunHandle。
+Return `Content-Type: text/event-stream` from the HTTP layer and flush promptly. Consume the stream and wait for the result concurrently: never `wait` to completion before reading a bounded channel, and never read only the stream while dropping `RunHandle`.
 
-页面断开是否取消任务由产品决定。需后台继续时，由后台任务持有 handle 并 `wait`，页面只持有 `handle.observe()` 返回的观察对象或宿主广播订阅；丢弃观察者不取消运行，丢弃拥有运行的 handle/wait future 会取消。
+Whether disconnecting the page cancels the task is a product decision. To keep running in the background, let a background task hold the handle and `wait`, while the page only holds an observer from `handle.observe()` or a host broadcast subscription; dropping an observer does not cancel the run, whereas dropping the owning handle or `wait` future does.
 
-`AgUiOptions`（`AgUiPlugin::new(options)`）控制呈现流的 `capacity`（默认 256）、`max_event_bytes`（默认 1 MiB，范围 1 KiB–16 MiB）、`max_open_items`（默认 1024）、`include_reasoning`（默认 true）和 `include_error_details`（默认 false，失败仅给通用文案）。单个事件超过 `max_event_bytes` 时会先剥离媒体、截断展示文本（标记 `[truncated for presentation]`），仍放不下才以 `AGUI_EVENT_TOO_LARGE` 终止本次呈现流；队列满为 `AGUI_STREAM_OVERFLOW`。这些失败只关闭呈现流，不取消运行，事实结果仍以 `agent.wait` 与持久历史为准；截断后的展示内容也不能当作完整业务数据。
+`AgUiOptions` (`AgUiPlugin::new(options)`) controls the presentation stream's `capacity` (default 256), `max_event_bytes` (default 1 MiB, range 1 KiB–16 MiB), `max_open_items` (default 1024), `include_reasoning` (default `true`), and `include_error_details` (default `false`, emitting only generic copy on failure). When a single event exceeds `max_event_bytes`, media is stripped first and display text is truncated (marked `[truncated for presentation]`); only if it still does not fit is the presentation stream terminated with `AGUI_EVENT_TOO_LARGE`. Queue overflow fails with `AGUI_STREAM_OVERFLOW`. These failures only close the presentation stream and do not cancel the run; the authoritative outcome remains `agent.wait` and persisted history, and truncated presentation text must not be treated as complete business data.
 
-## 3. 原始事件流
+## 3. Raw Event Stream
 
-不需要 AG-UI 时，使用框架事件：
+When you do not need AG-UI, use framework events directly:
 
 ```rust
 use tokio::sync::broadcast::error::RecvError;
 
-let mut handle = agent.start(RunRequest::new("chat-1", "你好"))?;
+let mut handle = agent.start(RunRequest::new("chat-1", "Hello"))?;
 let mut events = agent.events(&mut handle)?;
 let consume = async {
     loop {
@@ -65,7 +65,7 @@ let consume = async {
                 print!("{text}");
             },
             Err(RecvError::Lagged(count)) => {
-                eprintln!("有 {count} 条实时事件未收到，请用最终结果校正展示");
+                eprintln!("Missed {count} realtime events; reconcile display with the final result");
             }
             Err(RecvError::Closed) => break,
         }
@@ -75,59 +75,59 @@ let (result, ()) = tokio::join!(agent.wait(handle), consume);
 let result = result?;
 ```
 
-第一次 `events(&mut handle)` 可取得启动时已缓冲事件；`subscribe(&handle)` 只订阅调用之后的新事件。它们都是实时通道，不保证永久回放。重连用持久历史或宿主实现的回放机制。
+The first call to `events(&mut handle)` retrieves events buffered during startup; `subscribe(&handle)` receives only new events emitted after the call. Both are live channels and do not guarantee permanent replay. Use persisted history or a host-implemented replay mechanism for reconnects.
 
-## 4. 追加指令与取消
+## 4. Steering and Cancellation
 
 ```rust
-let handle = agent.start(RunRequest::new("chat-1", "分析项目"))?;
+let handle = agent.start(RunRequest::new("chat-1", "Analyze the project"))?;
 let control = agent.control(&handle)?;
-agent.steer(&control, "优先检查订单模块")?;
-// 用户明确取消时调用：agent.cancel(&control)?;
+agent.steer(&control, "Prioritize checking the orders module")?;
+// On explicit user cancellation: agent.cancel(&control)?;
 let result = agent.wait(handle).await?;
 ```
 
-服务端把 control 按 run/execution 存入内存表，让其他请求处理用户操作。`steer` 成功只表示入队，不中断已经发出的模型/工具调用。新执行或恢复需要新 control；取消不撤销已发生的业务副作用。
+The server stores `control` in an in-memory map keyed by run/execution so other requests can handle user actions. A successful `steer` only enqueues the message; it does not interrupt an in-flight model or tool call. A new execution or resume requires a new `control`; cancellation does not undo business side effects that have already occurred.
 
-## 5. 人工问答
+## 5. Human Q&A
 
-官方包已安装 Human 工具，Agent 在 `tool_providers` 中加入 `tools.human`。模型调用 `ask_user` 后，结果进入 `AwaitingInput`，交互已落库，本次 SSE 结束；等待期间无需保留模型请求。
+The official pack installs the Human tool; add `tools.human` to the Agent's `tool_providers`. After the model calls `ask_user`, the run transitions to `AwaitingInput`, the interaction is persisted, and the current SSE stream ends—no model request needs to stay open while waiting.
 
-`AwaitingInput` 也用于写操作审批，是正常的可恢复执行状态。持久化层保留目标原有状态；宿主根据待处理交互显示“等待回答”或“等待审批”，不能将其展示为用户暂停。提交答案只恢复原运行，不覆盖等待期间用户主动暂停或取消目标的决定。异常停止分别记录 `execution_failed`、`execution_cancelled`、`execution_exhausted` 或 `recovery_required`。
+`AwaitingInput` is also used for write-operation approvals and is a normal, resumable execution state. Persistence keeps the goal's original status; the host renders "awaiting answer" or "awaiting approval" based on the pending interaction, rather than displaying it as paused by the user. Submitting an answer only resumes the original run and never overrides a user decision to pause or cancel the goal while waiting. Abnormal stops are recorded as `execution_failed`, `execution_cancelled`, `execution_exhausted`, or `recovery_required`, respectively.
 
-本地存储打开时会根据历史事件修正旧版将正常等待写成暂停的记录：必须匹配同一事务中相邻的自动暂停和 `AWAITING_INPUT` 结束事件，且没有后续目标修改或异常运行。修正只恢复目标状态并追加审计事件，不重放工具或自动启动运行。
+When local storage opens, it repairs legacy records where a normal wait was erroneously recorded as a pause: it matches an adjacent auto-pause and `AWAITING_INPUT` stop event within the same transaction, with no subsequent goal modifications or abnormal runs. The repair only restores the goal status and appends an audit event; it does not replay tools or start a run automatically.
 
-宿主通过以下流程渲染和回答：
+The host renders and answers pending interactions with this flow:
 
 ```rust
 let pending = agent.pending_interactions("chat-1").await?;
-// 根据 pending 中每项的 presentation / response_schema 渲染问题。
-// interaction_id 与 answer_json 来自用户对该问题的实际提交。
+// Render each question using pending item's presentation / response_schema.
+// interaction_id and answer_json come from the user's actual submission for that question.
 let resume = agent.answer("chat-1", interaction_id, answer_json).await?;
 let result = agent.run(resume).await?;
 ```
 
-`interaction_id` 是保存的交互 ID，不是问题文案；`answer_json` 必须符合该交互的 schema。例如 ask_user 的选项回答为：
+`interaction_id` is the saved interaction ID, not the question text; `answer_json` must conform to the interaction's schema. For example, an option answer for `ask_user`:
 
 ```json
-{"answers":{"实际-question-id":{"option_id":"实际-option-id"}}}
+{"answers":{"actual-question-id":{"option_id":"actual-option-id"}}}
 ```
 
-自由输入用 `{"text":"用户答案"}`，跳过用 `{"skip":true}`，前提是该问题允许。先校验当前用户拥有 session 和 interaction，再调用 answer。不能把答案当新的普通 RunRequest 输入绕过原问题校验。
+Use `{"text":"user answer"}` for free text, and `{"skip":true}` to skip when the question allows it. Verify that the current user owns the session and interaction before calling `answer`. Never feed an answer in as a fresh `RunRequest` to bypass validation against the original question.
 
-## 6. 写操作审批
+## 6. Write-Operation Approval
 
-无人值守运行可在首次执行前设置：
+For unattended runs, insert the extension before first execution:
 
 ```rust
 request.extensions.insert(eliteforge_agent_core::NonInteractive);
 ```
 
-此限制按原生执行树继承，子运行不能通过自带 extensions 取消它。需要新审批的工具不会执行；`AwaitInput`、`RequestInput` 变成工具错误交给模型选择替代方案，sudo 密码输入也不会调用宿主密码提供器。已有显式审批不会被伪造或扩展。普通运行不设置此扩展，继续使用问答和审批契约。宿主应隐藏交互工具，并明确指示 Agent 自主选择合理假设；权限或凭据不足时如实报告阻塞，不向用户索取输入。
+This constraint is inherited down the native execution tree; child runs cannot lift it via their own extensions. Tools requiring new approval will not execute; `AwaitInput` and `RequestInput` become tool errors handed back to the model to pick an alternative, and sudo password prompts will not invoke the host password provider. Existing explicit approvals are neither fabricated nor broadened. Normal runs omit this extension and continue to use the Q&A and approval contracts. Hosts should hide interactive tools and instruct the Agent to make reasonable autonomous assumptions, reporting blockers honestly when permissions or credentials are missing instead of asking the user for input.
 
-外部 CLI 同样支持无人值守。`CliExternalAgent` 继承 `NonInteractive` 后调用 `ExternalCli::with_non_interactive(true)`；直接使用 transport 的宿主需自行设置该选项。它会注入自主决策约束、关闭 stdin 人工输入（dsh 的 stdin 仅传任务），并禁用 dsh 问答工具。自动授权独立通过 `with_auto_approve(true)` 明确启用：Codex 使用 `--dangerously-bypass-approvals-and-sandbox`，dsh 使用 `--permission-mode danger-full-access --approval-policy never`，OpenCode 自动回复权限请求。前两者包含完整文件访问授权，宿主必须依据用户选择设置，不能仅因 `NonInteractive` 自动授予。OpenCode 权限回复失败会终止并返回错误，避免继续等待无人处理的审批。
+External CLIs also support unattended mode. `CliExternalAgent` calls `ExternalCli::with_non_interactive(true)` after inheriting `NonInteractive`; hosts using the transport directly must set that option themselves. It injects autonomous-decision constraints, closes stdin for human input (for `dsh`, stdin carries only the task), and disables `dsh` Q&A tools. Auto-approval is enabled separately and explicitly via `with_auto_approve(true)`: Codex uses `--dangerously-bypass-approvals-and-sandbox`, `dsh` uses `--permission-mode danger-full-access --approval-policy never`, and OpenCode auto-replies to permission requests. The first two grant full filesystem access; hosts must enable them only based on user choice, never automatically just because `NonInteractive` is set. If an OpenCode permission reply fails, execution terminates with an error to avoid waiting forever on an unattended approval.
 
-下面完整策略针对内部工具 ID `shop.orders.update` 要求批准；其他工具正常放行：
+The complete policy below requires approval for internal tool ID `shop.orders.update` and allows all other tools:
 
 ```rust
 use async_trait::async_trait;
@@ -140,7 +140,7 @@ impl ToolPolicy for ApproveOrderWrite {
         -> Result<ToolPolicyDecision, AgentError>
     {
         Ok(if call.descriptor.id == "shop.orders.update" {
-            ToolPolicyDecision::RequireApproval("确认修改订单？".into())
+            ToolPolicyDecision::RequireApproval("Confirm updating this order?".into())
         } else {
             ToolPolicyDecision::Allow
         })
@@ -148,31 +148,31 @@ impl ToolPolicy for ApproveOrderWrite {
 }
 ```
 
-安装 `.plugin(ToolPolicyPlugin::new("shop.approval", ApproveOrderWrite))`；Agent 可用 `tool_policies: Some(vec!["shop.approval".into()])` 明确选择。示例策略只有实际安装了对应写工具才会触发；订单模板只有查询工具。
+Install with `.plugin(ToolPolicyPlugin::new("shop.approval", ApproveOrderWrite))`; the Agent may explicitly select it via `tool_policies: Some(vec!["shop.approval".into()])`. This example policy triggers only if the corresponding write tool is actually installed; the order template ships query tools only.
 
-审批提交 JSON 布尔值：
+Submit approvals as a JSON boolean:
 
 ```rust
 let resume = agent.answer("chat-1", interaction_id, serde_json::json!(true)).await?;
 let result = agent.run(resume).await?;
 ```
 
-批准绑定原始工具、参数和调用位置；恢复时仍检查工具与策略。拒绝用 `false`。不要用用户一句“同意”授权任意新工具调用。
+Approval is bound to the original tool, arguments, and call site; the tool and policy are re-checked on resume. Use `false` to reject. Never treat a generic "OK" from the user as blanket approval for arbitrary new tool calls.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Running: start / run
-    Running --> AwaitingInput: 提问或审批，保存检查点
-    AwaitingInput --> Running: answer 返回恢复请求
-    Running --> Completed: 正常完成
-    Running --> Interrupted: 取消、错误或进程中断
-    Interrupted --> Running: 显式恢复已有 run
+    Running --> AwaitingInput: Question or approval; checkpoint saved
+    AwaitingInput --> Running: answer returns resume request
+    Running --> Completed: Normal completion
+    Running --> Interrupted: Cancel, error, or process crash
+    Interrupted --> Running: Explicitly resume existing run
     Completed --> [*]
 ```
 
-## 7. 重启后恢复
+## 7. Resuming After a Restart
 
-保存 `start` 返回的 `handle.run_id`，重启时使用同一数据库和兼容的能力配置重建 Agent：
+Save `handle.run_id` returned by `start`. On restart, rebuild the Agent with the same database and compatible capability configuration:
 
 ```rust
 let mut request = RunRequest::new("chat-1", "");
@@ -180,11 +180,11 @@ request.resume = Some(ResumeRequest { run_id, ..Default::default() });
 let result = agent.run(request).await?;
 ```
 
-`run_id` 是之前保存的真实 ID。等待问题的运行用上一节的 `answer` 生成请求；单传 run_id 不提供用户答案。相同答案可幂等提交，不同答案冲突。旧运行存在有效执行租约时先处理其生命周期，不能靠换 session ID 强行恢复。
+`run_id` is the previously saved real ID. For runs waiting on a question, use `answer` from the previous section to build the resume request; passing `run_id` alone does not supply a user answer. Identical answers are idempotent; conflicting answers fail. If the old run still holds an active execution lease, resolve its lifecycle first—do not force recovery by changing the session ID.
 
-恢复沿用预算和执行记录。工具可能“已发出但结果未知”，此时检查外部状态或业务幂等记录，不重跑整个原始用户请求。已完成运行返回保存结果。
+Resumption preserves budget and execution records. A tool call may be "dispatched with unknown outcome"; inspect external state or business idempotency records instead of replaying the entire original user request. A completed run returns its saved result.
 
-## 8. 历史、删除与诊断
+## 8. History, Deletion, and Diagnostics
 
 ```rust
 let runs = framework.runs()?.list("chat-1").await?;
@@ -192,13 +192,13 @@ let history = framework.history()?;
 let page = history.read_session("chat-1", HistoryQuery::default()).await?;
 ```
 
-先完成宿主授权再查询。Framework 没有持久化事件日志：`ef_messages` 与 `ef_tool_calls` 是界面展示与模型上下文的唯一数据源，会话状态本身就是记录。`page.records` 含步骤、消息与工具调用，`page.pending_interactions` / `page.active_runs` 供状态展示；SSE 仍是唯一的逐 token 实时通道，不要用历史模拟流式回放。
+Authorize in the host before querying. The Framework has no persisted event log: `ef_messages` and `ef_tool_calls` are the single source of truth for UI display and model context, and session state itself is the record. `page.records` contains steps, messages, and tool calls, while `page.pending_interactions` / `page.active_runs` drive status display; SSE remains the only token-by-token live channel—do not simulate streaming replay from history.
 
-Token 明细来自步骤记录：`HistoryStep.usage` 给出输入/输出 token，`HistoryStep.detail`（`cached_input_tokens()` / `reasoning_tokens()`）给出供应商私有指标。界面上的用量面板请用批量聚合 `history.usage_summaries(&session_ids)`（会话级合计与最新一步，一次查询），不要分页拉取全部消息来求和。上下文预算与装配快照属于宿主业务数据，不要写入 Framework 事件。
+Token breakdowns come from step records: `HistoryStep.usage` provides input/output tokens, and `HistoryStep.detail` (`cached_input_tokens()` / `reasoning_tokens()`) exposes provider-specific metrics. For UI usage panels, use the batched aggregate `history.usage_summaries(&session_ids)` (session totals plus latest step in a single query) rather than paginating through all messages to sum them. Context budgets and assembly snapshots are host business data; do not write them into Framework events.
 
-批量组装会话投影时使用批量接口而不是跨库 JOIN：`sessions().get_sessions(&ids)`、`read_contexts(&ids, key)`、`find_active_goal_sessions(&ids)`，以及 `history.latest_non_summary_runs(&ids)`、`history.pending_interaction_counts(&ids)`，结果均按输入顺序返回、缺失项为 `None`。
+When assembling session projections in bulk, use batched APIs instead of cross-database joins: `sessions().get_sessions(&ids)`, `read_contexts(&ids, key)`, `find_active_goal_sessions(&ids)`, plus `history.latest_non_summary_runs(&ids)` and `history.pending_interaction_counts(&ids)`. All return results in input order with `None` for missing items.
 
-删除普通对话轮次：
+Delete an ordinary conversation turn:
 
 ```rust
 let history = framework.history()?;
@@ -206,23 +206,23 @@ let version = history.context_revision("chat-1").await?;
 let new_version = history.delete_turn("chat-1", root_run_id, &version).await?;
 ```
 
-`root_run_id` 来自要删除的真实轮次。要求会话空闲并匹配版本；逻辑删除把该轮消息移出后续模型上下文（`in_model_context = 0`）并失效摘要，不撤销外部操作。外部 Agent 原生上下文不能通过这个入口重建。
+`root_run_id` is the real ID of the turn to delete. The session must be idle and the revision must match; logical deletion excludes that turn's messages from future model context (`in_model_context = 0`) and invalidates summaries, without undoing external side effects. An external Agent's native context cannot be reconstructed through this API.
 
-导入或派生会话历史（无执行过程）使用一次事务写入：
+Import or fork session history (without executing it) in a single transaction:
 
 ```rust
 history.import_history(session_record, runs, RunRecords { messages, steps, tool_calls, interactions }).await?;
 ```
 
-自定义 Loop 接入存储：`Checkpoint` 只是运行中的轻量游标（进入终态即删除，空闲时 0 行），消息、工具调用、步骤与交互通过 `StateStore::create/commit` 的 `RunCommitDelta` 与检查点同一事务提交；恢复时用 `history.run_records(run_id)` 读回记录。携带工具调用的助手消息先以 `in_model_context = false` 落库，待该批次全部工具的 `model_result` 写入后再置回 `true`，保证投影出的转录始终满足 `validate_messages`。
+Wiring a custom Loop to storage: `Checkpoint` is only a lightweight cursor during execution (deleted on terminal status; 0 rows when idle). Messages, tool calls, steps, and interactions are committed in the same transaction as the checkpoint via `StateStore::create/commit` using `RunCommitDelta`; on resume, read them back with `history.run_records(run_id)`. Assistant messages carrying tool calls are persisted first with `in_model_context = false`, and flipped back to `true` only after every tool's `model_result` in that batch has been written, guaranteeing that the projected transcript always satisfies `validate_messages`.
 
-| 现象 | 按顺序处理 |
+| Symptom | Troubleshooting Order |
 | --- | --- |
-| 模型看不见工具 | 确认安装 → tool_providers 插件 ID → tools 内部 ID → 当前运行授权 |
-| 技能不可用 | 来源中存在 → skills 名称 → skills.default 工具与上下文均选择 |
-| 构建报重复服务 | 检查官方包是否已安装同模型/唯一存储；改包配置替换 |
-| 同名 Rust 类型不兼容 | `cargo tree -d` 检查混用 Git/path/registry 或不同 revision |
-| Busy | 仍有运行、未消费 handle 或操作；先完成/取消并等待 |
-| 上下文超限 | 检查模型窗口、输出预留、Data 块预算和历史 reducer |
-| SSE 缺少事件 | 处理 Lagged，用最终结果与持久历史修正，不重放业务工具 |
-| 关闭后后台任务还存在 | 核对 Framework close、插件 on_shutdown、外部进程 owner |
+| Model cannot see a tool | Verify install -> `tool_providers` plugin ID -> `tools` internal ID -> authorization for current run |
+| Skill unavailable | Present in source -> skill name -> both `skills.default` tool and context selected |
+| Duplicate service on build | Check whether the official pack already installs the same model or singleton storage; override via pack config |
+| Incompatible same-named Rust types | Run `cargo tree -d` to check for mixed Git/path/registry sources or revisions |
+| Busy | Active run, unconsumed handle, or in-flight operation; complete or cancel and wait first |
+| Context overflow | Check model window, output reserve, Data block budgets, and history reducer |
+| Missing SSE events | Handle `Lagged`, reconcile with final result and persisted history, do not replay business tools |
+| Background tasks remain after close | Check Framework `close`, plugin `on_shutdown`, and external process owner |

@@ -18,11 +18,11 @@ export function archive(files) {
   entries.set('checksums.json', Buffer.from(JSON.stringify(checksums)));
   const local = [], central = [];
   let offset = 0, total = 0;
-  if (entries.size > 10000) throw new Error('包内文件超过 10000 个');
+  if (entries.size > 10000) throw new Error('Archive exceeds 10,000 files');
   for (const [name, content] of entries) {
     const data = Buffer.from(content), filename = Buffer.from(name);
     total += data.length;
-    if (data.length > 128 * 1024 * 1024 || total > 256 * 1024 * 1024) throw new Error('包超过 Framework 大小限制');
+    if (data.length > 128 * 1024 * 1024 || total > 256 * 1024 * 1024) throw new Error('Archive exceeds Framework size limit');
     const compressed = deflateRawSync(data), crc = crc32(data);
     const header = Buffer.alloc(30);
     header.writeUInt32LE(0x04034b50, 0);
@@ -51,6 +51,6 @@ export function archive(files) {
   end.writeUInt16LE(entries.size, 10);
   end.writeUInt32LE(directorySize, 12);
   end.writeUInt32LE(offset, 16);
-  if (offset + directorySize + end.length > 128 * 1024 * 1024) throw new Error('ZIP 超过 128 MiB');
+  if (offset + directorySize + end.length > 128 * 1024 * 1024) throw new Error('ZIP exceeds 128 MiB');
   return Buffer.concat([...local, ...central, end]);
 }

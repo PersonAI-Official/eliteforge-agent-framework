@@ -1,10 +1,10 @@
-# 进阶能力接入
+# Advanced Capabilities Integration
 
-以下各节按独立场景使用。`builder`、`official`、`framework`、`agent` 分别表示入门程序中的构建器、官方包、Framework 和 Agent。额外 crate 均来自同一个 Framework checkout。
+Each section below can be used independently. `builder`, `official`, `framework`, and `agent` refer to the builder, official capability pack, Framework, and Agent from the starter program. All additional crates come from the same Framework checkout.
 
-## 1. 持续执行一个目标
+## 1. Continuously Executing a Goal
 
-一次 `run` 执行一轮任务。Goal 是可选的策略插件，不属于 Framework 默认策略。将 `eliteforge-agent-official-plugin-goal` 加入应用依赖后安装：
+A single `run` executes one round of a task. Goal is an optional policy plugin and is not part of the Framework's default policy. Add `eliteforge-agent-official-plugin-goal` to your application dependencies and install it:
 
 ```rust
 use eliteforge_agent_framework::AgentSelection;
@@ -19,19 +19,19 @@ let agent = framework.agent(AgentSelection {
 }).build().await?;
 ```
 
-官方包启用 `goal` feature 时也可直接用 `LocalFirstCapabilityPack::goal_loop(true)` 安装 `GoalPlugin`；多 loop 并存，仍要为 Agent 显式选择执行 loop（如 `official.loop.react`）。
+When the official pack enables the `goal` feature, you can also install `GoalPlugin` directly via `LocalFirstCapabilityPack::goal_loop(true)`; since multiple loops coexist, you must still explicitly select the worker loop for the Agent (such as `official.loop.react`).
 
-构建后创建真实 Session/Goal，再启动目标执行：
+After building, create a real Session/Goal, then start goal execution:
 
 ```rust
 use eliteforge_agent_official_plugin_goal::{GoalAgentExt, GoalFrameworkExt, ModelGoalPolicy};
 use std::sync::Arc;
 
-let session = framework.sessions()?.create(SessionRecord::new("订单审查")).await?;
+let session = framework.sessions()?.create(SessionRecord::new("Order review")).await?;
 let goal = framework.goals()?.set(GoalRecord::new(
-    &session.id, "核对订单信息并给出有依据的处理结论",
+    &session.id, "Verify order details and provide an evidence-backed resolution",
 )).await?;
-let mut request = RunRequest::new(&session.id, "开始核对");
+let mut request = RunRequest::new(&session.id, "Start verifying");
 request.limits.max_model_calls_per_step = Some(3);
 request.limits.max_total_tokens = 60_000;
 request.limits.max_steps = 20;
@@ -42,23 +42,23 @@ let goal = framework.goals()?.get(&goal.id).await?;
 println!("goal={:?}, last_run={:?}", goal.status, last_run.status);
 ```
 
-Goal 续跑不占用子代理运行次数；自定义 `eliteforge_agent_official_plugin_goal::GoalPolicy` 由 Goal 插件的 continuation driver 管理。目标默认不限制轮次（`max_runs = 0`）；正数设置显式上限。`max_model_calls_per_step = None` 表示模型调用次数不设上限。目标是否完成看持久化 Goal 状态，不只看最后一轮输出。多轮共享原始预算和截止时间；等待用户、失败或预算耗尽会暂停。宿主如需自定义完成条件，实现该插件 trait，不要用看到某个关键词就无限重跑的外层循环。
+Goal continuations do not count against the child-agent run quota; a custom `eliteforge_agent_official_plugin_goal::GoalPolicy` is managed by the Goal plugin's continuation driver. By default, goals have no run count limit (`max_runs = 0`); a positive number sets an explicit cap. `max_model_calls_per_step = None` means model calls are unlimited. Whether a goal is complete depends on the persisted Goal status, not just the output of the last run. Multiple runs share the original budget and deadline; waiting for user input, failure, or budget exhaustion pauses execution. If the host needs custom completion criteria, implement this plugin trait instead of wrapping calls in an outer loop that retries indefinitely whenever it sees a keyword.
 
-## 2. 固定流程与自定义 Loop
+## 2. Fixed Workflows and Custom Loops
 
-ReAct 和 Goal loop 由独立插件提供。External Agent 的 loop 与 transport adapter 一起由 `eliteforge-agent-official-plugin-agent-external` 提供。Framework 只定义并调度 `AgentLoop` 契约；没有内置默认 loop，也没有 `WorkflowAgentLoop` / `DagAgentLoop`。
+The ReAct and Goal loops are provided by standalone plugins. The External Agent loop and its transport adapter are provided together by `eliteforge-agent-official-plugin-agent-external`. The Framework only defines and schedules the `AgentLoop` contract; it has no built-in default loop and no `WorkflowAgentLoop` / `DagAgentLoop`.
 
-简单的两阶段流程可以由宿主明确编排：
+A simple two-stage flow can be orchestrated explicitly by the host:
 
 ```rust
-let analysis = agent.run(RunRequest::new("review-1", "分析订单异常，列出证据")).await?;
-// 仅在 analysis 已正常完成时继续；等待交互/错误由“运行与交互”章处理。
-println!("分析状态：{:?}", analysis.status);
+let analysis = agent.run(RunRequest::new("review-1", "Analyze the order anomaly and list the evidence")).await?;
+// Proceed only if analysis completed normally; awaiting input and errors are handled in the Runtime chapter.
+println!("analysis status: {:?}", analysis.status);
 ```
 
-宿主在校验状态后再提交下一阶段输入，同一 Session 保留前一阶段历史。这只是串行编排，没有自动 DAG 检查点、节点调度或分支恢复承诺。复杂任务应实现并安装自定义 `AgentLoop`，或使用宿主已有的工作流引擎。
+The host validates the status before submitting input for the next stage, and the same Session preserves the previous stage's history. This is only sequential orchestration—it does not promise automatic DAG checkpoints, node scheduling, or branch recovery. For complex tasks, implement and install a custom `AgentLoop`, or use the host's existing workflow engine.
 
-只由业务服务执行、不调用模型/工具的 Loop 完整形状：
+Full shape of a Loop executed solely by business services without calling models or tools:
 
 ```rust
 use async_trait::async_trait;
@@ -71,46 +71,46 @@ impl AgentLoop for HostLoop {
         &self, _: &RunRequest, context: &RunContext, _: &AgentServices,
     ) -> Result<RunResult, AgentError> {
         context.check_cancelled()?;
-        // 此处替换成宿主实际的执行与结果映射，不伪造已完成状态。
-        Err(AgentError::Run("尚未配置业务执行器".into()))
+        // Replace with actual host execution and result mapping; do not fabricate a completed status.
+        Err(AgentError::Run("Business executor is not configured yet".into()))
     }
 }
 ```
 
-安装 `.plugin(AgentLoopPlugin::named("host.loop", HostLoop))`，Agent 设置 `agent_loop: Some("host.loop".into())`。要在自定义 Loop 中调用模型、工具或支持持久恢复，需显式实现对应执行能力、预算、策略和检查点，不直接绕过运行服务调用工具。
+Install it with `.plugin(AgentLoopPlugin::named("host.loop", HostLoop))`, and configure the Agent with `agent_loop: Some("host.loop".into())`. If a custom Loop needs to call models, invoke tools, or support durable recovery, it must explicitly implement the corresponding execution capability, budgeting, policies, and checkpointing—do not call tools directly by bypassing runtime services.
 
-## 3. 子 Agent 与独立协作会话
+## 3. Child Agents and Independent Collaboration Sessions
 
-官方包默认安装 `tools.agents`，在 Agent 中选择才可使用：
+The official pack installs `tools.agents` by default, but an Agent can use it only when selected:
 
 ```rust
 let selection = AgentSelection {
     tool_providers: Some(vec!["tools.agents".into()]),
     ..Default::default()
 };
-let mut request = RunRequest::new("research-1", "请委派一个子任务检查订单约束");
+let mut request = RunRequest::new("research-1", "Delegate a subtask to verify order constraints");
 request.limits.max_child_runs = 4;
 request.limits.max_delegation_depth = 2;
 ```
 
-| 工具/方式 | 使用情境 | 生命周期 |
+| Tool / Method | When to Use | Lifecycle |
 | --- | --- | --- |
-| `agent_spawn`，如 `{"task":"核对退款规则"}` | 当前任务需要一个子结论 | 等待返回，继承父取消/预算/深度 |
-| `thread_create` | 独立可继续会话 | 返回 session_id，独立运行 |
-| `thread_wait` / `thread_read` | 等待或查看协作结果 | 由 session_id 定位 |
-| `thread_send` | 对已结束一轮的会话继续输入 | 不替代回答待处理交互 |
-| `thread_answer` | 协作任务正在 AwaitingInput | 校验答案后恢复原 run |
-| `thread_close` | 完成或暂停后释放容量 | 不应关闭仍活动的任务 |
+| `agent_spawn`, e.g. `{"task":"Check refund rules"}` | Current task needs a sub-conclusion | Waits for return; inherits parent cancellation, budget, and depth |
+| `thread_create` | Independent continuable session | Returns `session_id`; runs independently |
+| `thread_wait` / `thread_read` | Wait for or inspect collaboration results | Addressed by `session_id` |
+| `thread_send` | Send follow-up input to a session whose run has finished | Does not replace answering a pending interaction |
+| `thread_answer` | Collaboration task is in `AwaitingInput` | Validates the answer and resumes the original run |
+| `thread_close` | Release capacity after completion or pause | Must not close still-active tasks |
 
-默认运行时支持当前 Agent 的进程内协作，不含业务命名 Agent 目录。`agentCode` 需要宿主 `AgentCollaborationRuntime` 解析并校验授权；派发前清除已解析的 `request.agent_code`，通过目标 Agent 的公开 `run_child(request, parent)` 保留子执行关系；需要运行 ID、事件或取消控制时，使用 `start_child_owned(request, parent)`，持有返回的句柄并完成 `wait`。独立 Thread 默认 registry 不跨进程恢复；需要队列/恢复时由宿主实现持久任务管理。
+The default runtime supports in-process collaboration for the current Agent and does not include a directory of business-named Agents. `agentCode` requires the host's `AgentCollaborationRuntime` to resolve it and enforce authorization; clear the resolved `request.agent_code` before dispatching, and preserve the child execution relationship via the target Agent's public `run_child(request, parent)`. When you need the run ID, events, or cancellation control, use `start_child_owned(request, parent)`, retain the returned handle, and call `wait`. The default independent Thread registry does not recover across processes; if you need queuing or recovery, implement persistent task management in the host.
 
-`RunRequest.host_context` 可携带宿主身份/任务归属，但不自动转为提示词，也不是无需校验的授权凭据。自定义协作桥保留原始宿主上下文并收紧目标权限。
+`RunRequest.host_context` can carry host identity or task ownership, but it is not automatically converted into prompts and is not an unverified authorization credential. A custom collaboration bridge must preserve the original host context and narrow target permissions.
 
 ## 4. PersonAI
 
-增加 `eliteforge-agent-capability-official-personai`。宿主负责登录、设备绑定、账号授权和凭据更新；能力包不替用户自动登录。
+Add `eliteforge-agent-capability-official-personai`. The host is responsible for login, device binding, account authorization, and credential refresh; the capability pack does not log in on the user's behalf.
 
-下面函数展示完整连接创建入口，参数类型明确：
+The following function shows the full connection creation entry point with explicit parameter types:
 
 ```rust
 use eliteforge_agent_capability_official_personai::{
@@ -125,9 +125,9 @@ async fn connect_personai(
 }
 ```
 
-`account.current()` 必须已有已认证的 `AccountContext`，`subscribe()` 提供账号变化。可用 `PersonAiContextHandle` 承载宿主登录结果，凭据变更发布更高 revision。`None` 表示不提供持久模型目录缓存；要缓存，传宿主的 `Arc<dyn ModelCatalogStore>`。
+`account.current()` must already hold an authenticated `AccountContext`, and `subscribe()` delivers account changes. You can use `PersonAiContextHandle` to hold host login results and publish a higher revision whenever credentials change. `None` means no persistent model catalog cache is provided; to cache the catalog, pass the host's `Arc<dyn ModelCatalogStore>`.
 
-连接成功后，替换默认模型来源并安装包：
+Once connected, replace the default model source and install the pack:
 
 ```rust
 use eliteforge_agent_capability_official_personai::PersonAiCapabilityPack;
@@ -136,15 +136,15 @@ let builder = builder
     .capability_pack(PersonAiCapabilityPack::new(connection.clone()));
 ```
 
-此处 builder 尚未安装 official；不要重复安装。选择已同步的真实模型 `ModelRef::new("personai", model_id)`；若用包内工具，选择 `framework.tools.discovery`，模型先调用 `tool_search` 查找 PersonAI 工具，再用 `tool_schema` 取得精确 schema。
+In this snippet, `builder` does not have `official` installed yet; do not install it twice. Select a synced real model with `ModelRef::new("personai", model_id)`. To use the pack's built-in tools, select `framework.tools.discovery`; the model first calls `tool_search` to discover PersonAI tools and then calls `tool_schema` to obtain the exact schema.
 
-包支持 Chat、向量、重排、多媒体、语音、检测等绑定，具体目录取决于服务器和授权。默认工具为 `personai_generate_image`（生成图片）与 `personai_query_image`（查询图片任务），由包内的 Discovery 提供；旧的搜索与文本/图片检测工具已移除。登录、签到、账户等客户端从 `connection.services()` 给宿主使用，不自动成为 Agent 工具。
+The pack supports bindings for Chat, embeddings, reranking, multimedia, speech, and detection; the exact catalog depends on the server and authorization. The default tools are `personai_generate_image` (generate an image) and `personai_query_image` (query an image task), exposed via the pack's Discovery provider; legacy search and text/image detection tools have been removed. Clients for login, check-in, account management, and similar operations are exposed to the host through `connection.services()` and are not automatically registered as Agent tools.
 
-首次 connect 必须联网同步成功。多个 Framework 可共享同账号的 Arc 连接，不能跨账号共享；先关闭 Framework，最后 `connection.close().await`。关闭单个 Agent 不关闭共享连接。已有统一 Discovery 时使用 `pack.tools()` 加入它，并安装 `pack.without_tools()`，避免重复发现。
+The initial `connect` must succeed online and complete synchronization. Multiple Frameworks may share an `Arc` connection for the same account, but never across accounts; close the Frameworks first, and call `connection.close().await` last. Closing a single Agent does not close the shared connection. If you already have a unified Discovery provider, add `pack.tools()` to it and install `pack.without_tools()` to avoid duplicate discovery providers.
 
-## 5. 自动模型路由
+## 5. Automatic Model Routing
 
-官方包导出 `auto_routing`（底层策略实现位于 `eliteforge-agent-official-plugin-auto-routing`，基于标准 `#[extension_point]` 插件注册，可在宿主容器内被后续启用的能力包覆盖并在禁用后自动回退）。以下函数要求宿主提供授权候选数据源：
+The official pack exports `auto_routing` (the underlying policy implementation lives in `eliteforge-agent-official-plugin-auto-routing`, registered via standard `#[extension_point]` plugins so later-enabled capability packs in the host container can override it and disabling them automatically falls back). The function below requires the host to provide an authorized candidate data source:
 
 ```rust
 use eliteforge_agent_framework::{AutoRouteDataSource, AutoRouters};
@@ -164,13 +164,13 @@ fn routing_pack(source: Arc<dyn AutoRouteDataSource>) -> AutoRoutingCapabilityPa
 }
 ```
 
-安装 `builder.capability_pack(routing_pack(source))` 或直接安装 `.plugin(AutoRoutingPlugin::default())`。source 的候选必须已注册且在当前用户授权范围内；算法不负责生成账号凭据。`NeutralChatAutoRouter`、`StableAutoRouter`、`RoundRobinAutoRouter` 和 `RunScopedFailoverAutoRouter` 均为供应商中立策略；PersonAI 的质量筛选仅作用于 Person-AI 自身候选，不排斥其他供应商。
+Install via `builder.capability_pack(routing_pack(source))` or directly via `.plugin(AutoRoutingPlugin::default())`. Candidates returned by `source` must already be registered and within the current user's authorization scope; the routing algorithm does not generate account credentials. `NeutralChatAutoRouter`, `StableAutoRouter`, `RoundRobinAutoRouter`, and `RunScopedFailoverAutoRouter` are all provider-neutral strategies; PersonAI quality filtering applies only to PersonAI's own candidates and does not exclude other providers.
 
-显式模型、阶段规则和已有向量索引约束优先；向量路由不能悄悄改变已有 EmbeddingSpace。
+Explicit models, stage rules, and existing vector index constraints take precedence; embedding routing must never silently switch an existing `EmbeddingSpace`.
 
-## 6. 文档切片
+## 6. Document Chunking
 
-官方包的 `chunking` 模块可独立使用，无需先运行 Agent：
+The official pack's `chunking` module can be used standalone without running an Agent first:
 
 ```rust
 use eliteforge_agent_framework::*;
@@ -178,10 +178,10 @@ use eliteforge_agent_capability_official_local_first::chunking::built_in_chunk_s
 
 let document = ChunkDocument {
     id: "returns-policy-v1".into(),
-    title: "售后政策".into(),
+    title: "After-sales policy".into(),
     blocks: vec![ChunkBlock {
-        id: "p1".into(), text: "签收后七天内可以申请退款。".into(),
-        kind: ChunkBlockKind::Paragraph, heading_path: vec!["退款".into()],
+        id: "p1".into(), text: "Refunds can be requested within seven days of receipt.".into(),
+        kind: ChunkBlockKind::Paragraph, heading_path: vec!["Refunds".into()],
         boundary: None, table: None, location: serde_json::json!({"page": 1}),
     }],
 };
@@ -191,11 +191,11 @@ let plan = strategies.split(&strategy_id, &document, &ChunkingOptions::default()
 for chunk in plan.chunks { println!("{}: {}", chunk.id, chunk.text); }
 ```
 
-示例取目录第一项以展示调用；生产通过 descriptors 给用户选择并持久化策略 ID/版本。输入是宿主解析后的结构块；输出含 chunks、上下文、来源 spans 和 warnings。先处理 warnings，再发布索引。切片不会下载 PDF 或自动选择知识库。
+This example picks the first item in the catalog to demonstrate the call; in production, expose `descriptors` for user selection and persist the strategy ID and version. Input consists of structural blocks parsed by the host; output contains `chunks`, context, source `spans`, and `warnings`. Resolve warnings before publishing an index. Chunking does not download PDFs or automatically select a knowledge base.
 
-## 7. 接入外部 Agent 引擎
+## 7. Integrating an External Agent Engine
 
-在已有 Local First 依赖上启用 `features = ["external"]`。适合宿主已安装并授权的外部 CLI，不会自动下载安装程序：
+Enable `features = ["external"]` on the existing Local First dependency. This suits external CLIs that the host has already installed and authorized; it does not download or install executables automatically:
 
 ```rust
 use eliteforge_agent_capability_official_local_first::external::{
@@ -211,17 +211,17 @@ let selection = AgentSelection {
 };
 ```
 
-`external_agent` 替换 ReAct 并关闭本地模型。多引擎宿主可改用 `external::external_agent_pack_with_loop(adapter, "host.external-loop")` 单独装配，按 Agent 显式指定 `agent_loop`。CLI 命令、参数、工作区、登录状态由宿主配置；保留外部原生会话 ID 与取消协议。Framework 不能重建外部引擎未暴露的内部工具状态，也不能把原生历史删除当作已支持功能。
+`external_agent` replaces ReAct and disables the local model. A multi-engine host can assemble it separately using `external::external_agent_pack_with_loop(adapter, "host.external-loop")` and specify `agent_loop` explicitly per Agent. CLI command, arguments, workspace, and login state are configured by the host; preserve the external native session ID and cancellation protocol. The Framework cannot reconstruct internal tool state that an external engine does not expose, nor can it treat native history deletion as a supported feature.
 
-## 8. 动态安装能力包
+## 8. Dynamically Installing Capability Packs
 
-Rust 原生包编译进宿主；运行时 ZIP 包通过 `CapabilityPackManager` 选择和适配，不是 `dlopen` 一个 Rust 动态库。Framework 重导出相关类型。
+Native Rust packs are compiled into the host; runtime ZIP packs are selected and adapted via `CapabilityPackManager`, not by calling `dlopen` on a Rust dynamic library. The Framework re-exports the relevant types.
 
 ```rust
 use eliteforge_agent_framework::{CapabilityPackManager, InstallPolicy};
 
 let manager = CapabilityPackManager::new("./agent-data/capabilities")?;
-// public_key: 宿主已核验发布者的 Ed25519 公钥，类型 [u8; 32]。
+// public_key: publisher's Ed25519 public key verified by the host, type [u8; 32].
 manager.trust_key("publisher", public_key)?;
 manager.install_file("./order-pack.zip", InstallPolicy::Signed)?;
 let selected = manager.select(
@@ -231,41 +231,41 @@ let selected = manager.select(
 let builder = builder.capability_pack(selected);
 ```
 
-ZIP、包 ID、配置 schema 必须与实际发行包一致。`Signed` 验证来源，不自动授予贡献权限。可用 `contributions(CapabilityContributionSelection)` 限定插件/实现/页面/MCP/Skills；再按安装后的 ID 配置 AgentSelection。不要为了加载失败自动降成 Development。
+The ZIP, pack ID, and configuration schema must match the actual release package. `Signed` verifies origin and does not automatically grant contribution permissions. Use `contributions(CapabilityContributionSelection)` to restrict plugins, implementations, pages, MCP servers, or Skills, then configure `AgentSelection` using the installed IDs. Do not automatically downgrade to `Development` just to work around a load failure.
 
-1.1.0 起安装包按 `platform` / `runtime` 分三层：`declarative`（`platform: "any"`、无 backend，仅 manifest + skills/界面声明）、`wasm`（`platform: "any"`、`backend.kind = "wasm"`，由启用 `wasm-runtime` feature 的 WASI Preview 2 沙箱执行）与 `native`（`platform: "<os>-<arch>"`、`backend.kind = "native"`，选中需要它的贡献时启动独立后端）。旧的不带这两个字段的 manifest 仍合法。`http_tools`、声明的 `mcp` 集合分别由宿主安装的 HTTP 声明工厂、MCP 声明工厂物化为工具；`LocalFirstCapabilityPack` 默认包含两者。字段、校验和沙箱权限见[三层能力包与 MCP 声明](capability-tiers.md)。
+Starting with 1.1.0, installable packs fall into three tiers based on `platform` / `runtime`: `declarative` (`platform: "any"`, no backend; manifest + skills/UI declarations only), `wasm` (`platform: "any"`, `backend.kind = "wasm"`, executed in a WASI Preview 2 sandbox with the `wasm-runtime` feature enabled), and `native` (`platform: "<os>-<arch>"`, `backend.kind = "native"`, launching a separate backend process when a contribution requiring it is selected). Legacy manifests without these two fields remain valid. `http_tools` and declared `mcp` entries are materialized as tools by the host's installed HTTP and MCP declaration factories, respectively; `LocalFirstCapabilityPack` includes both by default. See [Three-Tier Capability Packs and MCP Declarations](capability-tiers.md) for fields, validation, and sandbox permissions.
 
-纯 Skills/静态资源不必有后端。Tron 能力包界面通过 `tron/surfaces.json` 声明原生插槽或整页 iframe，经受权限约束的 `ctx.api.request/stream`（或 iframe 的 `window.tronPage`）访问白名单业务路由；不能把宿主密钥放进界面。详见 [Tron 原生插槽与能力包界面声明](tron-surfaces.md)。
+Pure Skills or static asset packs do not need a backend. Tron capability pack UIs declare native slots or full-page iframes via `tron/surfaces.json` and call allowlisted business routes through permission-scoped `ctx.api.request/stream` (or `window.tronPage` inside an iframe); never embed host secrets in UI assets. See [Tron Native Slots and Capability Pack UI Declarations](tron-surfaces.md).
 
 ```mermaid
 flowchart LR
-    Z[签名 ZIP] --> M[Manager 安装与版本校验]
-    M --> S[select 具体版本与贡献]
-    S --> F[Framework 安装适配器]
-    F <-->|版本化 RPC| B[包后端进程]
-    P[能力包插槽界面] <-->|ctx.api / 白名单路由| H[宿主 UI]
+    Z[Signed ZIP] --> M[Manager install and version check]
+    M --> S[select exact version and contributions]
+    S --> F[Framework installs adapter]
+    F <-->|Versioned RPC| B[Pack backend process]
+    P[Pack slot UI] <-->|ctx.api / allowlisted routes| H[Host UI]
 ```
 
-安装新版本不会修改当前 Framework。切换时构建候选 Framework、验证 Agent、排空旧执行后发布，再关闭旧 Framework。恢复任务需要旧包版本/pin 时保留它；代码回滚不自动回滚业务数据。
+Installing a new version does not mutate the active Framework. To switch, build a candidate Framework, validate the Agent, drain old executions, publish the new one, and then close the old Framework. Retain the old pack version/pin if in-flight recovery still depends on it; rolling back code does not automatically roll back business data.
 
-面向 Tron 提供菜单或插槽页面时，必须遵守主技能的菜单编码硬约束，并读取 [Tron 导航契约](tron-navigation.md) 与 [Tron 原生插槽声明](tron-surfaces.md)。通用能力包校验不会替代 Tron 对大写下划线编码、布局引用及资源重名的校验。
+When providing menus or slot pages for Tron, you must obey the main skill's hard constraints on menu codes and read [Tron Navigation Contract](tron-navigation.md) and [Tron Native Slots Declaration](tron-surfaces.md). Generic capability pack validation does not replace Tron's checks for uppercase snake-case codes, layout references, and resource name collisions.
 
-## 9. 可观测与界面
+## 9. Observability and UI
 
-官方包的 OTel 默认使用宿主全局 provider；需要指定 provider 时：
+The official pack's OTel integration uses the host's global provider by default; to supply specific providers:
 
 ```rust
 use eliteforge_agent_capability_official_local_first::telemetry::{TelemetryConfig, TelemetryPlugin};
-// traces / metrics 分别是宿主初始化的 TracerProvider / MeterProvider。
+// traces / metrics are the TracerProvider / MeterProvider initialized by the host.
 let telemetry = TelemetryPlugin::new("app.telemetry", &traces, &metrics, TelemetryConfig::default())?;
 let official = official.telemetry(telemetry);
 ```
 
-exporter、采样和 SDK provider 生命周期由宿主负责；先关 Framework，再 flush/shutdown provider。不要记录密钥或未经授权的完整模型输入。需要采集/查询服务时另配 `official-plugin-otel-collector`，不是仅安装 TelemetryPlugin 就自动部署 collector。
+Exporters, sampling, and SDK provider lifecycles are owned by the host; close the Framework first, then flush and shut down providers. Do not record secrets or unauthorized full model inputs. If you need a collection/query service, deploy `official-plugin-otel-collector` separately—installing `TelemetryPlugin` alone does not automatically deploy a collector.
 
-需要查询已持久化的遥测时，可安装 `eliteforge_agent_official_plugin_storage_local::TelemetryStoragePlugin`（或直接用 `SqliteTelemetryStore`）；它从 `framework.services()?.get::<TelemetryStoreService>()` 暴露 `TelemetryStore`。`query_trace_records` / `query_root_spans` 按 `TelemetryRecordQuery`（属性、排除项、谓词、关键词、`contains_span`、排序与分页）返回带 `TelemetryRollup` 的记录，另有 `distinct_span_attributes` 与 `ancestor_spans`。tenant、workspace 等归属属性由宿主写入并在查询前做授权过滤。
+To query persisted telemetry, install `eliteforge_agent_official_plugin_storage_local::TelemetryStoragePlugin` (or use `SqliteTelemetryStore` directly); it exposes `TelemetryStore` via `framework.services()?.get::<TelemetryStoreService>()`. `query_trace_records` / `query_root_spans` accept a `TelemetryRecordQuery` (attributes, exclusions, predicates, keywords, `contains_span`, sorting, and pagination) and return records with `TelemetryRollup`, alongside `distinct_span_attributes` and `ancestor_spans`. Ownership attributes such as tenant and workspace must be written by the host and filtered for authorization prior to querying.
 
-A2UI 需增加 `eliteforge-agent-official-plugin-a2ui`。客户端确认支持对应版本和 catalog 后，装配和请求如下：
+A2UI requires adding `eliteforge-agent-official-plugin-a2ui`. Once the client confirms support for the matching version and catalog, wire and invoke it as follows:
 
 ```rust
 use eliteforge_agent_official_plugin_a2ui::{
@@ -279,7 +279,7 @@ let selection = AgentSelection {
     skills: Some(vec![A2UI_SKILL_NAME.into()]),
     ..Default::default()
 };
-let mut request = RunRequest::new("chat-1", "用表单收集订单反馈");
+let mut request = RunRequest::new("chat-1", "Collect order feedback with a form");
 request.extensions.insert(A2uiRunOptions {
     capabilities: A2uiClientCapabilities {
         version: VERSION.into(), catalog_ids: vec![MINIMAL_CATALOG_ID.into()],
@@ -288,17 +288,17 @@ request.extensions.insert(A2uiRunOptions {
 });
 ```
 
-不要同时安装 A2uiPack 与同一 A2uiPlugin。上述能力声明必须来自真实客户端支持情况，不能为了让工具出现而伪造协商结果。前端通过宿主 API 展示 surface、提交 action；宿主校验归属、版本和重复提交。AG-UI 传输事件，A2UI 定义界面数据，两者都不会自动创建 HTTP 路由或前端页面。
+Do not install both `A2uiPack` and the same `A2uiPlugin` simultaneously. The capability declaration above must reflect actual client support—never fabricate negotiation results just to make tools appear. The frontend renders surfaces and submits actions through host APIs; the host validates ownership, version, and duplicate submissions. AG-UI transports events while A2UI defines UI data; neither automatically creates HTTP routes or frontend pages.
 
-## 10. Git 平台连接器
+## 10. Git Platform Connectors
 
-增加 `eliteforge-agent-connector` 和所需的 `official-plugin-connector-github/gitlab/gitee`。连接器是宿主可调用的远程平台能力；以 GitHub 为例：
+Add `eliteforge-agent-connector` and the required `official-plugin-connector-github/gitlab/gitee`. Connectors are remote platform capabilities callable by the host; using GitHub as an example:
 
 ```rust
 use eliteforge_agent_connector::{Connection, Credential, ConnectorProvider};
 use eliteforge_agent_official_plugin_connector_github::GitHubProvider;
 
-// token_bytes 来自宿主已认证用户的秘密存储，类型 Vec<u8>。
+// token_bytes comes from the authenticated user's secret store in the host, type Vec<u8>.
 let remote = GitHubProvider.connect(&Connection {
     id: "my-github".into(), provider: "github".into(),
     endpoint: "https://api.github.com".into(),
@@ -307,6 +307,6 @@ remote.check().await?;
 let repositories = remote.repositories();
 ```
 
-具体 Reader/Writer 能力为 Option，先确认支持再调用。平台依赖、endpoint 与账号由宿主选择；GitHub 这一实现要求 GitHub.com API，不要用它连接任意 GitLab/Gitee 地址。若要开放给模型，使用连接器工具适配并绑定 `ConnectionResolver` 的访问控制；不把任意 URL/token 作为模型工具参数。
+Specific Reader/Writer capabilities are `Option` values; confirm support before calling. Platform dependencies, endpoints, and accounts are selected by the host; this GitHub implementation requires the GitHub.com API—do not point it at arbitrary GitLab/Gitee URLs. To expose them to a model, use the connector tool adapter and bind access control via `ConnectionResolver`; do not expose arbitrary URLs or tokens as model tool arguments.
 
-这些接口处理远端仓库、任务和评审，不替代本地 git、worktree、终端和文件工具。写请求结果不明时报告不确定并查远端状态，不能无条件重试创建操作。
+These interfaces handle remote repositories, issues, and reviews and do not replace local `git`, worktree, terminal, or file tools. When the outcome of a write request is uncertain, report uncertainty and inspect remote state instead of blindly retrying create operations.

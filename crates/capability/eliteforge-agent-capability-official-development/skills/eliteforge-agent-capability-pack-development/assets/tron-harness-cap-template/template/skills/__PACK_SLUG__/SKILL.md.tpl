@@ -1,10 +1,10 @@
 ---
 name: __PACK_SLUG__
-description: 使用 __PACK_ID__ 能力包的工具与插槽界面（运行层：__RUNTIME__）；开发者应随业务实现更新此描述。
+description: Use the tools and UI surfaces provided by the __PACK_ID__ capability pack (runtime: __RUNTIME__); update this description as business logic is implemented.
 ---
 
 # __PACK_ID__
 
-当前包基于 `__RUNTIME__` 运行层。若为 `native` 或 `wasm`，示例提供 `__TOOL_NAME__` 工具（参数 `message` 为字符串，结果为原文），用于确认工具是否已正确授权和连接；若为 `declarative`，请在 `manifest.json` 的 `http_tools` 或 `mcp/servers.json` 中声明业务工具。
+This pack runs on the `__RUNTIME__` runtime tier. For `native` or `wasm`, the starter template provides the `__TOOL_NAME__` tool (takes a string `message` argument and echoes it back) to verify that the tool is properly authorized and connected. For `declarative`, declare business tools in `manifest.json`'s `http_tools` or in `mcp/servers.json`.
 
-开发业务功能后，更新本文件中的使用条件、参数和结果说明。不要把示例描述成已完成的业务操作。概览插槽页面位于本包导航领域，顶栏示例操作与概览组件由 `ui/client.js` 注册到 `tron/surfaces.json` 声明的 surface；可分发资源见 `resources/guide.md`。
+After implementing business functionality, update this file with real usage conditions, parameters, and output descriptions. Do not describe the example tool as a finished business operation. The overview surface page is located under this pack's navigation domain, and the top-bar example action and overview component are registered by `ui/client.js` onto the surfaces declared in `tron/surfaces.json`. See `resources/guide.md` for distributable resources.

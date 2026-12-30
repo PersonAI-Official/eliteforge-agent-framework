@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub struct ShopConfig {
     pub name: String,
-    // 演示数据。生产环境改为宿主已经限定账号/租户范围的查询服务。
+    // Demo data. In production, replace with a host query service scoped to the account/tenant.
     pub orders: Arc<BTreeMap<String, String>>,
 }
 
@@ -18,7 +18,7 @@ pub struct ShopInstructions(String);
 impl ShopInstructions {
     fn from_config(config: &ShopConfig) -> Self {
         Self(format!(
-            "你是{}的客服。查询订单时必须调用 lookup_order，不猜测订单状态。用中文回答。",
+            "You are a customer support assistant for {}. Always call lookup_order when checking orders, and never guess an order's status. Answer concisely.",
             config.name,
         ))
     }
@@ -50,14 +50,14 @@ struct LookupOrder(Arc<BTreeMap<String, String>>);
 impl Tool for LookupOrder {
     async fn call(&self, arguments: Value, context: &RunContext) -> Result<ToolOutput, ToolError> {
         if context.is_cancelled() {
-            return Err(ToolError::Failed("订单查询已取消".into()));
+            return Err(ToolError::Failed("Order lookup was cancelled".into()));
         }
         let id = arguments["order_id"]
             .as_str()
-            .ok_or_else(|| ToolError::Failed("order_id 必须是字符串".into()))?;
+            .ok_or_else(|| ToolError::Failed("order_id must be a string".into()))?;
         Ok(match self.0.get(id) {
-            Some(status) => ToolOutput::text(format!("订单 {id}：{status}")),
-            None => ToolOutput::error(format!("没有找到订单 {id}")),
+            Some(status) => ToolOutput::text(format!("Order {id}: {status}")),
+            None => ToolOutput::error(format!("Order {id} not found")),
         })
     }
 }
@@ -70,7 +70,7 @@ fn order_tools(config: &ShopConfig) -> ToolBindingPlugin {
             ToolDescriptor::new(
                 "shop.orders.lookup",
                 "lookup_order",
-                "根据订单号查询订单状态",
+                "Look up order status by order ID",
                 json!({
                     "type": "object",
                     "properties": {"order_id": {"type": "string"}},

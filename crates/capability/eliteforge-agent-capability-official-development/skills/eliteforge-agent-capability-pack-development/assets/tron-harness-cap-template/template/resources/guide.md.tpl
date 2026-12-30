@@ -1,5 +1,5 @@
-# 业务资源
+# Business Resources
 
-此目录保存需要随能力包分发的说明、配置示例或静态数据。每个资源文件都必须列入 manifest.json 的 resources。
+This directory holds documentation, example configs, or static data distributed with the capability pack. Every resource file must be listed in `resources` inside `manifest.json`.
 
-包 ID：__PACK_ID__。版本：__PACK_VERSION__。
+Pack ID: `__PACK_ID__`. Version: `__PACK_VERSION__`.

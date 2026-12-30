@@ -5,74 +5,74 @@ metadata:
   version: 1.0.0
 ---
 
-# Tron 能力包本地安装与上线 `tron-market` 指南
+# Install a Tron Capability Pack Locally and Publish to `tron-market`
 
-本技能覆盖能力包构建完成后的两个交付环节：
+This skill covers the two delivery stages after a capability pack has been built:
 
-1. **本地安装到 Tron**：把构建好的 `.zip` 导入本地 Tron 实例，确认队列执行、启用、权限授权、界面与工具生效。
-2. **上线商店 `tron-market`**：在自己的 GitHub 仓库发布 Release `.zip`，向 `PersonAI-Official/tron-market` 提交 `packs/<packId>.json` PR，通过安全与运行层闸门后由 CI 自动同步进 `index.json`。
+1. **Local install into Tron**: Import the built `.zip` into a local Tron instance and verify queue execution, enablement, permission grants, UI surfaces, and tools.
+2. **Publish to `tron-market`**: Publish a Release `.zip` in your GitHub repository, open a PR adding `packs/<packId>.json` to `PersonAI-Official/tron-market`, and let CI sync `index.json` once the security and runtime-tier gates pass.
 
-构建项目与打包 ZIP 请先使用 `eliteforge-agent-capability-pack-development` 技能。
+Use the `eliteforge-agent-capability-pack-development` skill first to scaffold the project and build the ZIP.
 
-## 上游源码与参考仓库（GitHub）
+## Upstream Source and Reference Repositories (GitHub)
 
-- **`tron-market` 商店索引仓库**：https://github.com/PersonAI-Official/tron-market
-- **`Tron-Harness` 宿主仓库**：https://github.com/PersonAI-Official/Tron-Harness（本地安装路由见 `tron-backend/src/adapters/inbound/http/capabilities.rs`、`capabilities/center.rs`、`capabilities/queue.rs`、`capabilities/surfaces.rs`）
-- **`eliteforge-agent-framework`**：https://github.com/PersonAI-Official/eliteforge-agent-framework（清单与安装器校验）
+- **`tron-market` registry repository**: https://github.com/PersonAI-Official/tron-market
+- **`Tron-Harness` host repository**: https://github.com/PersonAI-Official/Tron-Harness (local install routes live in `tron-backend/src/adapters/inbound/http/capabilities.rs`, `capabilities/center.rs`, `capabilities/queue.rs`, and `capabilities/surfaces.rs`)
+- **`eliteforge-agent-framework`**: https://github.com/PersonAI-Official/eliteforge-agent-framework (manifest and installer validation)
 
 ---
 
-## 一、交付前预检（本地与商店共用）
+## 1. Pre-Delivery Checks (Shared by Local and Market)
 
-1. 确认已产出版本化 `.zip`（`<= 128 MiB`），且 ZIP 根目录存在 `manifest.json`（`manifest_version: 1`）与 `checksums.json`。
-2. （可选）使用 Framework 真实安装器做离线校验：在 `eliteforge-agent-capability-pack-development` 技能的 `assets/tron-harness-cap-template/` 目录执行：
+1. Confirm you have a versioned `.zip` (`<= 128 MiB`) with `manifest.json` (`manifest_version: 1`) and `checksums.json` at the archive root.
+2. (Optional) Validate offline with the real Framework installer from `assets/tron-harness-cap-template/` inside the `eliteforge-agent-capability-pack-development` skill:
 
    ```sh
    cargo run --locked --bin validate-pack -- /absolute/path/to/pack.zip
    ```
 
-3. 确认运行层与包内产物一致：
-   - **Tier 2a（`declarative`）**：`platform: "any"`、`runtime: "declarative"`，无 `backend`，ZIP 内无任何原生二进制（`.exe`/`.dylib`/`.so`/`.dll` 及 ELF/Mach-O/PE 文件头）。
-   - **Tier 2b（`wasm`）**：`platform: "any"`、`runtime: "wasm"`、`backend.kind: "wasm"`，声明的 `.wasm` 模块在 ZIP 中存在且以 `\x00asm` 开头，ZIP 内无任何原生二进制。
-   - **Tier 3（`native`）**：`platform: "<os>-<arch>"`、`runtime: "native"`、`backend.executables` 包含派生的 `platformKey`，且 ZIP 中包含对应可执行文件。
-4. 确认包内没有调试凭据、私钥或未声明的本地路径；所有资源、技能、`tron/surfaces.json`、`tron/agents.json`、`tron/avatars.json`、`tron/navigation.json` 均已列入 `manifest.resources` 或 `manifest.skills`。
+3. Verify the runtime tier matches the archive contents:
+   - **Tier 2a (`declarative`)**: `platform: "any"`, `runtime: "declarative"`, no `backend`, and no native binaries anywhere in the ZIP (`.exe`/`.dylib`/`.so`/`.dll` or ELF/Mach-O/PE magic headers).
+   - **Tier 2b (`wasm`)**: `platform: "any"`, `runtime: "wasm"`, `backend.kind: "wasm"`, the declared `.wasm` module exists in the ZIP and starts with `\x00asm`, and no native binaries are present.
+   - **Tier 3 (`native`)**: `platform: "<os>-<arch>"`, `runtime: "native"`, `backend.executables` contains the derived `platformKey`, and the ZIP includes the corresponding executable.
+4. Confirm the archive contains no debug credentials, private keys, or undeclared local paths, and that all resources, skills, `tron/surfaces.json`, `tron/agents.json`, `tron/avatars.json`, and `tron/navigation.json` are listed in `manifest.resources` or `manifest.skills`.
 
 ---
 
-## 二、本地安装到 Tron
+## 2. Local Installation into Tron
 
-### 方式 A：通过桌面端界面（推荐日常调试）
+### Option A: Desktop UI (Recommended for Routine Debugging)
 
-1. 打开 Tron → **设置 → 能力包**，选择本地导入并上传构建好的 `.zip`。
-2. 若当前有 Agent 正在运行，导入任务会进入能力操作队列（`pending`），等待所有外部/内部 Agent 空闲后自动执行；空闲时会立即执行并返回结果。
-3. 安装成功后核对：
-   - 包出现在能力包列表且 `enabled: true`（`effective: true`）。
-   - `tron/surfaces.json` 声明的插槽、菜单（`tron/navigation.json`）、专属 Agent（`tron/agents.json`）、头像（`tron/avatars.json`）正常呈现。
-   - 涉及 `host.*` 敏感权限时，界面首次调用会弹授权确认框；用户同意后授权持久化在服务端。
-   - Agent 需要显式获得该包的工具/技能授权（尤其是 `isolatePackCapabilities: true` 时）。
+1. Open Tron → **Settings → Capability Packs**, select local import, and upload the built `.zip`.
+2. If an agent is currently running, the import enters the capability operation queue (`pending`) and runs automatically once all external/internal agents are idle; when idle, it executes immediately and returns the result.
+3. After installation succeeds, verify:
+   - The pack appears in the capability pack list with `enabled: true` (`effective: true`).
+   - Slots declared in `tron/surfaces.json`, navigation items (`tron/navigation.json`), dedicated agents (`tron/agents.json`), and avatars (`tron/avatars.json`) render properly.
+   - For sensitive `host.*` permissions, the UI prompts for confirmation on first call; once approved, the grant is persisted on the server.
+   - Agents must explicitly hold tool/skill grants for the pack (especially when `isolatePackCapabilities: true`).
 
-### 方式 B：通过本地 HTTP API（适合脚本与 Agent 自动化）
+### Option B: Local HTTP API (For Scripts and Agent Automation)
 
-假设本地 Tron 后端地址为 `<BASE_URL>`（遵循用户当前运行实例，不要硬编码端口或绕过鉴权）：
+Assume the local Tron backend URL is `<BASE_URL>` (follow the user's running instance; do not hardcode ports or bypass authentication):
 
-1. **导入 ZIP**（`multipart/form-data`，字段名必须为 `file`，上限 `128 MiB`）：
+1. **Import the ZIP** (`multipart/form-data`, field name must be `file`, limit `128 MiB`):
 
    ```sh
    curl -sS -X POST "<BASE_URL>/api/v1/capabilities/packs/import" \
      -F "file=@/absolute/path/to/<packId>-<version>-<target>.zip"
    ```
 
-   响应 `data` 字段包含：`packId`、`version`、`enabled`、`itemId`、`status`（`succeeded` / `failed` / `pending`）、`error`。
+   The response `data` object includes `packId`, `version`, `enabled`, `itemId`, `status` (`succeeded` / `failed` / `pending`), and `error`.
 
-2. **若 `status` 为 `pending`，轮询队列状态**：
+2. **If `status` is `pending`, poll queue status**:
 
    ```sh
    curl -sS "<BASE_URL>/api/v1/capabilities/queue"
    ```
 
-   在 `items`（执行中/排队中）与 `log`（已完成，含 `succeeded`、`error`、`errorCode`）中按 `itemId` 查看结果。
+   Look up `itemId` in `items` (running/queued) and `log` (completed, containing `succeeded`, `error`, and `errorCode`).
 
-3. **确认已安装状态与工具目录**：
+3. **Confirm installed state and tool catalog**:
 
    ```sh
    curl -sS "<BASE_URL>/api/v1/capabilities/packs?id=<packId>"
@@ -80,46 +80,46 @@ metadata:
    curl -sS "<BASE_URL>/api/v1/capabilities/surfaces"
    ```
 
-4. **启用 / 停用 / 升级 / 卸载**：
-   - 启用或停用：`PUT /api/v1/capabilities/packs/<packId>/enabled`，JSON 体 `{"enabled": true|false, "force": false}`（停用被其他已启用包依赖时会返回 `409`）。
-   - 升级：保持 `manifest.id` 不变，递增 SemVer `version`，重新走 `import`（仅改 ZIP 文件名不算升级）。
-   - 卸载：`DELETE /api/v1/capabilities/packs/<packId>?force=false`。
-   - 仅当包声明了非 `null` 的 `config_schema` 时，可通过 `GET/PUT/DELETE /api/v1/capabilities/packs/<packId>/configuration` 读写/重置配置。
-   - 查看或更新界面 `host.*` 授权：`GET/PUT /api/v1/capabilities/packs/<packId>/permissions`。
+4. **Enable / Disable / Upgrade / Uninstall**:
+   - Enable or disable: `PUT /api/v1/capabilities/packs/<packId>/enabled` with JSON body `{"enabled": true|false, "force": false}` (returns `409` when disabling a pack required by another enabled pack).
+   - Upgrade: keep `manifest.id` unchanged, bump the SemVer `version`, and re-run `import` (renaming the ZIP file alone is not an upgrade).
+   - Uninstall: `DELETE /api/v1/capabilities/packs/<packId>?force=false`.
+   - Only when the pack declares a non-`null` `config_schema` can configuration be read, written, or reset via `GET/PUT/DELETE /api/v1/capabilities/packs/<packId>/configuration`.
+   - Inspect or update UI `host.*` permission grants via `GET/PUT /api/v1/capabilities/packs/<packId>/permissions`.
 
-5. **常见本地导入失败排查**：
-   - `CAPABILITY_IMPORT_REJECTED`（409）：清单/校验和/`tron/*.json` 校验失败、导航编码非法或与内置/其他包冲突、专属 Agent 最终编码冲突、头像格式/大小越界。
-   - `CAPABILITY_QUEUE_FULL`（409）：队列已满，先查看 `/api/v1/capabilities/queue`。
-   - `CAPABILITY_PACKAGE_TOO_LARGE`（413）：ZIP 超过 `128 MiB`。
-   - **重要**：未向用户确认前，不要擅自使用 `force=true` 强行停用或卸载被依赖的包。
+5. **Common Local Import Failures**:
+   - `CAPABILITY_IMPORT_REJECTED` (409): manifest, checksum, or `tron/*.json` validation failed; invalid navigation code or collision with built-in/other packs; dedicated agent final code collision; or invalid avatar format/size.
+   - `CAPABILITY_QUEUE_FULL` (409): the queue is full—check `/api/v1/capabilities/queue` first.
+   - `CAPABILITY_PACKAGE_TOO_LARGE` (413): the ZIP exceeds `128 MiB`.
+   - **Important**: Never pass `force=true` to force-disable or uninstall a pack that other packs depend on without asking the user first.
 
-### 方式 C：从 GitHub 仓库直接预览/安装（上线 `tron-market` 前验证）
+### Option C: Preview or Install Directly from GitHub (Pre-`tron-market` Verification)
 
-Tron 能力中心也支持在发布市场前直接检查 GitHub 仓库（`POST /api/v1/capabilities/center/github/inspect`），或通过能力中心刷新索引（`POST /api/v1/capabilities/center/refresh`）拉取已合并到 `tron-market` 的版本。
+The Tron Capabilities Center can also inspect a GitHub repository directly before market publication (`POST /api/v1/capabilities/center/github/inspect`), or refresh the index (`POST /api/v1/capabilities/center/refresh`) to pull versions already merged into `tron-market`.
 
 ---
 
-## 三、上线到 `tron-market` 商店
+## 3. Publish to `tron-market`
 
-完整字段、运行层闸门与 CI 机制见 [tron-market 规范](references/tron-market-schema.md)。
+See the [tron-market schema reference](references/tron-market-schema.md) for full field definitions, runtime-tier gates, and CI mechanics.
 
-### 第 1 步：在你的 GitHub 仓库发布 Release
+### Step 1: Publish a Release in Your GitHub Repository
 
-1. 仓库必须是公开可访问的 GitHub 仓库（例如 `alice/tron-pack-weather`），且至少包含一个**非 draft** 的 GitHub Release（默认只索引正式 release；预发布需显式设置 `includePrereleases: true`）。
-2. 上传构建好的 `.zip` 到 Release Assets（单包 `<= 128 MiB`）。推荐同时上传 `SHA256SUMS`（`sha256sum *.zip > SHA256SUMS`），CI 会校验 GitHub API `digest` 与 `SHA256SUMS` 是否与实际下载字节一致。
-3. 若仓库会在同一个 Release 下发布多个平台包（如 `macos-aarch64` / `windows-x86_64` / `linux-x86_64` / `wsl-x86_64`），建议文件名使用统一前缀（如 `<packId>-<version>.zip`）并在登记 JSON 中配置 `assetNamePrefix`。
+1. The repository must be publicly accessible on GitHub (for example `alice/tron-pack-weather`) and have at least one **non-draft** GitHub Release (only full releases are indexed by default; prereleases require `includePrereleases: true`).
+2. Upload the built `.zip` to Release Assets (`<= 128 MiB` per pack). Uploading `SHA256SUMS` (`sha256sum *.zip > SHA256SUMS`) alongside it is recommended; CI verifies both the GitHub API `digest` and `SHA256SUMS` against the downloaded bytes.
+3. If the same Release ships multiple platform archives (such as `macos-aarch64`, `windows-x86_64`, `linux-x86_64`, `wsl-x86_64`), use a consistent filename prefix (for example `<packId>-<version>.zip`) and configure `assetNamePrefix` in the registry JSON.
 
-### 第 2 步：Fork `PersonAI-Official/tron-market` 并新增 `packs/<packId>.json`
+### Step 2: Fork `PersonAI-Official/tron-market` and Add `packs/<packId>.json`
 
-1. 只新增 `packs/<packId>.json`（文件名必须与 `packId` 完全一致）。
-2. **不要手动编辑 `index.json`**，它由 CI 自动生成。
-3. 第三方提交规则：
-   - `"source"` 必须为 `"third_party"`（`"official"` 仅限 `PersonAI-Official` 组织仓库）。
-   - `packId` 匹配 `^[A-Za-z0-9._-]+$`，不以 `.` 开头，长度 `1..=128`，**不能使用保留前缀 `tron.*` 或 `framework.*`**，且不能与 `tron.harness` 冲突。
-   - `readmeUrl` 若填写，必须以 `https://raw.githubusercontent.com/<owner>/<repo>/` 开头且可正常访问。
-   - 必须填写权威字段 `platform` 与 `runtime`；`platformScope` 与 `platforms` 可省略（CI 会自动派生；若填写则必须与派生值完全一致）。
+1. Only add `packs/<packId>.json` (the filename must match `packId` exactly).
+2. **Do not edit `index.json` manually**; CI generates it automatically.
+3. Third-party submission rules:
+   - `"source"` must be `"third_party"` (`"official"` is restricted to `PersonAI-Official` organization repositories).
+   - `packId` matches `^[A-Za-z0-9._-]+$`, does not start with `.`, has length `1..=128`, **must not use the reserved prefixes `tron.*` or `framework.*`**, and must not collide with `tron.harness`.
+   - If provided, `readmeUrl` must start with `https://raw.githubusercontent.com/<owner>/<repo>/` and be reachable.
+   - The authoritative fields `platform` and `runtime` are required; `platformScope` and `platforms` may be omitted (CI derives them automatically; if supplied, they must match the derived values exactly).
 
-`declarative` / `wasm` 示例：
+Example for `declarative` / `wasm`:
 
 ```json
 {
@@ -136,31 +136,31 @@ Tron 能力中心也支持在发布市场前直接检查 GitHub 仓库（`POST /
 }
 ```
 
-### 第 3 步：本地校验
+### Step 3: Validate Locally
 
-在 `tron-market` 克隆根目录运行：
+From the root of your `tron-market` clone, run:
 
 ```sh
 python3 scripts/validate_packs.py
-# 可选：联网核对上游仓库、readmeUrl、GitHub Release 与 ZIP（建议设置 GITHUB_TOKEN）
+# Optional: verify upstream repo, readmeUrl, GitHub Release, and ZIP online (setting GITHUB_TOKEN is recommended)
 python3 scripts/validate_packs.py --verify-remote
 ```
 
-若只需校验单个新增文件，可将文件名写入临时列表文件后使用 `--packs-dir packs --only-list <list.txt>`（`validate_packs.py` 单 PR 默认最多校验 10 个新条目）。
+To validate only a single new file, write the filename to a temporary list file and pass `--packs-dir packs --only-list <list.txt>` (`validate_packs.py` validates up to 10 new entries per PR by default).
 
-### 第 4 步：提交 PR 并等待门禁与索引同步
+### Step 4: Open a PR and Wait for Gates and Index Sync
 
-1. 提交只包含新增 `packs/<packId>.json` 的 PR，按 `.github/PULL_REQUEST_TEMPLATE.md` 如实勾选清单。
-2. CI 自动执行：
-   - `pr-check.yml`：无特权离线静态 schema 校验。
-   - `pr-gate.yml`：可信 `main` 上拉取 PR 的 `packs/*.json` 数据，联网校验上游仓库、`readmeUrl`、Release `.zip`、内置 `manifest.json`、SHA-256 与运行层闸门（含 native 二进制头扫描）。
-   - `pr-automerge.yml`：maintainer approve 最新提交、检查全绿且 PR 仅包含新增 `packs/*.json` 时自动 squash 合并。**`runtime: "native"` 包永远不会自动合并**，必须在 PR 中说明使用原生层的原因（键鼠/截图/本地沙箱/硬件/GPU 等），由 maintainer 人工确认合并。
-3. 合并后，`build-index.yml` 每 12 小时（或手动 `workflow_dispatch`）重建 `index.json`（URL：`https://raw.githubusercontent.com/PersonAI-Official/tron-market/main/index.json`）。
-4. **后续发版无需再提 PR**：在你的仓库发布新 GitHub Release（保持 `manifest.id` 不变、提升 `version`），`build-index.yml` 会在下次同步时自动收录。
+1. Open a PR that only adds `packs/<packId>.json` and complete the checklist in `.github/PULL_REQUEST_TEMPLATE.md` accurately.
+2. CI runs automatically:
+   - `pr-check.yml`: unprivileged offline static schema validation.
+   - `pr-gate.yml`: runs from trusted `main` to pull the PR's `packs/*.json` data and verify the upstream repository, `readmeUrl`, Release `.zip`, embedded `manifest.json`, SHA-256 checksums, and runtime-tier gate (including native binary header scanning).
+   - `pr-automerge.yml`: automatically squash-merges once a maintainer approves the latest commit, all checks pass, and the PR only adds `packs/*.json`. **`runtime: "native"` packs never auto-merge**—explain why the native tier is required (keyboard/mouse, screenshots, local sandbox, hardware, GPU, etc.) in the PR so a maintainer can review and merge manually.
+3. After merge, `build-index.yml` rebuilds `index.json` every 12 hours (or on manual `workflow_dispatch`) at `https://raw.githubusercontent.com/PersonAI-Official/tron-market/main/index.json`.
+4. **No PR is needed for future releases**: publish a new GitHub Release in your repository (keeping `manifest.id` unchanged and bumping `version`), and `build-index.yml` picks it up on the next sync.
 
 ---
 
-## 四、执行边界与汇报要求
+## 4. Boundaries and Reporting
 
-- 未经用户明确授权，不要代为推送远端仓库、创建公开 GitHub Release、向 `PersonAI-Official/tron-market` 发起 PR，或对本地 Tron 强制停用/卸载（`force=true`）。
-- 汇报时明确区分：**静态校验通过**、**本地导入/启用成功**、**`validate_packs.py --verify-remote` 通过**、**PR 已合并/已进入 `index.json`**，未实际执行的步骤如实标注未验证。
+- Do not push to remote repositories, create public GitHub Releases, open PRs against `PersonAI-Official/tron-market`, or force-disable/uninstall packs locally (`force=true`) without explicit user authorization.
+- In your report, clearly distinguish between **static validation passed**, **local import/enablement succeeded**, **`validate_packs.py --verify-remote` passed**, and **PR merged / indexed in `index.json`**. Explicitly mark any step that was not actually executed as unverified.

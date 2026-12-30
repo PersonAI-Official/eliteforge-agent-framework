@@ -25,7 +25,7 @@ This skill bundles the canonical Tron capability pack project template and gener
 ```sh
 node "<skill-dir>/assets/tron-harness-cap-template/scripts/tron-cap.mjs" create \
   --id com.example.assistant \
-  --name "示例助手" \
+  --name "Example Assistant" \
   --version 0.1.0 \
   --runtime native \
   --category productivity \

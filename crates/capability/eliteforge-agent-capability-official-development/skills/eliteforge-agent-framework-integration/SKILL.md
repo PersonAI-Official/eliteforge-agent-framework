@@ -1,108 +1,108 @@
 ---
 name: eliteforge-agent-framework-integration
-description: 使用 EliteForge Agent Framework 构建 Rust Agent 应用、插件、工具与能力包。新建 Tron 能力包时调用同级技能 eliteforge-agent-capability-pack-development 中的生成器创建完整骨架，再填写业务内容；提供模型、上下文、Skills、MCP、OAuth2 内置引擎、三层能力包（声明式/WASM/原生）、Tron 原生组件插槽、专属 Agent、头像、审批、持久化、流式输出教程，以及 Tron 菜单编码与导航校验。
+description: Build Rust Agent applications, plugins, tools, and capability packs using the EliteForge Agent Framework. When creating a new Tron capability pack, invoke the generator from the sibling eliteforge-agent-capability-pack-development skill to scaffold the complete project before filling in business logic. Covers models, context, Skills, MCP, the built-in OAuth2 engine, three-tier capability packs (declarative/WASM/native), Tron native component slots, pack-owned Agents, avatars, approvals, persistence, streaming tutorials, and Tron menu-code and navigation validation.
 metadata:
   version: 1.9.0
 ---
 
-# EliteForge Agent Framework 使用手册
+# EliteForge Agent Framework Guide
 
-本技能由 Framework 的 `eliteforge.agent-development` 能力包统一维护和分发；更新 Framework 接口时，同步此目录的说明、references 和模板。
+This skill is maintained and distributed by the Framework's `eliteforge.agent-development` capability pack. Whenever Framework interfaces change, keep the prose, references, and templates in this directory in sync.
 
-本技能的 API 基线为携带此技能能力包的 Framework 提交，以宿主 Cargo.lock 锁定版本为准。正文和随附章节包含实现所需的代码，无需先取得 Framework 仓库或阅读 `docs/`。仅在目标项目使用其他版本、接口不匹配或需要修改/核对内部实现时，查阅下方 GitHub 源码仓库（以实际锁定版本或 tag 为准）。
+The API baseline for this skill is the Framework commit that ships this skill's capability pack, as locked in the host's `Cargo.lock`. The body and accompanying chapters contain the code needed for implementation, so you do not need to clone the Framework repository or read `docs/` first. Consult the upstream GitHub repositories below (at the locked commit or tag) only when the target project uses a different version, an interface does not match, or you need to inspect or modify internal implementations.
 
-## 上游源码仓库（GitHub）
+## Upstream Source Repositories (GitHub)
 
-| 仓库 | 地址 | 用途 |
+| Repository | URL | Purpose |
 | --- | --- | --- |
-| `eliteforge-agent-framework` | https://github.com/PersonAI-Official/eliteforge-agent-framework | Framework 运行时、插件、三层能力包 manifest/WASM SDK 与本 `development` 能力包源码 |
-| `Tron-Harness` | https://github.com/PersonAI-Official/Tron-Harness | Tron 宿主实现（`tron/surfaces.json`、`tron/agents.json`、`tron/avatars.json`、`tron/navigation.json` 与能力包生命周期） |
-| `eliteforge-agent-ui` | https://github.com/PersonAI-Official/eliteforge-agent-ui | React/Vue Agent UI 组件包与公共主题变量 |
-| `eliteforge-capability-google` | https://github.com/PersonAI-Official/eliteforge-capability-google | 官方声明式（Tier 2a）MCP + 外部账号能力包参考实现 |
-| `eliteforge-capability-computer-use` | https://github.com/PersonAI-Official/eliteforge-capability-computer-use | 官方原生（Tier 3）能力包参考实现 |
+| `eliteforge-agent-framework` | https://github.com/PersonAI-Official/eliteforge-agent-framework | Framework runtime, plugins, three-tier capability pack manifest/WASM SDK, and this `development` capability pack source |
+| `Tron-Harness` | https://github.com/PersonAI-Official/Tron-Harness | Tron host implementation (`tron/surfaces.json`, `tron/agents.json`, `tron/avatars.json`, `tron/navigation.json`, and capability pack lifecycle) |
+| `eliteforge-agent-ui` | https://github.com/PersonAI-Official/eliteforge-agent-ui | React/Vue Agent UI component package and shared theme variables |
+| `eliteforge-capability-google` | https://github.com/PersonAI-Official/eliteforge-capability-google | Official declarative (Tier 2a) MCP + external account capability pack reference implementation |
+| `eliteforge-capability-computer-use` | https://github.com/PersonAI-Official/eliteforge-capability-computer-use | Official native (Tier 3) capability pack reference implementation |
 
-执行任务时，先读目标项目的 Cargo 清单与装配入口，再按下方教程实现。已有应用沿用其配置、目录和身份体系，不照搬示例的数据和全局作用域。
+When executing a task, read the target project's Cargo manifest and wiring entrypoint first, then follow the relevant tutorial below. For existing applications, preserve their configuration, directory layout, and identity model; do not copy the sample data or global scopes verbatim.
 
-## 新建 Tron 能力包：先生成骨架，再填内容
+## Creating a New Tron Capability Pack: Scaffold First, Then Fill in Logic
 
-内部开发者、外部开发者和 Tron 中的 Agent 均使用本技能。接到新建 Tron 能力包的任务后，执行以下流程；修改已有包时沿用原项目，不重新生成。
+Internal developers, external developers, and Agents running inside Tron all use this skill. When tasked with creating a new Tron capability pack, follow this workflow. When modifying an existing pack, work inside the existing project and do not regenerate it.
 
-1. 从任务确定包 ID、名称、版本和输出目录；缺少业务需求时先澄清。检查 Node.js 22+ 是否可用。
-2. 以 `eliteforge-agent-capability-pack-development` 技能所在目录替换下方 `<pack-skill-dir>`（即与本技能目录同级的 `../eliteforge-agent-capability-pack-development`），用命令工具执行生成器。无需先读取全部模板文件或逐个编写基础文件。
+1. Determine the pack ID, name, version, and output directory from the task; clarify missing business requirements first. Verify that Node.js 22+ is available.
+2. Replace `<pack-skill-dir>` below with the directory of the sibling `eliteforge-agent-capability-pack-development` skill (`../eliteforge-agent-capability-pack-development` relative to this skill directory) and run the generator via command tool. You do not need to read every template file or hand-write base files one by one.
 
    ```sh
-   node "<pack-skill-dir>/assets/tron-harness-cap-template/scripts/tron-cap.mjs" create --id com.example.assistant --name "示例助手" --version 0.1.0 --runtime native --out "<用户工作目录>/example-assistant"
+   node "<pack-skill-dir>/assets/tron-harness-cap-template/scripts/tron-cap.mjs" create --id com.example.assistant --name "Example Assistant" --version 0.1.0 --runtime native --out "<user-workspace>/example-assistant"
    ```
 
-   支持 `--runtime native|wasm|declarative`（默认 `native` Tier 3 原生包）、`--category <分类>`、`--with-agent`（生成 `tron/agents.json`）与 `--with-avatars`（生成 `tron/avatars.json` 与 `avatars/default.svg`）。
+   Supported flags include `--runtime native|wasm|declarative` (default: `native` Tier 3 native pack), `--category <category>`, `--with-agent` (generates `tron/agents.json`), and `--with-avatars` (generates `tron/avatars.json` and `avatars/default.svg`).
 
-3. 生成器一次建立 `skills/`、`ui/`、`tron/`、`mcp/`、`resources/`、`scripts/` 及对应运行层目录（`native/` 或 `wasm-src/`），以及清单、Makefile 和开发说明。不再生成旧的 `tron/pages.json`，不覆盖已有目录。若生成器文件缺失，说明技能资源不完整并修复分发，不能悄悄改成让模型重写模板。
-4. 读取生成项目的 `AGENTS.md`、`README.md` 和需求相关文件，填写业务工具、插槽界面、技能、导航、MCP 配置和资源。根据实际贡献调整清单，保留完整目录结构。示例 echo 工具与概览插槽仅是骨架，不代表任务完成。
-5. 按项目命令执行 `make install`、`make lint`、`make build`；原生构建另需 Rust 2024 工具链。核对业务行为与最终 ZIP，说明未验证的安装或外部服务环节。是否写测试遵循用户要求。
+3. In one step, the generator creates `skills/`, `ui/`, `tron/`, `mcp/`, `resources/`, `scripts/`, and the runtime directory (`native/` or `wasm-src/`), along with the manifest, `Makefile`, and development docs. It no longer generates legacy `tron/pages.json` and does not overwrite existing directories. If generator files are missing, report that the skill assets are incomplete and fix the distribution rather than silently asking the model to rewrite the template.
+4. Read the generated project's `AGENTS.md`, `README.md`, and requirement-relevant files, then fill in business tools, slot UIs, skills, navigation, MCP config, and resources. Update the manifest to match actual contributions while keeping the complete directory structure. The sample echo tool and overview slot are only scaffolding and do not complete the task.
+5. Run `make install`, `make lint`, and `make build` per the project commands; native builds also require a Rust 2024 toolchain. Verify business behavior and the final ZIP, and explicitly call out any unverified installation or external service steps. Follow the user's preference on writing tests.
 
 ```mermaid
 flowchart LR
-    A[能力需求] --> B[本技能]
-    B --> C[执行生成器]
-    C --> D[完整项目骨架]
-    D --> E[Agent 填写业务内容]
-    E --> F[校验与构建]
+    A[Capability Requirements] --> B[This Skill]
+    B --> C[Run Generator]
+    C --> D[Complete Project Scaffold]
+    D --> E[Agent Fills Business Logic]
+    E --> F[Validate and Build]
 ```
 
-模板与打包契约见[能力包约定](../eliteforge-agent-capability-pack-development/assets/tron-harness-cap-template/docs/pack-contract.md)。只按需读取；普通 Framework 应用仍使用下方入门程序或订单助手模板。
+See [Pack Contract](../eliteforge-agent-capability-pack-development/assets/tron-harness-cap-template/docs/pack-contract.md) for template and packaging details; read it only when needed. For ordinary Framework applications, continue using the starter program or order-assistant template below.
 
-## 1.8.0 新增能力入口
+## What's New in 1.8.0
 
-- **Tron 原生组件插槽**：`tron/surfaces.json`（version 1）声明 11 个标准插槽，`ui/client.js` 是单个 ES module，`export function apply(ctx)` 后通过 `ctx.slots.register(surfaceId, Component)` 注册组件；React 复用宿主 `window.__TRON_UI_RUNTIME__.React`，不打包第二份。支持 `ctx.api.request/stream`、SSE 订阅、`ctx.chat.*`、`context.setPageContext`、`onDispose`；可选整页 `iframe` 沙箱（允许无 `action` 的普通 `<form>`）。详见[Tron 原生插槽与能力包界面声明](references/tron-surfaces.md)。
-- **能力包专属内部 Agent**：可选 `tron/agents.json`（最多 8 个、`code` 规则 `^[a-z0-9_-]{1,32}$`、最终编码 `pack-<sanitized-packId>-<code>`，包 ID 中的 `.` 等字符替换为 `-`）；不要手写最终编码，从 `ctx.packAgents[].code` 读取实际值。`isolatePackCapabilities` 默认 `true`，本包工具与技能不自动进入其他通用 Agent。详见[Tron 原生插槽与能力包界面声明](references/tron-surfaces.md#4-可选-tronagentsjson)。
-- **能力包可选智能体头像**：可选 `tron/avatars.json`（最多 64 个、`id` 规则 `^[a-z0-9][a-z0-9_-]{0,31}$`、持久化 ID 为 `pack:<packId>/<id>`、`file` 支持 png/jpg/jpeg/gif/webp/svg/ico 且 ≤ 2 MiB，`tron/avatars.json` 与图片文件均须列入 `manifest.resources`）。详见[Tron 原生插槽与能力包界面声明](references/tron-surfaces.md#5-可选-tronavatarsjson)。
-- **权限语法**：`manifest.permissions` 与 `surfaces.json.permissions` 由 crate 根 `validate_permission_entry` 统一校验（非空、≤128 字节、无空白/控制字符与 `*` 通配符；`wasm::validate_permission_entry` 旧路径已移除）。WASM 权限：`http.request`、`http.host:<bare-host>`、`variable.use:<key>`、`external_account.list` / `external_account.acquire`、`storage.read` / `storage.write`、`log.write`；界面标准权限：`tools.call`、`backend.call`、`agent.read`；宿主 RPC 权限（manifest 精确声明）：`tools.list`、`tools.invoke`、`agent.spawn_child`、`thread.create` / `thread.wait` / `thread.close`、`context.identity`、`estimator.message`、`model.invoke`、`conversation.snapshot` / `conversation.append`、`extension.invoke`、`output`、`interaction.publish` / `interaction.get`、`state.load` / `state.create` / `state.claim` / `state.commit` / `state.release` / `state.renew`。合法 `host.<segment>(.<segment>)*`（段仅小写 ASCII 字母、数字、`_`、`-`）为开放扩展命名空间，`host.*` 可随时在能力包详情页授权/撤销；已知命名空间中的未知条目或拼写错误会被拒绝，未知命名空间仍按兼容性接受。`runtime: wasm` 的 manifest 若声明 `implementations` 会在 `validate()` 阶段被拒绝。
-- **宿主侧能力插槽原语**：`CapabilityInstanceDirectory::from_services(&ServiceRegistry)` / `find_by_pack_id(&str)`、`CapabilityInstanceService::find_by_pack_id(&str)`、`invoke_tool_for_host(...)`（位于 crate 根与 `wasm::`，与 `BackendInstance::wasm_call_tool` 共用入口，复刻 fuel/epoch/内存/HttpGuardPolicy 沙箱；可用 `wasm::set_wasm_log_sink` 或 `RunContext.extensions` 覆盖单次运行日志 sink）、`PageSession::new_for_pack(instance, PageDescriptor, PageContext, grants, host)`（默认 `PageSessionOptions::for_descriptor`：空 `topics` → `AnyNonEmpty`，非空 → `DeclaredOnly`；`new_for_pack_with_options` 接受 `PageSessionOptions { topic_policy: TopicPolicy::{DeclaredOnly, AnyNonEmpty, Custom(...)}}`）。详见[三层能力包](references/capability-tiers.md#6-宿主侧能力插槽原语)。
+- **Tron native component slots**: `tron/surfaces.json` (version 1) declares 11 standard slots. `ui/client.js` is a single ES module that exports `apply(ctx)` and registers components via `ctx.slots.register(surfaceId, Component)`. React is reused from the host's `window.__TRON_UI_RUNTIME__.React`; do not bundle a second copy. Supports `ctx.api.request/stream`, SSE subscriptions, `ctx.chat.*`, `context.setPageContext`, `onDispose`, and optional full-page `iframe` sandboxes (which allow plain `<form>` elements without `action`). See [Tron Native Slots and Capability Pack UI Declarations](references/tron-surfaces.md).
+- **Pack-owned internal Agents**: Optional `tron/agents.json` (up to 8 Agents; `code` matches `^[a-z0-9_-]{1,32}$`; final code is `pack-<sanitized-packId>-<code>`, replacing characters such as `.` in the pack ID with `-`). Do not hardcode the final code; read the actual value from `ctx.packAgents[].code`. `isolatePackCapabilities` defaults to `true`, so the pack's tools and skills are not automatically injected into other general-purpose Agents. See [Tron Native Slots and Capability Pack UI Declarations](references/tron-surfaces.md#4-optional-tronagentsjson).
+- **Pack-contributed optional Agent avatars**: Optional `tron/avatars.json` (up to 64 avatars; `id` matches `^[a-z0-9][a-z0-9_-]{0,31}$`; persisted ID is `pack:<packId>/<id>`; `file` supports png/jpg/jpeg/gif/webp/svg/ico up to 2 MiB; both `tron/avatars.json` and the image files must be listed in `manifest.resources`). See [Tron Native Slots and Capability Pack UI Declarations](references/tron-surfaces.md#5-optional-tronavatarsjson).
+- **Permission syntax**: `manifest.permissions` and `surfaces.json.permissions` are validated uniformly by crate-root `validate_permission_entry` (non-empty, ≤128 bytes, no whitespace, control characters, or `*` wildcards; the legacy `wasm::validate_permission_entry` path has been removed). WASM permissions: `http.request`, `http.host:<bare-host>`, `variable.use:<key>`, `external_account.list` / `external_account.acquire`, `storage.read` / `storage.write`, `log.write`. Standard UI permissions: `tools.call`, `backend.call`, `agent.read`. Host RPC permissions (exact declarations in manifest): `tools.list`, `tools.invoke`, `agent.spawn_child`, `thread.create` / `thread.wait` / `thread.close`, `context.identity`, `estimator.message`, `model.invoke`, `conversation.snapshot` / `conversation.append`, `extension.invoke`, `output`, `interaction.publish` / `interaction.get`, `state.load` / `state.create` / `state.claim` / `state.commit` / `state.release` / `state.renew`. Valid `host.<segment>(.<segment>)*` (segments contain only lowercase ASCII letters, digits, `_`, and `-`) is an open extension namespace; `host.*` permissions can be granted or revoked at any time on the capability pack details page. Unknown entries or typos inside known namespaces are rejected, while unknown namespaces remain accepted for compatibility. A `runtime: wasm` manifest declaring `implementations` is rejected during `validate()`.
+- **Host-side capability slot primitives**: `CapabilityInstanceDirectory::from_services(&ServiceRegistry)` / `find_by_pack_id(&str)`, `CapabilityInstanceService::find_by_pack_id(&str)`, `invoke_tool_for_host(...)` (at crate root and under `wasm::`, sharing the entrypoint with `BackendInstance::wasm_call_tool` to mirror fuel/epoch/memory/`HttpGuardPolicy` sandboxing; override the per-run log sink via `wasm::set_wasm_log_sink` or `RunContext.extensions`), and `PageSession::new_for_pack(instance, PageDescriptor, PageContext, grants, host)` (defaults to `PageSessionOptions::for_descriptor`: empty `topics` → `AnyNonEmpty`, non-empty → `DeclaredOnly`; `new_for_pack_with_options` accepts `PageSessionOptions { topic_policy: TopicPolicy::{DeclaredOnly, AnyNonEmpty, Custom(...)}}`). See [Three-Tier Capability Packs](references/capability-tiers.md#6-host-side-capability-slot-primitives).
 
-## 1.7.0 新增能力入口
+## What's New in 1.7.0
 
-- **OAuth2 默认引擎**：Framework 内置 `eliteforge-agent-official-plugin-oauth2`（`OAuth2DefaultPlugin`，ID `framework.oauth2.default`），`LocalFirstCapabilityPack` 默认装配；提供 RFC 9728 / RFC 8414 / OIDC 发现、CIMD / DCR / preconfigured 客户端选择与 RFC 8707 `resource`。详见[外部账号与 OAuth2 引擎](references/extensions.md#7-外部账号与-oauth2-引擎)。
-- **三层 capability manifest**：`platform` / `runtime`（`declarative` / `wasm` / `native`）与 `BackendEntrypoint::{Native, Wasm}`；Tier 2a 纯声明、Tier 2b WASI Preview 2（`wasm32-wasip2` + `wasm-runtime` feature）、Tier 3 原生。旧 manifest 仍合法。详见[三层能力包、声明式 HTTP 与 MCP 声明](references/capability-tiers.md)。
-- **声明式 HTTP 工具**：manifest 顶层 `http_tools` 由 `HttpDeclarationFactoryPlugin` 物化为进程内工具（`LocalFirstCapabilityPack` 默认装配 `http_tools_pack()`），模型不能选择目标主机。
-- **MCP 新配置**：`McpConfig` 的 `auth_provider` / `elicitation` / `headless` + `fallback_url` / `skills_enabled` / `mrtr_mode`；`McpHttpAuthProvider`、`McpElicitationHandler`、`McpSkillProvider` 与 `RunSkillProviders` 运行级技能注入。manifest 的 `mcp[].auth / fallback_url / elicitation / skills` 说明见[三层能力包](references/capability-tiers.md#4-mcp-声明的新字段)，装配细节见[官方工具与技能](references/tools.md#3-接入-mcp)。
+- **Default OAuth2 engine**: The Framework bundles `eliteforge-agent-official-plugin-oauth2` (`OAuth2DefaultPlugin`, ID `framework.oauth2.default`), wired by default in `LocalFirstCapabilityPack`. It provides RFC 9728 / RFC 8414 / OIDC discovery, CIMD / DCR / preconfigured client selection, and RFC 8707 `resource`. See [External Accounts and OAuth2 Engine](references/extensions.md#7-external-accounts-and-oauth2-engine).
+- **Three-tier capability manifests**: `platform` / `runtime` (`declarative` / `wasm` / `native`) and `BackendEntrypoint::{Native, Wasm}`: Tier 2a declarative-only, Tier 2b WASI Preview 2 (`wasm32-wasip2` + `wasm-runtime` feature), and Tier 3 native. Legacy manifests remain valid. See [Three-Tier Capability Packs, Declarative HTTP, and MCP Declarations](references/capability-tiers.md).
+- **Declarative HTTP tools**: Top-level `http_tools` in the manifest are materialized into in-process tools by `HttpDeclarationFactoryPlugin` (`LocalFirstCapabilityPack` includes `http_tools_pack()` by default). The model cannot choose the target host.
+- **New MCP configuration**: `McpConfig` adds `auth_provider` / `elicitation` / `headless` + `fallback_url` / `skills_enabled` / `mrtr_mode`, along with `McpHttpAuthProvider`, `McpElicitationHandler`, `McpSkillProvider`, and run-scoped skill injection via `RunSkillProviders`. For manifest `mcp[].auth / fallback_url / elicitation / skills`, see [Three-Tier Capability Packs](references/capability-tiers.md#4-new-fields-in-mcp-declarations); for wiring details, see [Official Tools and Skills](references/tools.md#3-integrating-mcp).
 
-## Tron 能力包菜单编码（强制）
+## Tron Capability Pack Menu Codes (Mandatory)
 
-为 Tron 创建、修改、打包或发布带菜单的能力包时，必须先读取[Tron 导航契约](references/tron-navigation.md)，并遵守以下规则；这些是 Tron 宿主约束，不是所有 Framework 宿主的通用限制。
+Before creating, modifying, packaging, or publishing a capability pack with menus for Tron, you must read [Tron Navigation Contract](references/tron-navigation.md) and follow these rules. These are Tron host constraints, not universal constraints across all Framework hosts.
 
-- `tron/navigation.json` 的 `domains[].code`、`menus[].code` 必须原样匹配 `^[A-Z0-9_]{1,64}$`：仅 ASCII 大写字母、数字和下划线，长度 1–64。禁止小写、点、连字符、空白、中文及其他符号；不能依赖导入时自动 trim 或转大写。
-- `layouts` 的键必须精确引用本包声明的领域编码，`menuCode` 必须精确引用本包声明的菜单编码；非空 `parentMenuCode` 必须引用同一布局中的 `Group` 菜单。修改编码时必须同步全部引用。
-- 领域编码和菜单编码分别在各自全局空间内唯一；不能覆盖内置、用户自建或其他包的同类编码。生成时使用稳定的包专属大写下划线前缀，包内也不得重复。正常升级保持编码稳定，不把版本号加入编码。
-- 不混淆包 ID、菜单编码与页面 ID：包 `example.page-demo` 的菜单可为 `EXAMPLE_PAGE_DEMO_OVERVIEW`，`PackPage.pageCode` 则填写本包 `tron/surfaces.json` 中某个 `page` 插槽 surface 的 `id`（如 `overview`），不得改成菜单编码、URL 或手工拼上包 ID。旧的 `tron/pages.json` 已不再解析。
-- 打包、上传或声称可安装前，必须核对最终 ZIP 中的编码、引用、资源声明与宿主校验结果。仅 JSON 可解析或 Framework 通用 ZIP 校验通过，不代表 Tron 菜单可安装。失败时先修复，不能通过删除菜单或改包 ID 绕过问题；未执行实际导入/升级时明确说明未验证。
+- `domains[].code` and `menus[].code` in `tron/navigation.json` must match `^[A-Z0-9_]{1,64}$` verbatim: ASCII uppercase letters, digits, and underscores only, length 1–64. No lowercase letters, dots, hyphens, whitespace, Chinese characters, or other symbols. Do not rely on import-time trimming or uppercasing.
+- `layouts` keys must reference domain codes declared by this pack verbatim, and `menuCode` must reference menu codes declared by this pack verbatim. A non-empty `parentMenuCode` must reference a `Group` menu in the same layout. Update all references whenever a code changes.
+- Domain codes and menu codes are each globally unique in their own namespace; they cannot override built-in, user-created, or other packs' codes. Use a stable pack-specific uppercase-underscore prefix during generation, and keep codes unique within the pack. Keep codes stable across normal upgrades; do not embed version numbers in codes.
+- Do not confuse pack ID, menu code, and page ID: for pack `example.page-demo`, the menu code may be `EXAMPLE_PAGE_DEMO_OVERVIEW`, while `PackPage.pageCode` must be the `id` of a `page`-slot surface in this pack's `tron/surfaces.json` (such as `overview`). Do not substitute a menu code, URL, or manually prefixed pack ID. Legacy `tron/pages.json` is no longer parsed.
+- Before packaging, uploading, or claiming a pack is installable, verify the codes, references, resource declarations, and host validation results inside the final ZIP. Passing JSON parsing or generic Framework ZIP validation alone does not prove Tron menus are installable. Fix failures instead of deleting menus or changing the pack ID as a workaround. If you have not run a real import/upgrade, state explicitly that it is unverified.
 
-## 1. 五个核心对象
+## 1. Five Core Objects
 
-| 对象 | 用途 | 创建时机 |
+| Object | Purpose | Created When |
 | --- | --- | --- |
-| `Framework` | 持有已安装插件资源并管理 Agent 运行时 | 应用启动，按隔离范围创建 |
-| `Plugin` | 注册服务，管理初始化和关闭 | 加入 `FrameworkBuilder` |
-| `CapabilityPack` | 组合插件、声明式实现和 Skills | 加入 `FrameworkBuilder` |
-| `Agent` | 选择已安装的模型、工具、上下文 | 创建角色或配置不同权限时 |
-| `RunRequest` | 在某个会话下发起一轮执行 | 每次提交输入时 |
+| `Framework` | Holds installed plugin resources and manages the Agent runtime | Application startup, once per isolation scope |
+| `Plugin` | Registers services and manages initialization and shutdown | Added to `FrameworkBuilder` |
+| `CapabilityPack` | Combines plugins, declarative implementations, and Skills | Added to `FrameworkBuilder` |
+| `Agent` | Selects installed models, tools, and context | Creating a role or configuring distinct permissions |
+| `RunRequest` | Starts one execution turn within a session | Each time input is submitted |
 
 ```mermaid
 flowchart LR
     P[Plugin / CapabilityPack] --> B[FrameworkBuilder]
-    B --> F[Framework：共享资源]
-    F --> A[AgentSelection：选择能力]
+    B --> F["Framework: Shared Resources"]
+    F --> A["AgentSelection: Choose Capabilities"]
     A --> G[Agent]
-    G --> R[RunRequest：session_id + input]
-    R --> O[RunResult / 事件流 / 等待交互]
+    G --> R["RunRequest: session_id + input"]
+    R --> O["RunResult / Event Stream / Awaiting Interaction"]
 ```
 
-安装提供候选，选择决定 Agent 能用什么。默认 Agent 没有工具、技能和额外上下文。`agent.close()` 关闭单个 Agent；应用退出时调用 `framework.close().await` 释放共享资源。
+Installation provides candidates; selection determines what an Agent may use. By default an Agent has no tools, skills, or extra context. Call `agent.close()` to close an individual Agent, and `framework.close().await` on shutdown to release shared resources.
 
-## 2. 第一个能对话的 Agent
+## 2. Your First Conversational Agent
 
-准备支持 edition 2024 的 Rust 工具链，以及一个 OpenAI Chat Completions 兼容服务的端点、模型名和凭据。其他协议见[模型接入](references/models.md)。
+Prepare a Rust toolchain supporting edition 2024, plus an endpoint, model name, and credentials for an OpenAI Chat Completions-compatible service. For other protocols, see [Model Integration](references/models.md).
 
-以下示例假定项目与包含 Local First 的 `eliteforge-agent-framework` 仓库同级。新项目 `Cargo.toml`：
+The example below assumes your project is a sibling of the `eliteforge-agent-framework` repository containing Local First. New project `Cargo.toml`:
 
 ```toml
 [package]
@@ -116,7 +116,7 @@ eliteforge-agent-capability-official-local-first = { path = "../eliteforge-agent
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-`src/main.rs` 完整内容：
+Complete `src/main.rs`:
 
 ```rust
 use eliteforge_agent_framework::{AgentSelection, FrameworkBuilder, RunRequest};
@@ -151,67 +151,67 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build().await?;
     let outcome = async {
         let agent = framework.agent(AgentSelection::default()).build().await?;
-        agent.run(RunRequest::new("chat-1", "用中文介绍你的用途")).await
+        agent.run(RunRequest::new("chat-1", "Introduce what you can do")).await
     }.await;
-    // 创建 Agent 或运行失败时，也要执行关闭路径。
+    // Always run shutdown even if Agent creation or execution fails.
     let shutdown = framework.close().await;
     let result = outcome?;
     if !shutdown.is_success() {
-        return Err(format!("关闭失败：{shutdown:?}").into());
+        return Err(format!("Shutdown failed: {shutdown:?}").into());
     }
-    println!("状态：{:?}\n{}", result.status, result.output);
+    println!("Status: {:?}\n{}", result.status, result.output);
     Ok(())
 }
 ```
 
-通过用户的配置或秘密管理方式设置下方三个环境变量，再执行 `cargo run`。`ENDPOINT` 是服务根地址，例如服务商给出的 `/v1/` 地址，不是完整 `/chat/completions` URL；`MODEL` 填实际型号。程序会请求真实模型、打印结果，在 `agent-data/` 保存状态和工件。
+Set the three environment variables below through the user's config or secret manager, then run `cargo run`. `ENDPOINT` is the service root URL (such as the `/v1/` base URL provided by the vendor), not the full `/chat/completions` URL. `MODEL` is the actual model identifier. The program calls a live model, prints the result, and persists state and artifacts under `agent-data/`.
 
-下一次输入沿用 `chat-1` 就能延续会话；换 `session_id` 会使用另一份历史。服务端复用 Framework 和 Agent，不要每个 HTTP 请求都重新安装插件。
+Reusing `chat-1` on subsequent inputs continues the session; changing `session_id` starts a separate history. Servers should reuse `Framework` and `Agent` instances rather than reinstalling plugins per HTTP request.
 
-## 3. 从对话到业务操作
+## 3. From Chat to Business Actions
 
-要让模型查询订单，使用随技能分发的[订单助手模板](assets/order-agent/Cargo.toml)。目录含完整 `Cargo.toml`、`src/main.rs`、`src/orders.rs`，可以复制为新项目，也可以合入现有应用。
+To let the model query orders, use the bundled [Order Assistant Template](assets/order-agent/Cargo.toml). The directory contains complete `Cargo.toml`, `src/main.rs`, and `src/orders.rs` files that you can copy as a new project or merge into an existing app.
 
-模板包含真实模型配置、声明式能力包、查询工具、系统指令、Agent 选择和关闭路径。演示订单为 `A100 → 已发货`；把 `orders.rs` 中的内存查询替换成宿主已授权的订单服务。逐步讲解见[扩展开发](references/extensions.md)。
+The template includes real model configuration, a declarative capability pack, a query tool, system instructions, Agent selection, and a shutdown path. The demo order is `A100 → Shipped`; replace the in-memory lookup in `orders.rs` with your host's authorized order service. See [Extensions Development](references/extensions.md) for a step-by-step walkthrough.
 
-创建或扩展独立、可复用的 Framework 能力包 crate，或设计 pack ID、配置类型、声明式能力与内置 Skills 时，使用 `eliteforge-agent-capability-pack-development` 技能。下面的内容仍是应用内能力包的最小示例。
+To create or extend a standalone, reusable Framework capability pack crate, or design pack IDs, configuration types, declarative capabilities, and built-in Skills, use the `eliteforge-agent-capability-pack-development` skill. The table below links to minimal in-app capability pack and reference chapters.
 
-| 要实现什么 | 教程 | 章内内容 |
+| Goal | Guide | Topics Covered |
 | --- | --- | --- |
-| 多 Agent、装配和权限选择 | [装配与配置](references/integration.md) | 默认项、选择字段、共享范围、重配置 |
-| 模型端点、多连接、Embedding、自定义模型 | [模型接入](references/models.md) | 配置、ModelRef、策略、直接调用 |
-| 自定义工具、插件、业务能力包、外部账号与 OAuth2 | [扩展开发](references/extensions.md) | 订单实现、宏、配置、服务与生命周期、默认 OAuth2 引擎、发现 API、`host.external_account.*` |
-| 三层能力包、WASM SDK、`http_tools`、MCP 声明 | [三层能力包与声明](references/capability-tiers.md) | `platform`/`runtime` 校验、Wasm 沙箱与权限、声明式 HTTP、MCP auth/elicitation/skills |
-| Tron 原生组件插槽、iframe、专属 Agent、头像 | [Tron 原生插槽与能力包界面声明](references/tron-surfaces.md) | `tron/surfaces.json` 11 个插槽、`ui/client.js` 的 `apply(ctx)`、`window.__TRON_UI_RUNTIME__`、`ctx.api`、`tron/agents.json`、`tron/avatars.json` |
-| 文件/命令、MCP、Skills、Web/Media | [官方工具与技能](references/tools.md) | 启用代码、MCP 认证/Elicitation/Skills、Provider ID、调用参数 |
-| 系统指令、RAG、历史预算、记忆 | [上下文与存储](references/context.md) | Contributor、布局、SQLite、记忆接法 |
-| SSE、取消、问答审批、恢复 | [运行与交互](references/runtime.md) | 请求处理、状态流转、恢复与排错 |
-| Workflow/DAG、协作、PersonAI、动态包 | [进阶能力](references/capabilities.md) | 接入步骤、API、输入输出、宿主职责 |
-| 国际化、错误提示和模型工具说明 | [国际化契约](references/internationalization.md) | locale 传递、稳定 key、模型侧说明资源、日志边界 |
+| Multi-Agent setup, wiring, and permission selection | [Integration and Configuration](references/integration.md) | Defaults, selection fields, sharing scopes, reconfiguration |
+| Model endpoints, multi-connections, embeddings, custom models | [Model Integration](references/models.md) | Config, `ModelRef`, policies, direct invocation |
+| Custom tools, plugins, business packs, external accounts, OAuth2 | [Extensions Development](references/extensions.md) | Order implementation, macros, config, services and lifecycle, default OAuth2 engine, discovery APIs, `host.external_account.*` |
+| Three-tier capability packs, WASM SDK, `http_tools`, MCP declarations | [Three-Tier Capability Packs and Declarations](references/capability-tiers.md) | `platform`/`runtime` validation, WASM sandbox and permissions, declarative HTTP, MCP auth/elicitation/skills |
+| Tron native component slots, iframes, pack Agents, avatars | [Tron Native Slots and Capability Pack UI Declarations](references/tron-surfaces.md) | 11 `tron/surfaces.json` slots, `ui/client.js` `apply(ctx)`, `window.__TRON_UI_RUNTIME__`, `ctx.api`, `tron/agents.json`, `tron/avatars.json` |
+| Files/commands, MCP, Skills, Web/Media | [Official Tools and Skills](references/tools.md) | Enablement code, MCP auth/elicitation/skills, provider IDs, call parameters |
+| System instructions, RAG, history budgets, memory | [Context and Storage](references/context.md) | Contributors, layout, SQLite, memory wiring |
+| SSE, cancellation, Q&A/approvals, resumption | [Runtime and Interaction](references/runtime.md) | Request handling, state transitions, recovery and troubleshooting |
+| Workflow/DAG, collaboration, PersonAI, dynamic packs | [Advanced Capabilities](references/capabilities.md) | Integration steps, APIs, inputs/outputs, host responsibilities |
+| Internationalization, error messages, and model-facing tool descriptions | [Internationalization Contract](references/internationalization.md) | Locale propagation, stable keys, model-side description resources, log boundaries |
 
-按任务读取相关章节即可。章节是技能内的完整教程；代码片段会说明所需依赖和已有变量，标有文件名的完整文件可直接复制。
+Read only the chapters relevant to your task. Each chapter is a self-contained tutorial inside this skill; code snippets state required dependencies and existing variables, and full files labeled with filenames can be copied directly.
 
-## 4. 编写应用时的规则
+## 4. Rules for Writing Applications
 
-- Framework crate 使用同一 checkout 或同一已包含 Local First 的 Git 提交；内部 path 依赖由 Cargo 在同一 checkout 解析。业务 crate 可以使用本项目的 path 依赖。
-- 替换官方包中的模型或存储用 `.model(...)` / `.storage(...)`；重复安装同 ID 插件或第二套唯一存储会失败。
-- `LocalFirstCapabilityPack` 已默认包含 `OAuth2DefaultPlugin`（`framework.oauth2.default`）以及 MCP / HTTP 声明工厂；自行 `FrameworkBuilder` 装配时按需显式 `.plugin(...)`，不要与默认组合重复安装同 ID 插件。可用 `.without_oauth2()` 去掉内置 OAuth2 引擎。
-- `tool_providers` 填插件 ID，`tools` 填工具内部 ID，`skills` 填技能名，`context_sources` 填来源插件 ID。`call_name` 是模型调用名，不能替代内部 ID。
-- 宿主从已认证身份绑定会话、工作目录、数据范围和凭据。模型参数不能授予新权限；文件目录限制和工具审批不是 OS 沙箱。
-- `AwaitingInput` 表示正常等待问答或审批，不暂停所属目标。恢复沿用保存的 run/interaction，不重新执行原始请求；用户主动暂停的目标不因提交答案而重新激活。结果不明的写操作先核对外部状态。
-- 无人值守运行由宿主向 `RunRequest.extensions` 插入 `NonInteractive`。子运行自动继承；新审批直接拒绝，工具输入请求变为工具错误，sudo 缺少密码时终止对应命令，不请求用户输入。此限制不扩大权限，也不代答已有交互；宿主仍应隐藏提问和交互式界面工具，并提供自主决策指令。
-- 完成后运行目标项目已有编译检查。真实模型、外部服务调用遵循任务授权；编译通过不能证明供应商运行兼容。是否写测试遵循用户要求。
+- Use the same checkout (or the same Git commit that includes Local First) for Framework crates; Cargo resolves internal path dependencies within that checkout. Business crates may use path dependencies into your own project.
+- Override models or storage in official packs with `.model(...)` / `.storage(...)`; installing a duplicate plugin with the same ID or a second unique storage fails.
+- `LocalFirstCapabilityPack` already includes `OAuth2DefaultPlugin` (`framework.oauth2.default`) plus the MCP and HTTP declaration factories. When assembling `FrameworkBuilder` manually, call `.plugin(...)` explicitly as needed and avoid duplicating plugin IDs already in the default bundle. Use `.without_oauth2()` to omit the built-in OAuth2 engine.
+- Put plugin IDs in `tool_providers`, internal tool IDs in `tools`, skill names in `skills`, and source plugin IDs in `context_sources`. `call_name` is the model invocation name and cannot substitute for an internal ID.
+- The host binds session, working directory, data scope, and credentials from the authenticated identity. Model parameters cannot grant new permissions; file-directory restrictions and tool approvals are not an OS sandbox.
+- `AwaitingInput` means normal waiting for Q&A or approval and does not pause the parent goal. Resume using the saved run/interaction without re-executing the original request; goals explicitly paused by the user are not reactivated by submitting an answer. Verify external state before retrying write operations with uncertain outcomes.
+- For unattended runs, the host inserts `NonInteractive` into `RunRequest.extensions`. Child runs inherit it automatically: new approvals are immediately denied, tool input requests become tool errors, and missing `sudo` passwords terminate the corresponding command instead of prompting the user. This restriction does not expand permissions or answer existing interactions; the host should still hide question and interactive UI tools and supply autonomous decision instructions.
+- After finishing, run the target project's existing build checks. Real model and external service calls require task authorization; passing compilation does not prove live provider compatibility. Follow the user's preference on writing tests.
 
 ## Environment Variables
 
-以下变量用于入门程序和订单模板；Tron 骨架生成命令不需要这些变量。合入现有应用时可改用宿主配置对象。
+The variables below are used by the starter program and the order template; the Tron scaffold generator does not require them. When merging into an existing app, you may use the host's config object instead.
 
-- `ELITEFORGE_SKILL_AGENT_FRAMEWORK_MODEL` [required] 服务实际提供的 Chat 模型 ID。
-- `ELITEFORGE_SKILL_AGENT_FRAMEWORK_ENDPOINT` [required] 模型协议基础 URL，包含服务所需的版本前缀。
-- `ELITEFORGE_SKILL_AGENT_FRAMEWORK_API_KEY` [required] 模型服务凭据；从秘密管理或环境读取，不写入代码或日志。
+- `ELITEFORGE_SKILL_AGENT_FRAMEWORK_MODEL` [required] Chat model ID actually served by the provider.
+- `ELITEFORGE_SKILL_AGENT_FRAMEWORK_ENDPOINT` [required] Base protocol URL for the model service, including any required version prefix.
+- `ELITEFORGE_SKILL_AGENT_FRAMEWORK_API_KEY` [required] Model service credential; read from a secret manager or environment, never hardcoded or logged.
 
 ## Output Path
 
-依次采用：用户指定的项目与文件 → 当前项目已有 Cargo 清单、配置入口和 Agent 装配模块。需要新项目时才复制 `assets/order-agent/`；目录参数视为项目根，不覆盖已有同名文件。现有项目按其模块布局合入示例，不修改 Cargo 依赖缓存。
+Follow this precedence: user-specified project and files → the current project's existing Cargo manifest, config entrypoint, and Agent wiring module. Copy `assets/order-agent/` only when a new project is needed; treat the directory argument as the project root and do not overwrite existing files with the same name. For existing projects, merge samples into their module layout and do not modify Cargo dependency caches.
 
-新建 Tron 能力包优先采用用户指定的目录，否则在当前已授权工作目录下创建独立子目录；将完整新目录传给生成器的 `--out`。构建归档写入生成项目的 `output/`。不能在技能的 `assets/` 中生成业务项目或构建产物。
+For new Tron capability packs, prefer the user-specified directory; otherwise create a dedicated subdirectory under the currently authorized workspace and pass the full new path to the generator's `--out` flag. Build archives are written to the generated project's `output/`. Never generate business projects or build artifacts inside the skill's `assets/` directory.
