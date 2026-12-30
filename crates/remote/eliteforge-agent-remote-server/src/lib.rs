@@ -725,6 +725,7 @@ async fn handle_socket(
     });
 
     let cancels: Arc<Mutex<HashMap<u64, CancellationToken>>> = Arc::new(Mutex::new(HashMap::new()));
+    let mut fragments = FragmentAssembler::default();
     loop {
         let plain = match receive_noise(&mut receiver, transport.clone()).await {
             Ok(value) => value,
@@ -741,6 +742,27 @@ async fn handle_socket(
                 });
                 continue;
             }
+        };
+        let frame = match frame {
+            WireFrame::Fragment {
+                id,
+                seq,
+                total,
+                data,
+            } => match fragments.push(id, seq, total, data) {
+                Ok(Some(assembled)) => assembled,
+                Ok(None) => continue,
+                Err((code, message)) => {
+                    let _ = out_tx.send(WireFrame::RpcError {
+                        id,
+                        code: code.into(),
+                        message,
+                        details: None,
+                    });
+                    continue;
+                }
+            },
+            other => other,
         };
         match frame {
             WireFrame::Rpc { id, method, params } => {
@@ -792,6 +814,96 @@ async fn handle_socket(
 
 const MAX_REMOTE_FRAME_BYTES: usize = 48 * 1024;
 const MAX_REMOTE_RESULT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REMOTE_FRAGMENTS: usize = 4096;
+
+struct FragmentState {
+    total: usize,
+    next_seq: usize,
+    chunks: Vec<String>,
+    size: usize,
+}
+
+#[derive(Default)]
+struct FragmentAssembler {
+    states: HashMap<u64, FragmentState>,
+}
+
+impl FragmentAssembler {
+    fn push(
+        &mut self,
+        id: u64,
+        seq: usize,
+        total: usize,
+        data: String,
+    ) -> Result<Option<WireFrame>, (&'static str, String)> {
+        if total == 0 || total > MAX_REMOTE_FRAGMENTS {
+            self.states.remove(&id);
+            return Err((
+                "REMOTE_INVALID_FRAME",
+                "invalid remote fragment count".into(),
+            ));
+        }
+        if seq >= total {
+            self.states.remove(&id);
+            return Err((
+                "REMOTE_INVALID_FRAME",
+                "invalid remote fragment index".into(),
+            ));
+        }
+        let state = match self.states.get_mut(&id) {
+            Some(state) => state,
+            None => {
+                if seq != 0 {
+                    return Err((
+                        "REMOTE_INVALID_FRAME",
+                        "remote fragment sequence started late".into(),
+                    ));
+                }
+                self.states.entry(id).or_insert(FragmentState {
+                    total,
+                    next_seq: 0,
+                    chunks: Vec::with_capacity(total.min(64)),
+                    size: 0,
+                })
+            }
+        };
+        if state.total != total || state.next_seq != seq {
+            self.states.remove(&id);
+            return Err((
+                "REMOTE_INVALID_FRAME",
+                "remote fragment sequence mismatch".into(),
+            ));
+        }
+        state.size += data.len();
+        if state.size > MAX_REMOTE_RESULT_BYTES {
+            self.states.remove(&id);
+            return Err((
+                "REMOTE_FRAME_TOO_LARGE",
+                "remote fragmented request exceeds maximum size".into(),
+            ));
+        }
+        state.chunks.push(data);
+        state.next_seq += 1;
+        if state.next_seq < state.total {
+            return Ok(None);
+        }
+        let finished = self.states.remove(&id).expect("state exists");
+        let joined = finished.chunks.concat();
+        let frame = serde_json::from_str::<WireFrame>(&joined).map_err(|error| {
+            (
+                "REMOTE_INVALID_FRAME",
+                format!("remote fragment is not valid JSON: {error}"),
+            )
+        })?;
+        if matches!(frame, WireFrame::Fragment { .. }) {
+            return Err((
+                "REMOTE_INVALID_FRAME",
+                "nested remote fragment is not allowed".into(),
+            ));
+        }
+        Ok(Some(frame))
+    }
+}
 
 fn outgoing_frames(frame: &WireFrame, plain: Vec<u8>) -> Vec<Vec<u8>> {
     if plain.len() <= MAX_REMOTE_FRAME_BYTES {

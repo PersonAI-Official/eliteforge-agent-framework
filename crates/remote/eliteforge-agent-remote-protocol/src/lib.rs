@@ -251,6 +251,12 @@ pub enum WireFrame {
     RpcEnd {
         id: u64,
     },
+    Fragment {
+        id: u64,
+        seq: usize,
+        total: usize,
+        data: String,
+    },
     Cancel {
         id: u64,
     },
