@@ -1,15 +1,49 @@
 ---
 name: eliteforge-agent-capability-pack-development
-description: Create or extend reusable EliteForge Agent Framework capability pack crates. Covers pack IDs and configuration, plugin composition, declarative capabilities, bundled skills, exports, and verification. Use when adding a capability pack or turning plugins into one; not for building a host application or Tron installable ZIP packages.
+description: Create or extend reusable EliteForge Agent Framework capability pack crates, or scaffold installable Tron capability pack projects (declarative, WASM, and native tiers aligned with Framework 1.2.0). Covers pack IDs and configuration, plugin composition, declarative capabilities, bundled skills, surfaces, agents, avatars, navigation, exports, and verification.
 metadata:
-  version: 1.0.3
+  version: 1.1.0
 ---
 
 # Develop an EliteForge Capability Pack
 
 A capability pack is the host's selection unit. It binds one stable pack ID and one configuration value to plugins, declarative capabilities, and optional Agent Skills. Linking the crate installs nothing: the host selects the pack with `FrameworkBuilder::capability_pack(...)`, and the Framework validates static conflicts before running the pack's synchronous factories and installing the resulting plugins during `FrameworkBuilder::build()`.
 
-This skill is self-contained. Use the bundled API contract and patterns instead of looking for Framework source files to discover the API. The target project's pinned Framework version still determines what compiles. This skill covers compiled Rust capability-pack crates. Tron installable ZIP packages are a different artifact; use the `eliteforge-agent-framework-integration` skill's generator for those.
+This skill is self-contained. Use the bundled API contract and patterns instead of looking for Framework source files to discover the API. The target project's pinned Framework version still determines what compiles. For **Tron installable ZIP capability packs**, use the bundled generator in [Tron capability pack project template](#tron-installable-capability-pack-template) below.
+
+When you need to double-check locked-version internals or real-world pack implementations, refer to the upstream GitHub repositories:
+
+- `eliteforge-agent-framework` (core contracts, macros, runtime, WASM SDK, this skill): https://github.com/PersonAI-Official/eliteforge-agent-framework
+- `Tron-Harness` (host validation for `surfaces.json`, `agents.json`, `avatars.json`, `navigation.json`): https://github.com/PersonAI-Official/Tron-Harness
+- `eliteforge-capability-google` (Tier 2a declarative MCP + external account reference packs): https://github.com/PersonAI-Official/eliteforge-capability-google
+- `eliteforge-capability-computer-use` (Tier 3 native capability pack reference): https://github.com/PersonAI-Official/eliteforge-capability-computer-use
+
+## Tron Installable Capability Pack Template
+
+This skill bundles the canonical Tron capability pack project template and generator at `<skill-dir>/assets/tron-harness-cap-template/` (aligned with Framework `^1.2.0`, GitHub `tag = "1.2.0"`). When creating a new Tron installable ZIP capability pack, run the generator first instead of writing scaffold files manually (Node.js 22+ required):
+
+```sh
+node "<skill-dir>/assets/tron-harness-cap-template/scripts/tron-cap.mjs" create \
+  --id com.example.assistant \
+  --name "示例助手" \
+  --version 0.1.0 \
+  --runtime native \
+  --category productivity \
+  --out "<user-workspace>/example-assistant"
+```
+
+Supported flags:
+
+| Flag | Values / Effect |
+| --- | --- |
+| `--runtime` | `native` (default, Tier 3 sidecar in `native/`), `wasm` (Tier 2b `wasm32-wasip2` component in `wasm-src/` → `wasm/<slug>.wasm`), or `declarative` (Tier 2a, no `backend`, supports `http_tools`/`mcp`/`oauth2_providers`/`external_accounts`/`skills`/`surfaces`) |
+| `--category` | Optional market category (for example `automation`, `development`, `knowledge`, `productivity`, `tools`) |
+| `--with-agent` | Generates `tron/agents.json` (up to 8 dedicated agents, `isolatePackCapabilities: true`) |
+| `--with-avatars` | Generates `tron/avatars.json` and `avatars/default.svg` (up to 64 selectable agent avatars, `pack:<packId>/<id>`) |
+
+The generated project includes `manifest.json` (`description`, optional `category`, `framework: "^1.2.0"`, `http_tools`, `oauth2_providers`, `external_accounts`), `tron/surfaces.json` (11 standard slots, native ES module `ui/client.js` reusing `window.__TRON_UI_RUNTIME__.React`), `tron/navigation.json` (including optional `domains[].mainAgentPrompt`), `mcp/servers.json` (supporting `fallback_url`, `elicitation`, `skills`, and `auth`), `skills/`, `resources/`, `scripts/`, and `Makefile`. See the [pack contract](assets/tron-harness-cap-template/docs/pack-contract.md) for validation rules and build commands (`make doctor`, `make install`, `make lint`, `make build`).
+
+Do not generate business projects inside `assets/`. For existing packs, edit them in place instead of regenerating. After building a `.zip`, use the sibling `tron-capability-pack-publish` skill to install and verify it locally in Tron or submit it to `tron-market`.
 
 ## Output Path
 

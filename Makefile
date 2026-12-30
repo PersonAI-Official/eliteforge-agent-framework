@@ -166,4 +166,5 @@ development-capability-check:
 	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-capability-pack-development
 	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-ui-integration
 	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/eliteforge-agent-ui-theme
+	$(PYTHON) "$(SKILL_VALIDATOR)" crates/capability/eliteforge-agent-capability-official-development/skills/tron-capability-pack-publish
 	cargo check $(_CARGO_FLAGS) -p eliteforge-agent-capability-official-development

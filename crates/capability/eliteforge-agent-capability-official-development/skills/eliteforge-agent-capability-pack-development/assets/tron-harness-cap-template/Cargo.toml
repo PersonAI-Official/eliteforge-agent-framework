@@ -7,7 +7,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-eliteforge-agent-capability-runtime = { git = "https://gitee.com/person-ai/eliteforge-agent-framework.git", rev = "e5027f1d2245a9968a4927818a582ca380edec82" }
+eliteforge-agent-capability-runtime = { git = "https://github.com/PersonAI-Official/eliteforge-agent-framework.git", tag = "1.2.0" }
 tempfile = "3"
 
 [[bin]]

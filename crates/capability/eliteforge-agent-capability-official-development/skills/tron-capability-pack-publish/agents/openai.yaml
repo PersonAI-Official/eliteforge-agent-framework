@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tron 能力包安装与上架"
+  short_description: "将能力包 ZIP 本地安装到 Tron，或校验并上架到 tron-market 商店"
+  default_prompt: "使用 $tron-capability-pack-publish 指导我把能力包 ZIP 本地安装并验证到 Tron，或准备 Release 与 packs/<packId>.json 上架到 tron-market。"

@@ -1,4 +1,4 @@
 interface:
   display_name: "EliteForge Capability Pack Development"
-  short_description: "Create and verify EliteForge Agent Framework capability packs"
-  default_prompt: "Use $eliteforge-agent-capability-pack-development to create a new capability pack crate for my use case and verify it builds."
+  short_description: "Create Rust capability packs or scaffold Tron installable capability packs"
+  default_prompt: "Use $eliteforge-agent-capability-pack-development to scaffold or extend a capability pack project aligned with Framework 1.2.0 and verify it builds."

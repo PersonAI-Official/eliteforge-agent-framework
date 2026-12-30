@@ -31,14 +31,17 @@ function Overview({ ctx, locale, active }) {
     return () => ctx.context.setPageContext(null);
   }, [ctx, count, english, visible]);
 
-  async function invokeEcho() {
+  async function invokeExampleTool() {
     setBusy(true);
     try {
       const pack = encodeURIComponent(ctx.packId);
       const catalog = await ctx.api.request(`/api/v1/capabilities/packs/${pack}/tools`);
       const tools = (catalog && catalog.tools) || [];
-      const tool = tools.find(item => item.callName === "__TOOL_NAME__") || tools[0];
-      if (!tool) throw new Error(english ? "This pack exposes no tools" : "本包没有可用工具");
+      const tool = tools.find(item => item.callName === "__TOOL_NAME__" || String(item.callName || "").endsWith("__" + "__TOOL_NAME__")) || tools[0];
+      if (!tool) {
+        setResult(english ? "This pack currently exposes no tools." : "本包当前未暴露任何工具（请先在 http_tools、mcp 或 backend 中声明）。");
+        return;
+      }
       const response = await ctx.api.request(
         `/api/v1/capabilities/packs/${pack}/tools/${encodeURIComponent(tool.callName)}/invoke`,
         { method: "POST", body: { arguments: { message: "hello from the capability UI" } } },
@@ -55,7 +58,7 @@ function Overview({ ctx, locale, active }) {
   return React.createElement(
     "main",
     { className: "tron-cap-__PACK_SLUG__-page" },
-    React.createElement("p", { className: "tron-cap-__PACK_SLUG__-eyebrow" }, "__PACK_ID__"),
+    React.createElement("p", { className: "tron-cap-__PACK_SLUG__-eyebrow" }, "__PACK_ID__ · __RUNTIME__"),
     React.createElement("h1", null, english ? "Your capability pack is ready" : "能力包已就绪"),
     React.createElement(
       "p",
@@ -74,8 +77,8 @@ function Overview({ ctx, locale, active }) {
       ),
       React.createElement(
         "button",
-        { type: "button", disabled: busy, onClick: invokeEcho },
-        busy ? (english ? "Calling..." : "调用中...") : (english ? "Call the echo tool" : "调用示例工具"),
+        { type: "button", disabled: busy, onClick: invokeExampleTool },
+        busy ? (english ? "Calling..." : "调用中...") : (english ? "Call example tool" : "调用示例工具"),
       ),
     ),
     result ? React.createElement("pre", { className: "tron-cap-__PACK_SLUG__-result" }, result) : null,

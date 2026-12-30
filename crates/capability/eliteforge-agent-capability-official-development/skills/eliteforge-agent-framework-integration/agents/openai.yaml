@@ -1,4 +1,4 @@
 interface:
   display_name: "Agent Framework 使用手册"
-  short_description: "接入 Agent Framework，构建三层能力包、OAuth2/MCP 与技能，并声明 Tron 原生插槽、专属 Agent 与导航"
-  default_prompt: "使用 $eliteforge-agent-framework-integration 在我的项目中实现所需的 Agent、工具、OAuth2/MCP 与三层能力包；新建 Tron 能力包时先执行随技能提供的生成器，再填写业务内容，并按需声明 tron/surfaces.json 原生插槽、tron/agents.json 专属 Agent 与 tron/navigation.json 菜单，核对菜单编码和导航契约。"
+  short_description: "接入 Agent Framework，构建三层能力包、OAuth2/MCP 与技能，并声明 Tron 原生插槽、专属 Agent、头像与导航"
+  default_prompt: "使用 $eliteforge-agent-framework-integration 在我的项目中实现所需的 Agent、工具、OAuth2/MCP 与三层能力包；新建 Tron 能力包时先调用 $eliteforge-agent-capability-pack-development 提供的生成器（assets/tron-harness-cap-template），再填写业务内容，并按需声明 tron/surfaces.json 原生插槽、tron/agents.json 专属 Agent、tron/avatars.json 头像与 tron/navigation.json 菜单，核对菜单编码和导航契约。"

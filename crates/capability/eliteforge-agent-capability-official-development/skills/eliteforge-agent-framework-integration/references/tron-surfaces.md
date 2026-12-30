@@ -4,8 +4,8 @@
 
 - 声明文件：`tron/surfaces.json` 必须列入 `manifest.json.resources`。
 - 原生入口：`ui/client.js`（单个 ES module 文件，`export function apply(ctx)`），可选 `ui/client.css`。
-- 可选声明：`tron/agents.json`（专属内部 Agent）、`tron/navigation.json`（菜单/领域）。
-- 宿主实现参考：Tron `tron-backend/src/application/agent/framework_runtime/host_surfaces.rs` 与 `tron-frontend/src/domain/capability-ui/`。
+- 可选声明：`tron/agents.json`（专属内部 Agent）、`tron/avatars.json`（可选智能体头像）、`tron/navigation.json`（菜单/领域）。
+- 宿主实现参考（https://github.com/PersonAI-Official/Tron-Harness）：`tron-backend/src/application/agent/framework_runtime/host_surfaces.rs`、`host_agents.rs`、`host_avatars.rs` 与 `tron-frontend/src/domain/capability-ui/`。
 
 ## 1. `tron/surfaces.json`
 
@@ -68,7 +68,7 @@
 | `surfaces` | 数组，最多 32 项；`id` 在包内唯一且匹配 `^[A-Za-z0-9_-]{1,64}$` |
 | `entry` | 原生模式必填；单个 JS 文件（`ui/` 下、以 `.js` 结尾、≤ 4 MiB），且已列入 `manifest.resources` |
 | `style` | 可选；CSS 文件（`ui/` 下、以 `.css` 结尾、≤ 1 MiB），且已列入 `manifest.resources` |
-| `permissions` | 可省略（等价于空数组）；每项必须是受支持的权限且不得重复；必须是 `manifest.permissions` 的子集（见第 5 节） |
+| `permissions` | 可省略（等价于空数组）；每项必须是受支持的权限且不得重复；必须是 `manifest.permissions` 的子集（见第 6 节） |
 
 ### surface 字段
 
@@ -216,7 +216,32 @@ await ctx.api.request(`${base}/tools/${encodeURIComponent(tool.callName)}/invoke
 - `isolatePackCapabilities` 在提供 `tron/agents.json` 时默认 `true`。
 - `tron/agents.json` 必须列入 `manifest.resources`。
 
-## 5. 权限
+## 5. 可选 `tron/avatars.json`
+
+包可以贡献最多 64 个可选智能体头像（供用户在 Agent 配置中选择）。声明后 Tron 在 `reconcile` 阶段注册到头像目录，停用/卸载时自动移除；运行时按已安装 `checksums.json` 校验 SHA-256。
+
+```json
+{
+  "version": 1,
+  "avatars": [
+    {
+      "id": "default",
+      "label": { "zh-CN": "默认头像", "en-US": "Default Avatar" },
+      "file": "avatars/default.svg",
+      "pixelated": false
+    }
+  ]
+}
+```
+
+- `version`：必须为 `1`。
+- `id`：必填，`^[a-z0-9][a-z0-9_-]{0,31}$`，包内唯一；持久化头像 ID 为 `pack:<packId>/<id>`。
+- `label`：必填，包含非空 `zh-CN` 与 `en-US`（各 ≤ 60 个字符，无控制字符）；其它 locale 键也须 ≤ 32 字符且无控制字符。
+- `file`：必填，安全相对路径，支持 `png` / `jpg` / `jpeg` / `gif` / `webp` / `svg` / `ico`，单文件 ≤ 2 MiB。
+- `pixelated`：可选布尔值，像素风头像设为 `true`。
+- `tron/avatars.json`（≤ 256 KiB）以及每条 `avatars[].file` 都必须列入 `manifest.resources`。
+
+## 6. 权限
 
 `tron/surfaces.json.permissions` 可声明下列界面权限，并必须同时列入 `manifest.permissions`：
 
@@ -229,17 +254,17 @@ await ctx.api.request(`${base}/tools/${encodeURIComponent(tool.callName)}/invoke
 
 `manifest.permissions` / `surfaces.json.permissions` 的语法由 crate 根 `validate_permission_entry` 统一校验：条目不超 128 字节，不能含空白、控制字符或 `*` 通配符。`host.*` 必须是合法的 `host.<segment>(.<segment>)*`：段非空，仅小写 ASCII 字母、数字、`_`、`-`；空段、大写、空白都会被拒绝。其他已知命名空间（`http`、`variable`、`external_account`、`storage`、`log`、`tools`、`backend`、`agent`、`thread`、`context`、`estimator`、`model`、`conversation`、`extension`、`interaction`、`state`，以及单段 `output`）也必须使用数据驱动规则中的精确小写权限名——例如 `storage.read`、`tools.call`、`tools.list`、`tools.invoke`、`agent.spawn_child`——不能写通配符或拼写错误；未知命名空间仍按兼容性接受。前端 `capabilityRoutePermission(method, path)` 把路由映射为所需权限；未匹配路由直接拒绝。敏感 `host.*` 未授权时宿主打开确认框，同意后 `PUT /api/v1/capabilities/packs/{id}/permissions`，拒绝则抛出权限错误、不发起请求。不要在界面代码中自行保存或读取任何令牌，凭据只在宿主侧。
 
-## 6. 导航
+## 7. 导航
 
 `tron/navigation.json` 的 `PackPage` 菜单 `pageCode` 填本包某个 `page` 插槽 surface 的 `id`（例如 `dashboard`），不要再引用已移除的 `tron/pages.json`。`PackPage` 路由统一为 `/capability-pages/{packId}/{surfaceId}`。
 
 `sidebar.widget` 插槽通过 `tron/navigation.json` 中 `menuType: "Widget"` 的菜单配置：`pageCode` 必须原样写 `pack:<packId>/<surfaceId>`，`<surfaceId>` 必须是本包 `sidebar.widget` surface 的 `id`，`url` 省略或为 `null`；不能指向内置微件（`chat.projects` / `chat.directories` / `chat.recents`）或其他包。Tron 读取后会规范化为本包前缀。能力包导航也不接受 `Internal`（内置页面）类型。详细编码、布局与示例见 [Tron 导航契约](tron-navigation.md)。
 
-## 7. 生成与校验
+## 8. 生成与校验
 
 ```sh
-node "<skill-dir>/assets/tron-harness-cap-template/scripts/tron-cap.mjs" create \
-  --id com.example.assistant --name "示例助手" --out ./example-assistant --with-agent
+node "<pack-skill-dir>/assets/tron-harness-cap-template/scripts/tron-cap.mjs" create \
+  --id com.example.assistant --name "示例助手" --runtime native --out ./example-assistant --with-agent --with-avatars
 ```
 
-生成器会产出 `tron/surfaces.json`、原生 `ui/client.js` + `ui/client.css` 与 `PackPage` 导航；加 `--with-agent` 时额外生成 `tron/agents.json`。生成项目的 `make lint` 会做静态校验（surface/字段/权限子集/资源/大小/导航引用），`make build` 才编译原生 backend 并生成最终 ZIP。完整宿主校验（`matchTools` 归属、权限、资源细节）仍由 Tron 安装/启用时执行；静态检查通过不等于已实机验收。
+生成器维护在同级 `eliteforge-agent-capability-pack-development` 技能的 `assets/tron-harness-cap-template/` 中，支持 `--runtime native|wasm|declarative`、`--category`、`--with-agent`（`tron/agents.json`）与 `--with-avatars`（`tron/avatars.json`）。会产出 `tron/surfaces.json`、原生 `ui/client.js` + `ui/client.css` 与 `PackPage` 导航。生成项目的 `make lint` 会做静态校验（manifest/资源/技能/MCP/surfaces/agents/avatars/导航引用），`make build` 编译（如需）并生成最终 ZIP。完整宿主校验（`matchTools` 归属、权限、资源细节）仍由 Tron 安装/启用时执行；静态检查通过不等于已实机验收。
