@@ -216,6 +216,23 @@ Starting in `1.0.0-preview.43`, `@personai/agent-ui-chat-core` (including `@pers
   - React is the behavioral baseline across all three platforms. Vue now includes `ChatBubble` `processMessage` (hiding the identity header on process messages inside the work rail), `ToolCard` `labels.tool.completed/running` and removal of `.ef-chat__tool-status`, `ReasoningCard` / `StructuredMessageDetails` forwarding of `workRailLabels` and skipping empty nodes, `AguiRunWorkRail` `presentationClosedWithoutOutcome` deactivating live state, `AguiRunNotices` status icons and budget hints, `ChatRuntimeWindow` filtering by current session and forwarding `locale` when projecting steered notices, and `ChatWindow` forwarding the full set of `ChatPanel` props.
   - React Native `chat-core/headless` and `chat-react-native` now include `SYSTEM` notice role distinction, `AsyncTaskNoticeNativeCard`, the React-aligned `HistoryWorkRail` / `AguiRunWorkRail` / `ToolGroupCard` / `ReasoningCard` / `WorkTodoCard` / `StructuredMessageDetails` / `WaitingRail` / `MessageList` transcript pipeline, and `ChatPanel` Composer prop forwarding.
 
+## Mid-run Steer Closure (next release `1.0.0-preview.53`)
+
+When a model attempt is soft-interrupted by a steering message, the framework emits this order before the replacement attempt starts:
+
+```text
+TEXT_MESSAGE_START → TEXT_MESSAGE_CONTENT* →
+CUSTOM("framework.message.aborted", { messageId, reason: "steered" }) →
+TEXT_MESSAGE_END (and REASONING_*_END when open) → STEP_FINISHED →
+CUSTOM("framework.steered", { text }) →
+STEP_STARTED → TEXT_MESSAGE_START (new messageId) → … → RUN_FINISHED
+```
+
+- `AssistantMessageStream` (now exported from `@personai/agent-ui-chat-core/headless` as well as the root entry) treats `framework.message.aborted` as a soft close: it marks the matching assistant `ChatMessage` with `interruptedBySteer: true` when `reason === "steered"`, records `ended`, and keeps the streamed prefix. A following `TEXT_MESSAGE_END`, duplicate abort frame, late content, or stale `TEXT_MESSAGE_START` for that id is ignored, including when the abort frame arrives before the message start.
+- `ChatMessage.interruptedBySteer` is optional and live-only; history and persisted records may omit it. `settle()` and React's history refreshes preserve the mark when the message id matches. Hosts should not fabricate the mark from generic `Interrupted` history status, because stop/cancel also uses that status.
+- React `ChatRuntimeWindow` shows a muted `已根据插话转向` / `Redirected by your steering message` line on marked assistant cards without changing completed replies. It also delays the client steer segment boundary past the interrupted attempt's closing frames (`TEXT_MESSAGE_END`, `STEP_FINISHED`, `framework.steered`) and freezes it at the next attempt's start, so the partial steered reply remains the old segment's settled answer even when timestamps are close or clocks differ.
+- Vue and React Native do not render the built-in hint yet; their hosts can consume the same headless stream, `ChatMessage.interruptedBySteer`, and ordering rules. `framework.steered` remains the async system-notice event described above.
+
 ## Chat Extension Hooks and Draft Insertion (since `1.0.0-preview.43`)
 
 The following APIs are available starting with the `1.0.0-preview.43` npm release; earlier npm versions do not include them. Verify the exact version installed by the host and rely on that version's type declarations.

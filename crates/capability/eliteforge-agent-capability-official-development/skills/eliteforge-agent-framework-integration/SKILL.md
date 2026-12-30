@@ -2,7 +2,7 @@
 name: eliteforge-agent-framework-integration
 description: Build Rust Agent applications, plugins, tools, and capability packs using the EliteForge Agent Framework. When creating a new Tron capability pack, invoke the generator from the sibling eliteforge-agent-capability-pack-development skill to scaffold the complete project before filling in business logic. Covers models, context, Skills, MCP, the built-in OAuth2 engine, three-tier capability packs (declarative/WASM/native), Tron native component slots, pack-owned Agents, avatars, approvals, persistence, streaming tutorials, and Tron menu-code and navigation validation.
 metadata:
-  version: 1.9.0
+  version: 1.9.1
 ---
 
 # EliteForge Agent Framework Guide

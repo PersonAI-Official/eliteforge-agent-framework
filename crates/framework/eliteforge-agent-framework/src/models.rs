@@ -336,6 +336,43 @@ impl ModelInvoker {
         memory: &mut dyn ConversationSession,
         context: &RunContext,
     ) -> Result<ChatResponse, AgentError> {
+        match self.invoke_with(call, memory, context, false).await? {
+            ModelInvokeOutcome::Completed(response) => Ok(response),
+            ModelInvokeOutcome::NativeSteered(response, inputs) => {
+                for input in inputs {
+                    context
+                        .emit(AgentEvent::Steered(input.content.protocol_text()))
+                        .await;
+                }
+                Ok(response)
+            }
+            ModelInvokeOutcome::Steered => Err(AgentError::Run(
+                "non-steerable model invocation was preempted".into(),
+            )),
+        }
+    }
+
+    /// Run one model step that may be softly preempted by live steering.
+    ///
+    /// Unlike [`Self::invoke`], an ordinary (non-compaction) call opts into
+    /// generic soft preemption unless a native steering channel currently
+    /// owns preemption for this run.
+    pub async fn invoke_steerable(
+        &self,
+        call: ModelCall<'_>,
+        memory: &mut dyn ConversationSession,
+        context: &RunContext,
+    ) -> Result<ModelInvokeOutcome, AgentError> {
+        self.invoke_with(call, memory, context, true).await
+    }
+
+    async fn invoke_with(
+        &self,
+        call: ModelCall<'_>,
+        memory: &mut dyn ConversationSession,
+        context: &RunContext,
+        steerable: bool,
+    ) -> Result<ModelInvokeOutcome, AgentError> {
         let context = self.control_context(context);
         let limits = self.control_limits(call.limits, &context);
         let manual = context
@@ -360,6 +397,7 @@ impl ModelInvoker {
                 },
                 memory,
                 &context,
+                steerable,
             )
             .await;
         if manual {
@@ -386,7 +424,8 @@ impl ModelInvoker {
         call: ModelCall<'_>,
         memory: &mut dyn ConversationSession,
         context: &RunContext,
-    ) -> Result<ChatResponse, AgentError> {
+        steerable: bool,
+    ) -> Result<ModelInvokeOutcome, AgentError> {
         // This is the last shared stop before every direct, workflow, retry and
         // Agent-loop model request. Authorization keeps the original descriptors
         // above this boundary; only the model-facing schemas are projected.
@@ -599,7 +638,7 @@ impl ModelInvoker {
                 .get::<ContextCompactionRequest>()
                 .is_some()
             {
-                return Ok(ChatResponse::text(""));
+                return Ok(ModelInvokeOutcome::Completed(ChatResponse::text("")));
             }
             models.reserve(false)?;
             let attempted_messages = messages.clone();
@@ -639,6 +678,7 @@ impl ModelInvoker {
                 legacy_open: AtomicBool::new(false),
                 content: std::sync::Mutex::new(Vec::new()),
                 items: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+                accepted_steers: std::sync::Mutex::new(Vec::new()),
                 tool_boundary: std::sync::Mutex::new(None),
                 buffered_items: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 history_step: history_step.clone(),
@@ -706,21 +746,47 @@ impl ModelInvoker {
                     ..Default::default()
                 });
             }
-            let response = tokio::select! {
+            // Ordinary steerable calls soft-abort their provider stream when a
+            // live steering input arrives. Manual compaction never takes this
+            // path; native WS ownership is resolved inside the wait future so
+            // an in-generate WS-to-SSE fallback still enables soft preemption.
+            let allow_soft_preempt = steerable
+                && context
+                    .extensions
+                    .get::<ContextCompactionRequest>()
+                    .is_none();
+            let outcome = tokio::select! {
                 biased;
-                _ = context.cancelled() => Err(ModelError::Indeterminate("model invocation cancelled".into())),
+                _ = context.cancelled() => AttemptCompletion::Response(Box::new(Err(ModelError::Indeterminate("model invocation cancelled".into())))),
+                _ = wait_for_soft_steering(context), if allow_soft_preempt => AttemptCompletion::Steered,
                 response = tokio::time::timeout(
-                call.limits.model_timeout,
-                next.run(
-                    ChatRequest {
-                        messages,
-                        tools: call.tools.to_vec(),
-                        extensions: request_extensions,
-                        options: call.options.clone(),
-                    },
-                    &invocation_context,
-                ),
-            ) => response.unwrap_or_else(|_| Err(ModelError::Indeterminate("model invocation timed out".into())))
+                    call.limits.model_timeout,
+                    next.run(
+                        ChatRequest {
+                            messages,
+                            tools: call.tools.to_vec(),
+                            extensions: request_extensions,
+                            options: call.options.clone(),
+                        },
+                        &invocation_context,
+                    ),
+                ) => AttemptCompletion::Response(Box::new(
+                    response.unwrap_or_else(|_| Err(ModelError::Indeterminate("model invocation timed out".into())))
+                )),
+            };
+            let response = match outcome {
+                AttemptCompletion::Steered => {
+                    // The provider future and its stream were dropped when the
+                    // select settled. Persist the produced prefix as an
+                    // interrupted attempt, then close every still-open message
+                    // before AttemptStream::drop emits MessageAborted and
+                    // StepFinished.
+                    stream
+                        .commit_steered(&mut history_step, &mut history_message)
+                        .await?;
+                    return Ok(ModelInvokeOutcome::Steered);
+                }
+                AttemptCompletion::Response(response) => *response,
             };
             let response = response.and_then(|mut response| {
                 crate::middleware::validate_model_response(&mut response, call.options)?;
@@ -743,16 +809,42 @@ impl ModelInvoker {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
-                let mut failed_messages = stream.history_items(false);
-                if stream.legacy_open.load(Ordering::Acquire) {
-                    failed_messages.push(history_message.clone());
-                }
+                let accepted: Vec<LiveInput> = std::mem::take(
+                    &mut *stream
+                        .accepted_steers
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()),
+                );
+                accept_live_inputs(context, &accepted)?;
+                let failed_messages = if accepted.is_empty() {
+                    let mut messages = stream.history_items(false);
+                    if stream.legacy_open.load(Ordering::Acquire) {
+                        messages.push(history_message.clone());
+                    }
+                    messages.into_iter().map(attempt_message).collect()
+                } else {
+                    // Keep provider-acknowledged steers durable even when the
+                    // attempt fails after accepting them.
+                    let (aborted, others) = stream.history_items_split(false);
+                    let mut records = Vec::new();
+                    records.extend(aborted.into_iter().map(attempt_message));
+                    records.extend(live_input_messages(
+                        context.run_id,
+                        &accepted,
+                        context.message_provenance(),
+                    ));
+                    records.extend(others.into_iter().map(attempt_message));
+                    if stream.legacy_open.load(Ordering::Acquire) {
+                        records.push(attempt_message(history_message.clone()));
+                    }
+                    records
+                };
                 if let Some(writer) = context.extensions.get::<HistoryCommitterService>() {
                     writer
                         .0
                         .model_attempt(
                             history_step.clone(),
-                            failed_messages.into_iter().map(attempt_message).collect(),
+                            failed_messages,
                             None,
                             Default::default(),
                         )
@@ -786,7 +878,9 @@ impl ModelInvoker {
                         }
                     }
                     for item in &response.output_items {
-                        if let ModelOutputItem::ToolCall { output_index, .. } = item {
+                        if let ModelOutputItem::ToolCall { output_index, .. } = item
+                            && !stream.item_aborted(*output_index)
+                        {
                             stream.tool_boundary(*output_index).await;
                         }
                         if let ModelOutputItem::Message {
@@ -803,6 +897,12 @@ impl ModelInvoker {
                                 .unwrap_or_else(|e| e.into_inner())
                                 .get(output_index)
                                 .cloned();
+                            // A native WS steer may have closed this segment
+                            // before the successor response completed. Never
+                            // re-complete or rewrite an aborted segment.
+                            if existing.as_ref().is_some_and(|item| item.aborted) {
+                                continue;
+                            }
                             if let Some(existing) = existing
                                 && (!terminal_text.starts_with(&existing.text)
                                     || (existing.ended && terminal_text != existing.text))
@@ -885,9 +985,15 @@ impl ModelInvoker {
                     if let Some(structured) = &response.structured {
                         let index = messages
                             .iter()
-                            .rposition(|message| message.phase.as_deref() == Some("final_answer"))
+                            .rposition(|message| {
+                                message.phase.as_deref() == Some("final_answer")
+                                    && message.status != HistoryStatus::Interrupted
+                            })
                             .or_else(|| {
-                                messages.iter().rposition(|message| message.phase.is_none())
+                                messages.iter().rposition(|message| {
+                                    message.phase.is_none()
+                                        && message.status != HistoryStatus::Interrupted
+                                })
                             });
                         if let Some(index) = index {
                             messages[index].structured = Some(structured.clone());
@@ -909,6 +1015,9 @@ impl ModelInvoker {
                         for item in &response.output_items {
                             match item {
                                 ModelOutputItem::Message { output_index, .. } => {
+                                    if stream.item_aborted(*output_index) {
+                                        continue;
+                                    }
                                     previous_message = Some(stream.item_id(*output_index))
                                 }
                                 ModelOutputItem::ToolCall { call, .. } => {
@@ -938,12 +1047,43 @@ impl ModelInvoker {
                             }
                         }
                     }
+                    // Native-acknowledged steer inputs become durable user
+                    // messages at this attempt boundary. They are ordered
+                    // after interrupted old segments and before non-aborted
+                    // successor segments (or before a legacy carrier when the
+                    // attempt produced no items).
+                    let accepted: Vec<LiveInput> = std::mem::take(
+                        &mut *stream
+                            .accepted_steers
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()),
+                    );
+                    accept_live_inputs(context, &accepted)?;
+                    let records = if accepted.is_empty() {
+                        messages
+                            .into_iter()
+                            .map(attempt_message)
+                            .collect::<Vec<_>>()
+                    } else {
+                        let (old, successor): (Vec<_>, Vec<_>) = messages
+                            .into_iter()
+                            .partition(|message| message.status == HistoryStatus::Interrupted);
+                        let mut records = Vec::new();
+                        records.extend(old.into_iter().map(attempt_message));
+                        records.extend(live_input_messages(
+                            context.run_id,
+                            &accepted,
+                            context.message_provenance(),
+                        ));
+                        records.extend(successor.into_iter().map(attempt_message));
+                        records
+                    };
                     if let Some(writer) = context.extensions.get::<HistoryCommitterService>() {
                         writer
                             .0
                             .model_attempt(
                                 history_step,
-                                messages.into_iter().map(attempt_message).collect(),
+                                records,
                                 Some(response.clone()),
                                 tool_parents.clone(),
                             )
@@ -962,9 +1102,13 @@ impl ModelInvoker {
                         for item in &response.output_items {
                             match item {
                                 ModelOutputItem::Message { output_index, .. } => {
+                                    stream.flush_deferred_before(*output_index);
                                     stream.flush_item(*output_index)
                                 }
-                                ModelOutputItem::ToolCall { call, .. } => {
+                                ModelOutputItem::ToolCall {
+                                    output_index, call, ..
+                                } => {
+                                    stream.flush_deferred_before(*output_index);
                                     let parent = tool_parents
                                         .get(&call.invocation_id)
                                         .cloned()
@@ -978,6 +1122,7 @@ impl ModelInvoker {
                                 _ => {}
                             }
                         }
+                        stream.flush_deferred_before(usize::MAX);
                         for call in &response.tool_calls {
                             if declared.insert(call.invocation_id) {
                                 let parent = tool_parents
@@ -1006,6 +1151,7 @@ impl ModelInvoker {
                                         content,
                                         ..
                                     } if !content.text().trim().is_empty()
+                                        && !stream.item_aborted(*output_index)
                                         && (phase.as_deref() == Some("final_answer")
                                             || (!explicit && phase.is_none())) =>
                                     {
@@ -1037,7 +1183,11 @@ impl ModelInvoker {
                             usage: response.usage.clone(),
                         })
                         .await;
-                    return Ok(response);
+                    return Ok(if accepted.is_empty() {
+                        ModelInvokeOutcome::Completed(response)
+                    } else {
+                        ModelInvokeOutcome::NativeSteered(response, accepted)
+                    });
                 }
                 Err(ModelError::Provider(ref error))
                     if error.category == ProviderErrorCategory::Authentication
@@ -1229,6 +1379,153 @@ fn attempt_message(history: HistoryMessage) -> RunMessage {
     RunMessage::pending(history.clone(), history.model_message())
 }
 
+/// Validate native accepted steering inputs and apply their requested skills
+/// before any history record is committed. Mirrors the ReAct loop's live
+/// steering validation so a native steer cannot bypass skill/annotation rules.
+fn accept_live_inputs(context: &RunContext, inputs: &[LiveInput]) -> Result<(), AgentError> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    let skill_support = context
+        .extensions
+        .get::<ExplicitSkillSelectionSupport>()
+        .is_some();
+    let selected = context.extensions.get::<RequestedSkills>();
+    let mut scratch = selected.is_some().then(RequestedSkills::default);
+    if let (Some(selected), Some(scratch)) = (selected.as_ref(), scratch.as_mut()) {
+        scratch.extend(&selected.names())?;
+    }
+    for input in inputs {
+        if !input.requested_skills.is_empty() && !skill_support {
+            return Err(AgentError::InvalidConfiguration(
+                "live explicit skills require an installed skills runtime".into(),
+            ));
+        }
+        if let Some(scratch) = scratch.as_mut() {
+            scratch.extend(&input.requested_skills)?;
+        }
+        validate_annotations(&input.annotations).map_err(AgentError::InvalidConfiguration)?;
+    }
+    if let Some(selected) = selected {
+        for input in inputs {
+            selected.extend(&input.requested_skills)?;
+        }
+    }
+    Ok(())
+}
+
+/// Build the durable user messages for native accepted steering inputs, using
+/// the same public/model projections as the engine's live-steering boundary.
+fn live_input_messages(
+    run_id: RunId,
+    inputs: &[LiveInput],
+    default_provenance: Option<MessageProvenance>,
+) -> Vec<RunMessage> {
+    inputs
+        .iter()
+        .map(|input| {
+            let annotations = input.annotations.clone();
+            let requested_skills = input.requested_skills.clone();
+            let provenance = input
+                .provenance
+                .clone()
+                .or_else(|| default_provenance.clone());
+            let content = input.content.clone();
+            RunMessage::in_context(
+                HistoryMessage::user(run_id, &content)
+                    .with_annotations(annotations.clone())
+                    .with_requested_skills(requested_skills)
+                    .with_provenance(provenance.clone()),
+                Message::user(content)
+                    .with_annotations(annotations)
+                    .with_provenance(provenance),
+            )
+        })
+        .collect()
+}
+
+/// Outcome of racing one provider call against cancellation, timeout and soft
+/// steering preemption. `Steered` carries no response: the attempt's produced
+/// prefix is committed as interrupted and the provider future is dropped.
+enum AttemptCompletion {
+    Response(Box<Result<ChatResponse, ModelError>>),
+    Steered,
+}
+
+/// Wait until either the run's built-in steering queue or a host-owned live
+/// input source has pending input. Both hints are re-checked after every
+/// wake-up so a notification racing with a drain cannot be missed.
+fn has_pending_steering_hint(context: &RunContext) -> bool {
+    context.has_pending_steering() || host_pending_steering(context)
+}
+fn host_pending_steering(context: &RunContext) -> bool {
+    context
+        .extensions
+        .get::<LiveInputSourceService>()
+        .is_some_and(|source| source.0.has_pending())
+}
+
+async fn wait_for_any_steering(context: &RunContext) {
+    loop {
+        if has_pending_steering_hint(context) {
+            return;
+        }
+        let Some(source) = context.extensions.get::<LiveInputSourceService>() else {
+            context.wait_for_steering().await;
+            continue;
+        };
+        tokio::select! {
+            biased;
+            _ = context.wait_for_steering() => {}
+            _ = source.0.wait_for_pending(context) => {}
+        }
+    }
+}
+
+/// Wait until generic soft preemption should take over. While a native
+/// steering channel is active it owns pending steering (its WS loop peeks and
+/// confirms or rejects it), so wait until it consumes the pending input or
+/// falls back mid-attempt. Falling back inside one `generate()` call must
+/// enable soft preemption for the remaining SSE stream, not only next attempt.
+async fn wait_for_soft_steering(context: &RunContext) {
+    loop {
+        // The built-in queue is never visible to a host-native channel, so a
+        // pending entry there can always be preempted by the framework.
+        if context.has_pending_steering() {
+            return;
+        }
+        wait_for_any_steering(context).await;
+        if context.has_pending_steering() {
+            return;
+        }
+        // What remains is host-owned live steering. While native steering is
+        // active it owns that input (peek/confirm or reject), so wait for it
+        // to be consumed or for a WS->SSE fallback to release it.
+        let Some(channel) = context.extensions.get::<NativeSteerChannelService>() else {
+            return;
+        };
+        loop {
+            if context.has_pending_steering() {
+                return;
+            }
+            if !channel.0.native_steer_active() {
+                // Fallback happened. Preempt only if steering is still pending:
+                // a native steer that was consumed before fallback must not
+                // trigger a spurious model abort.
+                if host_pending_steering(context) {
+                    return;
+                }
+                break;
+            }
+            if !host_pending_steering(context) {
+                // The native channel consumed the pending input.
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+}
+
 struct AttemptStream<'a> {
     context: &'a RunContext,
     emitted: AtomicBool,
@@ -1237,6 +1534,7 @@ struct AttemptStream<'a> {
     legacy_open: AtomicBool,
     content: std::sync::Mutex<Vec<HistoryContentBlock>>,
     items: std::sync::Mutex<std::collections::BTreeMap<usize, AttemptItem>>,
+    accepted_steers: std::sync::Mutex<Vec<LiveInput>>,
     tool_boundary: std::sync::Mutex<Option<usize>>,
     buffered_items: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<OutputEvent>>>,
     history_step: HistoryStep,
@@ -1248,6 +1546,7 @@ struct AttemptItem {
     phase: Option<String>,
     text: String,
     ended: bool,
+    aborted: bool,
 }
 
 impl AttemptStream<'_> {
@@ -1277,6 +1576,23 @@ impl AttemptStream<'_> {
             .unwrap_or_default();
         for event in events {
             self.context.emit_output(event);
+        }
+    }
+    /// Flush deferred events for segments that precede `index`. Segments closed
+    /// before the final response (for example an aborted native-steer segment)
+    /// are never in `response.output_items`, but their start/delta/abort events
+    /// must still precede later response items in publication order.
+    fn flush_deferred_before(&self, index: usize) {
+        let earlier: Vec<usize> = self
+            .items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(item_index, _)| **item_index < index)
+            .map(|(item_index, _)| *item_index)
+            .collect();
+        for item_index in earlier {
+            self.flush_item(item_index);
         }
     }
     fn flush_all(&self) {
@@ -1335,7 +1651,9 @@ impl AttemptStream<'_> {
                 self.item_record(
                     *index,
                     item,
-                    if success || item.ended {
+                    if item.aborted {
+                        HistoryStatus::Interrupted
+                    } else if success || item.ended {
                         HistoryStatus::Completed
                     } else {
                         HistoryStatus::Interrupted
@@ -1343,6 +1661,130 @@ impl AttemptStream<'_> {
                 )
             })
             .collect()
+    }
+    fn item_aborted(&self, index: usize) -> bool {
+        self.items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&index)
+            .is_some_and(|item| item.aborted)
+    }
+    /// Interrupted (aborted old) items first, then every other item, both in
+    /// output-index order, so accepted user messages can be inserted between
+    /// the aborted segment and its successor.
+    fn history_items_split(&self, success: bool) -> (Vec<HistoryMessage>, Vec<HistoryMessage>) {
+        let items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        let mut aborted = Vec::new();
+        let mut others = Vec::new();
+        for (index, item) in items.iter() {
+            let status = if item.aborted {
+                HistoryStatus::Interrupted
+            } else if success || item.ended {
+                HistoryStatus::Completed
+            } else {
+                HistoryStatus::Interrupted
+            };
+            let record = self.item_record(*index, item, status);
+            if item.aborted {
+                aborted.push(record);
+            } else {
+                others.push(record);
+            }
+        }
+        (aborted, others)
+    }
+    /// Commit the produced prefix as an interrupted step and close every open
+    /// message id with `framework.message.aborted`. The subsequent
+    /// `AttemptStream::drop` emits `MessageAborted` and `StepFinished`.
+    async fn commit_steered(
+        &self,
+        history_step: &mut HistoryStep,
+        history_message: &mut HistoryMessage,
+    ) -> Result<(), AgentError> {
+        let accepted = std::mem::take(
+            &mut *self
+                .accepted_steers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        accept_live_inputs(self.context, &accepted)?;
+        history_step.status = HistoryStatus::Interrupted;
+        history_step.finished_at_ms = Some(unix_time_ms());
+        history_message.status = HistoryStatus::Interrupted;
+        history_message.content = self
+            .content
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if accepted.is_empty() {
+            let mut messages = self.history_items(false);
+            if self.legacy_open.load(Ordering::Acquire) {
+                messages.push(history_message.clone());
+            }
+            if let Some(writer) = self.context.extensions.get::<HistoryCommitterService>() {
+                writer
+                    .0
+                    .model_attempt(
+                        history_step.clone(),
+                        messages.into_iter().map(attempt_message).collect(),
+                        None,
+                        Default::default(),
+                    )
+                    .await?;
+            }
+        } else {
+            // Native steers accepted before this soft abort are already
+            // durable user inputs: keep them between the aborted segment and
+            // any partially produced successor segment.
+            let (aborted, others) = self.history_items_split(false);
+            let mut records = Vec::new();
+            records.extend(aborted.into_iter().map(attempt_message));
+            records.extend(live_input_messages(
+                self.context.run_id,
+                &accepted,
+                self.context.message_provenance(),
+            ));
+            records.extend(others.into_iter().map(attempt_message));
+            if self.legacy_open.load(Ordering::Acquire) {
+                records.push(attempt_message(history_message.clone()));
+            }
+            if let Some(writer) = self.context.extensions.get::<HistoryCommitterService>() {
+                writer
+                    .0
+                    .model_attempt(history_step.clone(), records, None, Default::default())
+                    .await?;
+            }
+        }
+        // Flush deferred segment events before the abort markers so consumers
+        // observe MessageStarted/TextDelta ahead of framework.message.aborted.
+        self.flush_all();
+        if self.legacy_open.load(Ordering::Acquire) {
+            self.context.emit_output(OutputEvent::Custom {
+                name: "framework.message.aborted".into(),
+                value: serde_json::json!({
+                    "messageId": self.message_id,
+                    "reason": "steered",
+                }),
+            });
+        }
+        let open: Vec<usize> = self
+            .items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, item)| !item.ended && !item.aborted)
+            .map(|(index, _)| *index)
+            .collect();
+        for index in open {
+            self.context.emit_output(OutputEvent::Custom {
+                name: "framework.message.aborted".into(),
+                value: serde_json::json!({
+                    "messageId": self.item_id(index),
+                    "reason": "steered",
+                }),
+            });
+        }
+        Ok(())
     }
     fn fail(&self, error: impl Into<String>) {
         let mut current = self.stream_error.lock().unwrap_or_else(|e| e.into_inner());
@@ -1428,6 +1870,9 @@ impl ChatStream for AttemptStream<'_> {
     async fn message_start(&self, index: usize, phase: Option<&str>) {
         let (created, ended, current_phase) = {
             let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+            if items.get(&index).is_some_and(|item| item.aborted) {
+                return;
+            }
             let created = !items.contains_key(&index);
             let item = items.entry(index).or_default();
             if let Some(phase) = phase {
@@ -1479,6 +1924,9 @@ impl ChatStream for AttemptStream<'_> {
             let Some(item) = items.get_mut(&index) else {
                 return;
             };
+            if item.aborted {
+                return;
+            }
             if item.ended {
                 self.fail("model streamed text after message end");
                 return;
@@ -1496,6 +1944,9 @@ impl ChatStream for AttemptStream<'_> {
         self.context.text_delta(text).await;
     }
     async fn message_end(&self, index: usize, phase: Option<&str>, text: &str) {
+        if self.item_aborted(index) {
+            return;
+        }
         self.message_start(index, phase).await;
         let item = self
             .items
@@ -1504,6 +1955,9 @@ impl ChatStream for AttemptStream<'_> {
             .get(&index)
             .cloned()
             .unwrap_or_default();
+        if item.aborted {
+            return;
+        }
         if !text.is_empty() {
             if let Some(suffix) = text.strip_prefix(&item.text) {
                 if !suffix.is_empty() {
@@ -1521,6 +1975,10 @@ impl ChatStream for AttemptStream<'_> {
         let (item, newly_ended) = {
             let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
             let item = items.get_mut(&index).expect("message was started");
+            // A concurrent abort wins over a normal completion.
+            if item.aborted {
+                return;
+            }
             let newly_ended = !item.ended;
             item.ended = true;
             (item.clone(), newly_ended)
@@ -1546,11 +2004,17 @@ impl ChatStream for AttemptStream<'_> {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .get_mut(&index)
+                    && !item.aborted
                 {
                     item.ended = false;
                 }
                 return;
             }
+        }
+        if self.item_aborted(index) {
+            // An abort raced the history commit; the final attempt commit
+            // records the interrupted status, so never emit a normal finish.
+            return;
         }
         if newly_ended {
             self.emit_item(
@@ -1563,6 +2027,56 @@ impl ChatStream for AttemptStream<'_> {
                 },
             );
         }
+    }
+    async fn message_abort(&self, index: usize, reason: &str) {
+        // Ensure the item exists so its start/metadata events precede the
+        // abort markers. An already-aborted item is closed exactly once.
+        let exists = self
+            .items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&index);
+        if !exists {
+            self.message_start(index, None).await;
+        }
+        {
+            let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(item) = items.get_mut(&index) else {
+                return;
+            };
+            if item.aborted {
+                return;
+            }
+            item.ended = true;
+            item.aborted = true;
+        }
+        // Aborted output is observable state: never silently retry and replay
+        // this attempt over the closed segment.
+        self.emitted.store(true, Ordering::Release);
+        let message_id = self.item_id(index);
+        self.emit_item(
+            index,
+            OutputEvent::Custom {
+                name: "framework.message.aborted".into(),
+                value: serde_json::json!({
+                    "messageId": message_id,
+                    "reason": reason,
+                }),
+            },
+        );
+        self.emit_item(index, OutputEvent::MessageAborted { message_id });
+    }
+    async fn steer_accepted(&self, inputs: Vec<LiveInput>) {
+        if inputs.is_empty() {
+            return;
+        }
+        // Keep provider-acknowledged steering in acceptance order. The final
+        // attempt commit places these user messages between an aborted old
+        // segment and its successor, so they are committed exactly once.
+        self.accepted_steers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(inputs);
     }
     async fn tool_boundary(&self, index: usize) {
         let mut boundary = self.tool_boundary.lock().unwrap_or_else(|e| e.into_inner());
@@ -1591,6 +2105,14 @@ impl ChatExecutor for ModelInvoker {
         context: &RunContext,
     ) -> Result<ChatResponse, AgentError> {
         self.invoke(call, memory, context).await
+    }
+    async fn invoke_steerable(
+        &self,
+        call: ModelCall<'_>,
+        memory: &mut dyn ConversationSession,
+        context: &RunContext,
+    ) -> Result<ModelInvokeOutcome, AgentError> {
+        self.invoke_steerable(call, memory, context).await
     }
     async fn invoke_auxiliary(
         &self,

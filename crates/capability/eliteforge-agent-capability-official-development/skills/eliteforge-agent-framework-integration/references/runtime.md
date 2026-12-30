@@ -87,7 +87,32 @@ agent.steer(&control, "Prioritize checking the orders module")?;
 let result = agent.wait(handle).await?;
 ```
 
-The server stores `control` in an in-memory map keyed by run/execution so other requests can handle user actions. A successful `steer` only enqueues the message; it does not interrupt an in-flight model or tool call. A new execution or resume requires a new `control`; cancellation does not undo business side effects that have already occurred.
+The server stores `control` in an in-memory map keyed by run/execution so other requests can handle user actions. Steering entry points (`agent.steer`, `agent.steer_content`, and host-attributed `RunControl::notify`) enqueue a `LiveInput` and wake the executing loop; success acknowledges in-memory admission only, not persistence or model processing. Closed, cancelled, and non-steerable runs reject steering. A new execution or resume requires a new `control`; cancellation does not undo business side effects that have already occurred.
+
+### Fast Steering in the ReAct Loop
+
+Unaddressed live steering takes effect inside the active step, not only between steps. Steering admission pushes the `LiveInput` into the run queue and sets an atomic pending flag plus a `Notify`; `ModelInvoker` and the ReAct loop wake on either this built-in queue or a host-owned `LiveInputSource` (`has_pending` / `wait_for_pending`).
+
+- **During a model stream:** pending steering drops the in-flight provider future while reasoning, text, or tool-call arguments are streaming. The produced prefix is committed with `HistoryStatus::Interrupted` and `in_model_context = false`, so it remains visible in history but never enters later model context. Each still-open message emits a custom output event (`framework.message.aborted`, `{"messageId":..., "reason":"steered"}`), followed by `MessageAborted` and `StepFinished` output events as the attempt stream closes. No `on_failure` callback runs and the attempt is not retried. Manual context compaction calls are never steerable and do not consume pending steering.
+- **Before a tool batch:** serial and parallel dispatch check pending steering before claiming another call. Calls already `Started` are awaited to completion; calls still `Planned` or `Approved` are skipped with `ToolOutput.structured = {"kind":"toolSkipped","skipped":true,"reason":"steered"}` and a text telling the model to replan from the new instruction. Skipped calls perform no side effects, and the next model step receives their results and replans.
+- **At a boundary:** steering drained before a model call or at the final-reply boundary is recorded without aborting a model response. Multiple concurrent steers are validated as one batch (a bad skill or annotation is rejected before any record changes), upserted into history, committed by one checkpoint save, and only then published as one `AgentEvent::Steered` per input in acceptance order.
+- **Loop progress:** a soft-preempted model call does not advance the ReAct step counter, accumulated usage, or final output. The loop drains and persists the pending input, then runs the model step again with the new user message. More than 8 consecutive soft preemptions without a completed response fail the run with a steering-loop error instead of spinning indefinitely. A custom `ChatExecutor` that does not implement `invoke_steerable` keeps the default non-preemptible `invoke` behavior.
+
+### Native Responses WebSocket Steering (Optional)
+
+With `eliteforge-agent-official-plugin-model-http` and an opted-in Responses model, a host-provided `NativeSteerChannel` can forward pending steering upstream through the Responses WebSocket `response.steer` protocol instead of dropping the provider call. Configuration, transport, and fallback details are in [Model Integration](models.md#responses-websocket-native-steering).
+
+Core exposes the underlying contracts for custom loops, host channels, and model adapters:
+
+| Contract | Purpose |
+| --- | --- |
+| `NativeSteerChannel` / `NativeSteerChannelService` | Two-phase host bridge: `wait_for_pending`, `peek_inputs`, `confirm_accepted`, `native_steer_active`, `fallback_to_soft_preempt`. Inputs may be confirmed locally only after upstream emits `response.steer.accepted`. |
+| `RunContext::has_pending_steering` / `wait_for_steering`, `SteeringState::{notify, has_pending}` | Lock-free pending check and wake-up for the built-in run queue. |
+| `LiveInputSource::{has_pending, wait_for_pending}` | Optional push hints for host-owned live input; the defaults preserve polling semantics. `LiveInput` is serializable so adapters can carry it in stream events. |
+| `ChatExecutor::invoke_steerable` / `ModelInvokeOutcome` | Steerable model step returning `Completed(ChatResponse)`, `Steered`, or `NativeSteered(ChatResponse, Vec<LiveInput>)`; the default `invoke_steerable` delegates to `invoke` and stays non-preemptible. |
+| `ChatStream::{message_abort, steer_accepted}` | Adapter hooks for closing an output item with an abort reason and reporting upstream-accepted steering inputs; both default to no-ops. |
+
+When native steering succeeds, one model attempt commits the accepted user inputs between the aborted old segment and its successor, returns `NativeSteered(response, inputs)`, and the engine emits `Steered` then continues with `response` as a completed step without calling the model again. A steer that is rejected, unconfirmed, or dropped is never confirmed locally; its input stays pending for generic soft preemption, and the model call falls back to HTTP SSE.
 
 ## 5. Human Q&A
 

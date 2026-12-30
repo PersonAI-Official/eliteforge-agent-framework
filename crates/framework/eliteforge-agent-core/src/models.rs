@@ -631,6 +631,21 @@ pub struct ModelCall<'a> {
     pub options: &'a GenerationOptions,
 }
 
+/// Result of one steerable model step.
+#[derive(Debug)]
+pub enum ModelInvokeOutcome {
+    /// The model produced a complete response.
+    Completed(ChatResponse),
+    /// A live steering input preempted the in-flight generation before it
+    /// completed.
+    Steered,
+    /// Native steering was accepted upstream. The successor response is
+    /// already produced and committed; the engine should emit `Steered` and
+    /// continue with this response as a normal `Completed` result without
+    /// invoking the model again.
+    NativeSteered(ChatResponse, Vec<LiveInput>),
+}
+
 #[async_trait]
 pub trait ChatExecutor: Send + Sync {
     async fn validate_async(&self) -> Result<(), AgentError> {
@@ -650,6 +665,18 @@ pub trait ChatExecutor: Send + Sync {
         memory: &mut dyn ConversationSession,
         context: &RunContext,
     ) -> Result<ChatResponse, AgentError>;
+    /// Invoke one steerable model step. The default preserves the existing
+    /// non-preemptible behavior for executors that do not opt in.
+    async fn invoke_steerable(
+        &self,
+        call: ModelCall<'_>,
+        memory: &mut dyn ConversationSession,
+        context: &RunContext,
+    ) -> Result<ModelInvokeOutcome, AgentError> {
+        self.invoke(call, memory, context)
+            .await
+            .map(ModelInvokeOutcome::Completed)
+    }
     async fn invoke_auxiliary(
         &self,
         model: &ModelRef,

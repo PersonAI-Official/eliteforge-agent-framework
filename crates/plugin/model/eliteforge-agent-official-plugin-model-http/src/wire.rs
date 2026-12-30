@@ -78,20 +78,51 @@ impl fw::ChatModel for ProtocolChatModel {
         config.temperature = request.options.temperature.or(config.temperature);
         config.top_p = request.options.top_p.or(config.top_p);
         config.max_tokens = request.options.max_output_tokens;
+        // Manual compaction calls are never steerable; they share the run
+        // extensions but must not consume pending live steering.
+        let steer = if request
+            .extensions
+            .get::<fw::ContextCompactionRequest>()
+            .is_some()
+        {
+            None
+        } else {
+            request
+                .extensions
+                .get::<fw::NativeSteerChannelService>()
+                .map(|service| {
+                    let pool = request
+                        .extensions
+                        .get::<ResponsesWebSocketPoolService>()
+                        .map(|service| service.0.clone())
+                        .unwrap_or_default();
+                    let scope = request
+                        .extensions
+                        .get::<ResponsesWebSocketScope>()
+                        .map(|scope| scope.0.clone());
+                    ResponsesSteerOptions::new(service.0.clone(), pool, scope)
+                })
+        };
         let client = HttpProtocolClient::new(self.factory.create(&self.config).await?);
         let response = if self.streaming {
             let (tx, mut rx) = tokio::sync::mpsc::channel(256);
             let overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let callback_overflow = overflow.clone();
-            let operation = client.generate_stream(
-                &config,
-                &input,
-                Arc::new(move |event| {
-                    if tx.try_send(event).is_err() {
-                        callback_overflow.store(true, std::sync::atomic::Ordering::Release);
+            let callback = Arc::new(move |event| {
+                if tx.try_send(event).is_err() {
+                    callback_overflow.store(true, std::sync::atomic::Ordering::Release);
+                }
+            });
+            let operation = async {
+                match steer {
+                    Some(steer) => {
+                        client
+                            .generate_stream_with_steer(&config, &input, callback, Some(steer))
+                            .await
                     }
-                }),
-            );
+                    None => client.generate_stream(&config, &input, callback).await,
+                }
+            };
             tokio::pin!(operation);
             let result = loop {
                 if overflow.load(std::sync::atomic::Ordering::Acquire) {
@@ -148,6 +179,18 @@ async fn emit(stream: &dyn fw::ChatStream, event: ModelStreamEvent) {
         ModelStreamEventKind::ToolBoundary => {
             if let Some(index) = event.output_index {
                 stream.tool_boundary(index).await
+            }
+        }
+        ModelStreamEventKind::MessageAbort => {
+            if let Some(index) = event.output_index {
+                stream.message_abort(index, &event.delta).await
+            }
+        }
+        ModelStreamEventKind::SteerAccepted => {
+            // A malformed payload must never panic a stream task; ignore it and
+            // keep the underlying pending steering untouched for soft preempt.
+            if let Ok(inputs) = serde_json::from_str::<Vec<fw::LiveInput>>(&event.delta) {
+                stream.steer_accepted(inputs).await;
             }
         }
     }

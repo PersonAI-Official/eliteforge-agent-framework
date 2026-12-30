@@ -58,6 +58,10 @@ Both frameworks implement this via the message component's `showActions` prop (R
 
 Trailing expand chevrons on work-process summaries, groups, and tool items appear only when the corresponding row is hovered or receives keyboard focus on fine-pointer devices with hover support; devices without hover or with coarse pointers keep them visible. Hidden chevrons preserve their reserved space and do not change expansion state or hit area. This behavior has been available since `1.0.0-preview.4`.
 
+### Steered reply closure hint (next release `1.0.0-preview.53`)
+
+React `ChatBubble` renders a quiet inline `.ef-chat__steer-note` line inside an assistant card when the live message carries `interruptedBySteer: true` (set by `CUSTOM("framework.message.aborted", { reason: "steered" })`). It reuses `--agent-ui-chat-text-muted` and `--agent-ui-chat-border` for a muted label and 6px dot, adds no variables, anchors, or motion, and leaves completed reply appearance unchanged. Vue and React Native do not render this hint yet; hosts can present the same optional `ChatMessage.interruptedBySteer` contract in their own message components.
+
 ## Conversation History Rail
 
 Starting in `1.0.0-preview.12`, the React/Vue history rail shares `packages/chat-core/src/history-rail.css`, imported by `styles.css` in both frameworks and bundled into the build (not a separate npm CSS entry). It is absolutely positioned in the chat's existing left gutter without altering text or composer widths. Normal turns render as micro-dots and the active turn as a short vertical bar; transparent buttons supply a wider hit area, and hover or focus displays the single prompt plus up to two lines of plain-text reply. Previews do not render links, images, or Mermaid, and stay out of body layout flow.

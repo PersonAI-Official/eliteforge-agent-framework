@@ -12,6 +12,26 @@ use std::{
 };
 #[path = "tool_batches.rs"]
 mod tool_batches;
+
+/// Bound on consecutive model soft preemptions without a completed response.
+/// Repeated steering must converge on a completed model step instead of
+/// looping forever without making progress.
+const MAX_CONSECUTIVE_STEER_PREEMPTIONS: usize = 8;
+
+/// Structured result for a call that was never dispatched because live
+/// steering arrived first. Started calls are always allowed to finish.
+fn steered_skipped_output() -> ToolOutput {
+    let mut output = ToolOutput::text(
+        "Tool not executed: user provided a new steering instruction before this tool started. Re-evaluate your plan using the user's latest message.",
+    );
+    output.structured = Some(serde_json::json!({
+        "kind": "toolSkipped",
+        "skipped": true,
+        "reason": "steered",
+    }));
+    output
+}
+
 pub struct ModelExecutionEngine {
     lease_duration: Duration,
 }
@@ -387,6 +407,7 @@ impl ModelExecutionEngine {
                         services,
                         processed_results: Default::default(),
                         published_batch_snapshots: Default::default(),
+                        consecutive_steer_preemptions: 0,
                     };
                     let result = match runtime.save(None).await {
                         Ok(()) => runtime.execute().await,
@@ -939,10 +960,37 @@ struct ModelExecutionRuntime<'a> {
     processed_results: BTreeSet<RunId>,
     published_batch_snapshots:
         std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    // Consecutive model soft preemptions since the last completed response.
+    consecutive_steer_preemptions: usize,
 }
 impl ModelExecutionRuntime<'_> {
     fn has_started_tools(&self) -> bool {
         matches!(&self.state.cursor,ReactCursor::Tools { executions,.. } if executions.iter().any(|e|matches!(e.state,ToolExecutionState::Started)))
+    }
+    /// Live steering is pending either in the framework queue or in a host
+    /// live-input source. Both hints are advisory and lock-free.
+    fn has_pending_steering(&self) -> bool {
+        self.context.has_pending_steering()
+            || self
+                .context
+                .extensions
+                .get::<LiveInputSourceService>()
+                .is_some_and(|source| source.0.has_pending())
+    }
+    /// Close every call that has not started yet because live steering arrived.
+    /// Calls already in `Started` always run to completion.
+    fn skip_unstarted_tools(&mut self) {
+        let ReactCursor::Tools { executions, .. } = &mut self.state.cursor else {
+            return;
+        };
+        for execution in executions.iter_mut() {
+            if matches!(
+                execution.state,
+                ToolExecutionState::Planned | ToolExecutionState::Approved
+            ) {
+                execution.state = ToolExecutionState::Finished(steered_skipped_output());
+            }
+        }
     }
     /// Adopt the shared head's latest cursor and records. Model and budget
     /// stages commit through the head while tools run; a stale working copy
@@ -1360,23 +1408,40 @@ impl ModelExecutionRuntime<'_> {
         promote_carrying_message(&mut self.records, message_id);
     }
     async fn record_steering(&mut self, pending: Vec<LiveInput>) -> Result<(), AgentError> {
-        for input in pending {
-            if !input.requested_skills.is_empty()
-                && self
-                    .context
-                    .extensions
-                    .get::<ExplicitSkillSelectionSupport>()
-                    .is_none()
-            {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        // Validate the whole batch before touching durable records or the
+        // shared skill selection, so a rejected input leaves no partial state.
+        let skill_support = self
+            .context
+            .extensions
+            .get::<ExplicitSkillSelectionSupport>()
+            .is_some();
+        let selected = self.context.extensions.get::<RequestedSkills>();
+        let mut scratch = selected.is_some().then(RequestedSkills::default);
+        if let (Some(selected), Some(scratch)) = (selected.as_ref(), scratch.as_mut()) {
+            scratch.extend(&selected.names())?;
+        }
+        for input in &pending {
+            if !input.requested_skills.is_empty() && !skill_support {
                 return Err(AgentError::InvalidConfiguration(
                     "live explicit skills require an installed skills runtime".into(),
                 ));
             }
-            if let Some(selected) = self.context.extensions.get::<RequestedSkills>() {
-                selected.extend(&input.requested_skills)?;
-                self.state.request.requested_skills = selected.names();
+            if let Some(scratch) = scratch.as_mut() {
+                scratch.extend(&input.requested_skills)?;
             }
             validate_annotations(&input.annotations).map_err(AgentError::InvalidConfiguration)?;
+        }
+        if let Some(selected) = selected {
+            for input in &pending {
+                selected.extend(&input.requested_skills)?;
+            }
+            self.state.request.requested_skills = selected.names();
+        }
+        let mut steered = Vec::with_capacity(pending.len());
+        for input in pending {
             let annotations = input.annotations;
             let requested_skills = input.requested_skills;
             let provenance = input
@@ -1397,9 +1462,13 @@ impl ModelExecutionRuntime<'_> {
                         .with_provenance(provenance),
                 ),
             );
-            // Persist the message before publishing the live event, including
-            // at the final reply boundary.
-            self.save(Some(AgentEvent::Steered(text))).await?;
+            steered.push(text);
+        }
+        // Persist every steered message in one checkpoint before publishing any
+        // live event, including at the final reply boundary.
+        self.save(None).await?;
+        for text in steered {
+            self.context.emit(AgentEvent::Steered(text)).await;
         }
         Ok(())
     }
@@ -1508,15 +1577,14 @@ impl ModelExecutionRuntime<'_> {
                     model_context
                         .extensions
                         .insert(HistoryCommitterService(journal.clone()));
-                    let response = if let Some(response) = self.state.pending_model_response.take()
-                    {
-                        Ok(response)
+                    let outcome = if let Some(response) = self.state.pending_model_response.take() {
+                        Ok(ModelInvokeOutcome::Completed(response))
                     } else {
                         self.services
                             .models
                             .as_ref()
                             .ok_or(AgentError::MissingService("ChatModel"))?
-                            .invoke(
+                            .invoke_steerable(
                                 ModelCall {
                                     stage: &self.state.request.model_stage,
                                     step: self.state.steps + 1,
@@ -1533,7 +1601,65 @@ impl ModelExecutionRuntime<'_> {
                     // The committer committed this step's messages, tool calls
                     // and recovery response under the shared head.
                     self.reload_head().await;
-                    let response = response?;
+                    let response = match outcome? {
+                        ModelInvokeOutcome::Steered => {
+                            // A soft preemption produced no completed step: leave
+                            // steps, usage and output untouched and return to the
+                            // top to drain and persist the steering input. Bound
+                            // consecutive preemptions so steering cannot spin the
+                            // loop forever without a completed model response.
+                            self.consecutive_steer_preemptions =
+                                self.consecutive_steer_preemptions.saturating_add(1);
+                            if self.consecutive_steer_preemptions
+                                > MAX_CONSECUTIVE_STEER_PREEMPTIONS
+                            {
+                                return Err(AgentError::Run(
+                                    "too many consecutive steering preemptions without a completed model response".into(),
+                                ));
+                            }
+                            continue;
+                        }
+                        ModelInvokeOutcome::Completed(response) => {
+                            self.consecutive_steer_preemptions = 0;
+                            response
+                        }
+                        ModelInvokeOutcome::NativeSteered(response, inputs) => {
+                            // Native steering was accepted upstream and answered
+                            // by the successor response; its user messages are
+                            // already committed by the model attempt. Publish
+                            // the steered notifications and mirror the skill
+                            // selection without saving or invoking again.
+                            self.consecutive_steer_preemptions = 0;
+                            let skill_support = self
+                                .context
+                                .extensions
+                                .get::<ExplicitSkillSelectionSupport>()
+                                .is_some();
+                            let selected = self.context.extensions.get::<RequestedSkills>();
+                            for input in &inputs {
+                                if !input.requested_skills.is_empty() && !skill_support {
+                                    return Err(AgentError::InvalidConfiguration(
+                                        "live explicit skills require an installed skills runtime"
+                                            .into(),
+                                    ));
+                                }
+                                validate_annotations(&input.annotations)
+                                    .map_err(AgentError::InvalidConfiguration)?;
+                            }
+                            if let Some(selected) = selected {
+                                for input in &inputs {
+                                    selected.extend(&input.requested_skills)?;
+                                }
+                                self.state.request.requested_skills = selected.names();
+                            }
+                            for input in inputs {
+                                self.context
+                                    .emit(AgentEvent::Steered(input.content.protocol_text()))
+                                    .await;
+                            }
+                            response
+                        }
+                    };
                     // Maintenance assembles and persists context through the same model
                     // service, but has no reply message or further ReAct stage.
                     if self
@@ -1940,6 +2066,13 @@ impl ModelExecutionRuntime<'_> {
                     continue;
                 }
                 self.context.check_cancelled()?;
+                if self.has_pending_steering() {
+                    // Steering arrived before this call was dispatched. Calls
+                    // already started have completed above; leave every
+                    // not-yet-started call skipped so the model can replan.
+                    self.skip_unstarted_tools();
+                    break;
+                }
                 let execution = self.execution(index).clone();
                 self.execution_mut(index).state = ToolExecutionState::Started;
                 self.save(Some(AgentEvent::ToolStarted {
@@ -1972,6 +2105,11 @@ impl ModelExecutionRuntime<'_> {
                 "tool execution ended without a confirmed result".into(),
             ));
         }
+        // Parallel dispatch stops claiming slots once steering is pending and
+        // every started call was drained above. Any call that never started is
+        // therefore skipped; this also closes the window where the host's
+        // pending hint clears before the batch finishes committing.
+        self.skip_unstarted_tools();
         self.complete_tool_batch().await?;
         if self.state.tool_batch_limit_reached {
             return self
@@ -2103,6 +2241,7 @@ impl ModelExecutionRuntime<'_> {
                 && failure.is_none()
                 && self.context.check_cancelled().is_ok()
                 && self.state.interactions.is_empty()
+                && !self.has_pending_steering()
             {
                 let Some(index) = pending.next() else {
                     break;
@@ -2111,6 +2250,11 @@ impl ModelExecutionRuntime<'_> {
                 // Persist only the calls occupying a dispatch slot. Queued calls
                 // remain Planned/Approved and become NotExecuted on cancellation.
                 self.reload_head().await;
+                if self.has_pending_steering() {
+                    // A steer landed while the head was reloading: do not claim
+                    // this slot; the unstarted call is skipped after drain.
+                    break;
+                }
                 self.execution_mut(index).state = ToolExecutionState::Started;
                 self.save(Some(AgentEvent::ToolStarted {
                     tool_id: execution.tool_id.clone(),
@@ -2396,6 +2540,7 @@ impl HistoryCommitter for ReactBudgetJournal {
             for record in next.records.messages.iter_mut().filter(|m| {
                 m.history.step_id.as_deref() == Some(step.id.as_str())
                     && m.context.tool_calls.is_empty()
+                    && m.history.status != HistoryStatus::Interrupted
             }) {
                 record.in_model_context = true;
             }
@@ -2452,11 +2597,18 @@ impl HistoryCommitter for ReactBudgetJournal {
                 .map_err(|_| StateError::Invalid("invalid history ReAct state".into()))?;
         }
         // The whole step, after the backfill, so the delta is the stored truth.
+        // Accepted native-steer user messages are committed by the same
+        // attempt but are not tied to the step id; carry any record changed in
+        // this commit as well so they are durable instead of only present in
+        // the in-memory head.
         delta.messages = next
             .records
             .messages
             .iter()
-            .filter(|m| m.history.step_id.as_deref() == Some(step.id.as_str()))
+            .filter(|m| {
+                m.history.step_id.as_deref() == Some(step.id.as_str())
+                    || current.records.message(m.id()) != Some(*m)
+            })
             .cloned()
             .collect();
         self.commit_head(&mut current, next, delta).await

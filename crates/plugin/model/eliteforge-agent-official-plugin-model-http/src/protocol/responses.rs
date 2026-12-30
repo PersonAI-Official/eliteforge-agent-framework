@@ -104,6 +104,96 @@ fn include_in_input(message: &AgentMessage, supports_developer_role: bool) -> bo
     !(supports_developer_role && message.role == "system" && message.instruction_origin.is_some())
 }
 
+/// Native Responses WebSocket create payload (`response.create` + request).
+pub fn responses_websocket_create_event(
+    config: &AgentModelConfig,
+    request: &ModelRequest,
+) -> Value {
+    let mut payload = responses_request(config, request);
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("type".into(), json!("response.create"));
+    }
+    payload
+}
+
+/// Encode two-phase steering inputs (`NativeSteerChannel::peek_inputs`) as
+/// Responses `input` items for `response.steer`. Nothing is removed or
+/// confirmed here; the caller confirms only after upstream acceptance.
+pub fn responses_steer_input_items(
+    inputs: &[eliteforge_agent_core::LiveInput],
+) -> Result<Vec<Value>, String> {
+    let mut items = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let message =
+            crate::messages::decode(&eliteforge_agent_core::Message::user(input.content.clone()))
+                .map_err(|error| format!("invalid steering input: {error}"))?;
+        items.push(responses_input_item_json(&message));
+    }
+    Ok(items)
+}
+
+/// Event type of a Responses frame. Accepts the standard top-level `type` and
+/// a nested `response.type` for compatible gateways.
+pub(crate) fn responses_event_type(event: &Value) -> Option<&str> {
+    event
+        .get("type")
+        .and_then(Value::as_str)
+        .or_else(|| event.pointer("/response/type").and_then(Value::as_str))
+}
+
+/// Response id carried by `response.created`/`response.completed`, tolerating
+/// both the nested response object and a flat event.
+pub(crate) fn responses_response_id(event: &Value) -> Option<&str> {
+    event
+        .pointer("/response/id")
+        .or_else(|| event.get("id"))
+        .and_then(Value::as_str)
+}
+
+/// `incomplete_details.reason` from either `response.incomplete_details` or a
+/// nested response object.
+pub(crate) fn responses_incomplete_reason(event: &Value) -> Option<&str> {
+    event
+        .pointer("/response/incomplete_details/reason")
+        .or_else(|| event.pointer("/incomplete_details/reason"))
+        .and_then(Value::as_str)
+}
+
+pub(crate) fn is_steered_incomplete(event: &Value) -> bool {
+    responses_event_type(event) == Some("response.incomplete")
+        && responses_incomplete_reason(event) == Some("steered")
+}
+
+/// Token usage from a Responses event (top-level or nested response).
+pub(crate) fn responses_event_usage(event: &Value) -> Option<ModelTokenUsage> {
+    parse_responses_usage(event)
+}
+
+/// Shift every provider output index in a terminal response into the native
+/// segment's framework output-index range.
+pub(crate) fn shift_response_output_indices(response: &mut ModelResponse, offset: usize) {
+    if offset == 0 {
+        return;
+    }
+    for item in &mut response.output_items {
+        match item {
+            ModelOutputItem::Message { output_index, .. }
+            | ModelOutputItem::ReasoningSummary { output_index, .. }
+            | ModelOutputItem::ToolCall { output_index, .. } => {
+                *output_index = output_index.saturating_add(offset);
+            }
+        }
+    }
+}
+
+pub(crate) fn shift_stream_event_output_index(event: &mut ModelStreamEvent, offset: usize) {
+    if offset > 0
+        && let Some(index) = event.output_index.as_mut()
+    {
+        *index = index.saturating_add(offset);
+    }
+}
+
 fn responses_input_value(messages: &[AgentMessage], supports_developer_role: bool) -> Value {
     let input_messages = messages
         .iter()
@@ -136,7 +226,7 @@ fn responses_input_value(messages: &[AgentMessage], supports_developer_role: boo
     )
 }
 
-fn parse_responses_stream_event(body: &Value) -> Option<ModelStreamEvent> {
+pub(crate) fn parse_responses_stream_event(body: &Value) -> Option<ModelStreamEvent> {
     let event_type = body.get("type").and_then(Value::as_str).unwrap_or_default();
     if matches!(
         event_type,
@@ -228,7 +318,7 @@ fn parse_responses_stream_terminal_response(body: &Value) -> Option<ModelRespons
     }
 }
 
-fn parse_responses_response(body: &Value) -> Option<ModelResponse> {
+pub(crate) fn parse_responses_response(body: &Value) -> Option<ModelResponse> {
     let response_id = body.get("id").and_then(Value::as_str).map(str::to_owned);
     let token_usage = parse_responses_usage(body);
     if let Some(output) = body.get("output").and_then(Value::as_array) {

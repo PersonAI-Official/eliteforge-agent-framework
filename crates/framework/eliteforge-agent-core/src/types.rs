@@ -2,7 +2,10 @@ use std::{
     any::{Any, TypeId},
     collections::{BTreeMap, HashMap, VecDeque},
     fmt,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use async_trait::async_trait;
@@ -1166,6 +1169,11 @@ pub trait ChatStream: Send + Sync {
         self.text_delta(text).await;
     }
     async fn message_end(&self, _index: usize, _phase: Option<&str>, _text: &str) {}
+    /// Marks a message item as aborted with a reason before its normal end.
+    async fn message_abort(&self, _index: usize, _reason: &str) {}
+    /// Reports native steering inputs already accepted upstream so the
+    /// framework can commit them in order at the final attempt boundary.
+    async fn steer_accepted(&self, _inputs: Vec<LiveInput>) {}
     /// Marks a provider tool item before later messages in the same response.
     async fn tool_boundary(&self, _index: usize) {}
 }
@@ -1632,6 +1640,12 @@ pub struct RunContext {
     pub cancellation: CancellationToken,
     #[doc(hidden)]
     pub steering: Arc<Mutex<SteeringState>>,
+    /// Shared wake-up signal mirroring `SteeringState::notify`.
+    #[doc(hidden)]
+    pub steering_notify: Arc<tokio::sync::Notify>,
+    /// Lock-free mirror of whether this run's steering queue is non-empty.
+    #[doc(hidden)]
+    pub steering_has_pending: Arc<AtomicBool>,
     #[doc(hidden)]
     pub events: broadcast::Sender<EventEnvelope>,
     #[doc(hidden)]
@@ -1661,8 +1675,17 @@ pub trait LiveInputSource: Send + Sync {
         run: &RunContext,
         seal_if_empty: bool,
     ) -> Result<Vec<crate::Content>, AgentError>;
+    /// Lock-free hint that host-owned live input is available.
+    fn has_pending(&self) -> bool {
+        false
+    }
+    /// Wait until host-owned live input may be available. The default never
+    /// completes, so sources without push notification keep polling semantics.
+    async fn wait_for_pending(&self, _run: &RunContext) {
+        std::future::pending::<()>().await
+    }
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveInput {
     pub annotations: Vec<crate::MessageAnnotation>,
     pub content: crate::Content,
@@ -1682,11 +1705,35 @@ impl From<crate::Content> for LiveInput {
 #[derive(Clone)]
 pub struct LiveInputSourceService(pub Arc<dyn LiveInputSource>);
 
+/// Two-phase native steering bridge for transports that can acknowledge an
+/// upstream steer before committing inputs locally.
+#[async_trait]
+pub trait NativeSteerChannel: Send + Sync {
+    /// Wait until host-owned live steering is pending.
+    async fn wait_for_pending(&self);
+    /// Preview pending inputs without removing or committing them.
+    async fn peek_inputs(&self) -> Result<Vec<LiveInput>, AgentError>;
+    /// Called ONLY after upstream emits `response.steer.accepted`.
+    async fn confirm_accepted(&self, count: usize) -> Result<Vec<LiveInput>, AgentError>;
+    /// Whether native steering currently owns preemption for this run.
+    fn native_steer_active(&self) -> bool {
+        true
+    }
+    /// Signal that native steering is unavailable so generic soft preemption
+    /// may take over.
+    fn fallback_to_soft_preempt(&self) {}
+}
+
+#[derive(Clone)]
+pub struct NativeSteerChannelService(pub Arc<dyn NativeSteerChannel>);
+
 #[derive(Default)]
 #[doc(hidden)]
 pub struct SteeringState {
     pub pending: VecDeque<LiveInput>,
     pub closed: bool,
+    pub notify: Arc<tokio::sync::Notify>,
+    pub has_pending: Arc<AtomicBool>,
 }
 
 impl RunContext {
@@ -1791,13 +1838,28 @@ impl RunContext {
             .map(|input| input.content)
             .collect()
     }
+    /// Lock-free read of whether live steering is queued for this run.
+    pub fn has_pending_steering(&self) -> bool {
+        self.steering_has_pending.load(Ordering::Acquire)
+    }
+    /// Wait until this run's built-in steering queue is non-empty. Registers
+    /// the waiter before re-checking so a concurrent enqueue cannot be missed.
+    pub async fn wait_for_steering(&self) {
+        loop {
+            let notified = self.steering_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.has_pending_steering() {
+                return;
+            }
+            notified.await;
+        }
+    }
     pub fn take_steering_inputs(&self) -> Vec<LiveInput> {
-        self.steering
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending
-            .drain(..)
-            .collect()
+        let mut state = self.steering.lock().unwrap_or_else(|e| e.into_inner());
+        let inputs = state.pending.drain(..).collect();
+        state.has_pending.store(false, Ordering::Release);
+        inputs
     }
     #[doc(hidden)]
     pub fn pending_or_seal(&self) -> Vec<String> {
@@ -1818,7 +1880,9 @@ impl RunContext {
         if state.pending.is_empty() {
             state.closed = true;
         }
-        state.pending.drain(..).collect()
+        let inputs = state.pending.drain(..).collect();
+        state.has_pending.store(false, Ordering::Release);
+        inputs
     }
     #[doc(hidden)]
     pub fn seal_steering(&self) {

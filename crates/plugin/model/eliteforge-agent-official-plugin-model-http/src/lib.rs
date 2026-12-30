@@ -19,6 +19,8 @@ mod transport;
 pub use transport::*;
 mod client;
 pub use client::*;
+mod responses_ws;
+pub use responses_ws::*;
 mod genai_bridge;
 
 mod wire;

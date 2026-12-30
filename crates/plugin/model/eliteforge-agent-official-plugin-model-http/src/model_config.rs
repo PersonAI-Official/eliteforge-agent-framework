@@ -23,6 +23,9 @@ pub struct AgentModelConfig {
     /// Other system messages remain `system` even when this is enabled.
     #[serde(default)]
     pub supports_developer_role: bool,
+    /// Opt in to native `response.steer` over the Responses WebSocket transport.
+    #[serde(default)]
+    pub supports_response_steer: bool,
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
     pub responses_stateful_enabled: bool,

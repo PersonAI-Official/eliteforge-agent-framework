@@ -1,4 +1,7 @@
-use crate::{accumulator::StreamAccumulator, protocol::adapter_for_protocol, *};
+use crate::{
+    ResponsesSteerOptions, ResponsesWsError, accumulator::StreamAccumulator,
+    protocol::adapter_for_protocol, *,
+};
 use eliteforge_agent_core as fw;
 use std::sync::{Arc, Mutex};
 
@@ -40,6 +43,101 @@ impl HttpProtocolClient {
         request: &ModelRequest,
         sink: Arc<dyn Fn(ModelStreamEvent) + Send + Sync>,
     ) -> Result<ModelResponse, fw::ModelError> {
+        self.generate_stream_sse(config, request, sink, 0).await
+    }
+
+    /// Stream through a native Responses WebSocket with opt-in `response.steer`.
+    ///
+    /// This is exactly [`Self::generate_stream`] when `steer` is `None`, when
+    /// the model is not an opted-in Responses model, or when the injected
+    /// transport cannot carry its own routing/authorization over WebSocket.
+    /// Otherwise a WebSocket failure falls back to HTTP SSE inside this call:
+    /// native segments already shown to the sink are closed with
+    /// `message_abort("steered")`, the run is marked for soft preemption via
+    /// [`fw::NativeSteerChannel::fallback_to_soft_preempt`], and the SSE replay
+    /// streams into a fresh output-index range so message identities never
+    /// collide. A definite upstream model error is returned without replay.
+    pub async fn generate_stream_with_steer(
+        &self,
+        config: &AgentModelConfig,
+        request: &ModelRequest,
+        sink: Arc<dyn Fn(ModelStreamEvent) + Send + Sync>,
+        steer: Option<ResponsesSteerOptions>,
+    ) -> Result<ModelResponse, fw::ModelError> {
+        let Some(steer) = steer else {
+            return self.generate_stream(config, request, sink).await;
+        };
+        if crate::genai_bridge::supported(config.protocol) {
+            return self.generate_stream(config, request, sink).await;
+        }
+        if config.protocol != AgentModelProtocol::Responses || !config.supports_response_steer {
+            // Native steering was never selected for this model; leave the
+            // channel's ownership decision to the caller that bound the model.
+            return self.generate_stream(config, request, sink).await;
+        }
+        let Some(target) = self.transport.responses_websocket_target(config) else {
+            // Custom transports keep their own routing/authorization; hand the
+            // preemption decision back to generic soft steering.
+            steer.channel.fallback_to_soft_preempt();
+            return self.generate_stream(config, request, sink).await;
+        };
+        let session = match steer
+            .pool
+            .acquire(steer.scope.as_deref(), config, &target)
+            .await
+        {
+            Ok(session) => session,
+            Err(error) => {
+                return self
+                    .ws_fallback_or_error(config, request, sink, &steer.channel, error)
+                    .await;
+            }
+        };
+        match session
+            .execute(config, request, &sink, Some(steer.channel.clone()))
+            .await
+        {
+            Ok(response) => Ok(response),
+            Err(error) => {
+                self.ws_fallback_or_error(config, request, sink, &steer.channel, error)
+                    .await
+            }
+        }
+    }
+
+    async fn ws_fallback_or_error(
+        &self,
+        config: &AgentModelConfig,
+        request: &ModelRequest,
+        sink: Arc<dyn Fn(ModelStreamEvent) + Send + Sync>,
+        channel: &Arc<dyn fw::NativeSteerChannel>,
+        error: ResponsesWsError,
+    ) -> Result<ModelResponse, fw::ModelError> {
+        match error {
+            ResponsesWsError::Model(error) => Err(error),
+            ResponsesWsError::ContextOverflow(message) => {
+                Err(fw::ModelError::ContextOverflow(message))
+            }
+            ResponsesWsError::Fallback {
+                kind: _,
+                delivered_output: _,
+                next_output_index,
+            } => {
+                // Native steering is no longer authoritative for this run.
+                channel.fallback_to_soft_preempt();
+                self.generate_stream_sse(config, request, sink, next_output_index)
+                    .await
+            }
+        }
+    }
+
+    async fn generate_stream_sse(
+        &self,
+        config: &AgentModelConfig,
+        request: &ModelRequest,
+        sink: Arc<dyn Fn(ModelStreamEvent) + Send + Sync>,
+        output_index_offset: usize,
+    ) -> Result<ModelResponse, fw::ModelError> {
         if crate::genai_bridge::supported(config.protocol) {
             return self
                 .transport
@@ -77,10 +175,14 @@ impl HttpProtocolClient {
                     if let Some(usage) = adapter.parse_usage(&event) {
                         state.0.token_usage = Some(usage);
                     }
-                    if let Some(response) = adapter
+                    if let Some(mut response) = adapter
                         .parse_stream_terminal_response(&event)
                         .map_err(fw::ModelError::Fatal)?
                     {
+                        crate::protocol::shift_response_output_indices(
+                            &mut response,
+                            output_index_offset,
+                        );
                         if protocol == AgentModelProtocol::Responses {
                             state
                                 .0
@@ -106,6 +208,10 @@ impl HttpProtocolClient {
                         .parse_stream_events(&event)
                         .map_err(fw::ModelError::Fatal)?
                     {
+                        crate::protocol::shift_stream_event_output_index(
+                            &mut delta,
+                            output_index_offset,
+                        );
                         if protocol == AgentModelProtocol::Responses {
                             state
                                 .0
@@ -156,11 +262,19 @@ impl HttpProtocolClient {
     }
 }
 
-fn stream_failure(event: &serde_json::Value, first_event: bool) -> Option<fw::ModelError> {
+pub(crate) fn stream_failure(
+    event: &serde_json::Value,
+    first_event: bool,
+) -> Option<fw::ModelError> {
+    // Native steering intentionally interrupts a response. That is a protocol
+    // transition, never an indeterminate stream failure on replay paths.
+    if crate::protocol::is_steered_incomplete(event) {
+        return Some(fw::ModelError::Fatal(
+            "model response was terminated by native steering".into(),
+        ));
+    }
     let has_error = event.get("error").is_some_and(|error| !error.is_null());
-    let is_failure = event
-        .get("type")
-        .and_then(serde_json::Value::as_str)
+    let is_failure = crate::protocol::responses_event_type(event)
         .is_some_and(|kind| matches!(kind, "error" | "response.failed" | "response.incomplete"));
     if !has_error && !is_failure {
         return None;

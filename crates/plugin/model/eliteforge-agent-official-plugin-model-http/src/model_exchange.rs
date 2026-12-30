@@ -161,6 +161,12 @@ pub enum ModelStreamEventKind {
     MessageEnd,
     ToolBoundary,
     ToolCallDelta,
+    /// A streamed message segment ended without a normal completion (native
+    /// `response.steer` preempted it). `delta` carries the abort reason.
+    MessageAbort,
+    /// Native steering inputs confirmed by upstream `response.steer.accepted`.
+    /// `delta` carries the JSON-encoded `Vec<framework LiveInput>`.
+    SteerAccepted,
 }
 
 impl ModelStreamEvent {
@@ -199,6 +205,31 @@ impl ModelStreamEvent {
         Self {
             kind: ModelStreamEventKind::ReasoningSummary,
             delta: delta.into(),
+            output_index: None,
+            item_id: None,
+            phase: None,
+        }
+    }
+
+    /// Close a streamed message segment as aborted before its normal end.
+    pub fn message_abort(output_index: usize, reason: impl Into<String>) -> Self {
+        Self {
+            kind: ModelStreamEventKind::MessageAbort,
+            delta: reason.into(),
+            output_index: Some(output_index),
+            item_id: None,
+            phase: None,
+        }
+    }
+
+    /// Confirmed native steering inputs as one stream notification. The
+    /// framework persists and publishes them; the model layer never writes
+    /// history or emits `AgentEvent::Steered` itself.
+    pub fn steer_accepted(inputs: &[eliteforge_agent_core::LiveInput]) -> Self {
+        let delta = serde_json::to_string(inputs).unwrap_or_else(|_| "[]".into());
+        Self {
+            kind: ModelStreamEventKind::SteerAccepted,
+            delta,
             output_index: None,
             item_id: None,
             phase: None,

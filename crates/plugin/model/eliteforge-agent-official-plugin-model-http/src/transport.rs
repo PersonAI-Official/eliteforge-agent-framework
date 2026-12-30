@@ -6,6 +6,20 @@ use std::sync::Arc;
 
 pub type EventSink<'a> = Arc<dyn Fn(Value) -> Result<(), ModelError> + Send + Sync + 'a>;
 
+/// Concrete WebSocket target for native Responses steering. Only transports
+/// that own routing/authorization and can carry them over WebSocket expose
+/// one; custom transports (including the PersonAI gateway binding) inherit the
+/// default `None` and keep the HTTP SSE path.
+#[derive(Clone)]
+pub struct ResponsesWebSocketTarget {
+    pub base_url: String,
+    pub api_key: String,
+    /// Validated connection headers. Values may contain credentials and must
+    /// never be included in diagnostics.
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub max_request_bytes: usize,
+}
+
 /// A transport makes exactly one HTTP request. Authentication recovery is an
 /// explicit invoker action, never a transport retry.
 #[async_trait]
@@ -31,6 +45,14 @@ pub trait ModelTransport: Send + Sync {
     -> Result<(), ModelError>;
     async fn recover_authentication(&self) -> Result<bool, ModelError> {
         Ok(false)
+    }
+    /// Native Responses WebSocket connection parameters for this transport.
+    /// The default keeps existing transports on HTTP SSE.
+    fn responses_websocket_target(
+        &self,
+        _: &crate::AgentModelConfig,
+    ) -> Option<ResponsesWebSocketTarget> {
+        None
     }
 }
 
@@ -287,6 +309,26 @@ impl ModelTransport for HttpModelTransport {
             sink,
         )
         .await
+    }
+    fn responses_websocket_target(
+        &self,
+        _: &crate::AgentModelConfig,
+    ) -> Option<ResponsesWebSocketTarget> {
+        Some(ResponsesWebSocketTarget {
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+            headers: self
+                .headers
+                .iter()
+                .filter_map(|(name, value)| {
+                    value
+                        .to_str()
+                        .ok()
+                        .map(|value| (name.as_str().to_owned(), value.to_owned()))
+                })
+                .collect(),
+            max_request_bytes: self.max_request_bytes,
+        })
     }
 }
 

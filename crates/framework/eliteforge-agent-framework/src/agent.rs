@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicU64},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -1486,6 +1486,10 @@ impl AgentGeneration {
             closed: !self.inner.agent_loop.supports_steering(),
             ..Default::default()
         }));
+        let (steering_notify, steering_has_pending) = {
+            let state = steering.lock().unwrap_or_else(|e| e.into_inner());
+            (state.notify.clone(), state.has_pending.clone())
+        };
         let (result_sender, result) = oneshot::channel();
         let mut context = RunContext {
             model: request.model.clone(),
@@ -1543,6 +1547,8 @@ impl AgentGeneration {
             extensions: request.extensions.clone(),
             cancellation: cancellation.clone(),
             steering: steering.clone(),
+            steering_notify,
+            steering_has_pending,
             events: events.clone(),
             sinks: self.inner.sinks.clone(),
         };
@@ -2395,13 +2401,22 @@ impl RunControl {
         self.steer_input(input)
     }
     fn steer_input(&self, input: LiveInput) -> Result<(), AgentError> {
-        let mut state = self.steering.lock().unwrap_or_else(|e| e.into_inner());
-        if state.closed || self.cancellation.is_cancelled() {
-            return Err(AgentError::Run(
-                "run does not accept unaddressed live steering".into(),
-            ));
-        }
-        state.pending.push_back(input);
+        let notify = {
+            let mut state = self.steering.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closed || self.cancellation.is_cancelled() {
+                return Err(AgentError::Run(
+                    "run does not accept unaddressed live steering".into(),
+                ));
+            }
+            state.pending.push_back(input);
+            // Publish the pending hint while still holding the queue lock so a
+            // concurrent drain either observes the input or clears the hint
+            // after it, never the reverse.
+            state.has_pending.store(true, Ordering::Release);
+            state.notify.clone()
+        };
+        // Wake model/tool waiters after releasing the queue lock.
+        notify.notify_waiters();
         Ok(())
     }
 }

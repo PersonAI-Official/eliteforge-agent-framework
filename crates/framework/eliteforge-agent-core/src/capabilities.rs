@@ -617,6 +617,12 @@ impl ModelInvocationOptions {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let (events, _) = tokio::sync::broadcast::channel(1);
         let identity = RunId::new_v4();
+        let steering = SteeringState {
+            closed: true,
+            ..Default::default()
+        };
+        let steering_notify = steering.notify.clone();
+        let steering_has_pending = steering.has_pending.clone();
         let run = RunContext {
             model: None,
             limits: limits.clone(),
@@ -647,10 +653,9 @@ impl ModelInvocationOptions {
             sequence: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             observers: None,
             cancellation: cancellation.clone(),
-            steering: Arc::new(std::sync::Mutex::new(SteeringState {
-                pending: Default::default(),
-                closed: true,
-            })),
+            steering: Arc::new(std::sync::Mutex::new(steering)),
+            steering_notify,
+            steering_has_pending,
             events,
             sinks: vec![],
         };
