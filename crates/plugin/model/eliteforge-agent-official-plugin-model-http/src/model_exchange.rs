@@ -165,10 +165,6 @@ pub enum ModelStreamEventKind {
     /// normal completion. `delta` carries the real abort reason; `output_index`
     /// is `Some` for a message item and `None` for the legacy carrier.
     MessageAbort,
-    /// Retained for wire/API compatibility. Native Responses WebSocket no
-    /// longer emits confirmed steering inputs through the event sink; the
-    /// framework's native channel recording wrapper owns acceptance reporting.
-    SteerAccepted,
 }
 
 impl ModelStreamEvent {
@@ -229,20 +225,6 @@ impl ModelStreamEvent {
         Self {
             kind: ModelStreamEventKind::MessageAbort,
             delta: reason.into(),
-            output_index: None,
-            item_id: None,
-            phase: None,
-        }
-    }
-
-    /// Retained constructor for non-WebSocket callers that explicitly forward
-    /// confirmed native steering inputs. The native WebSocket session never
-    /// emits this event.
-    pub fn steer_accepted(inputs: &[eliteforge_agent_core::LiveInput]) -> Self {
-        let delta = serde_json::to_string(inputs).unwrap_or_else(|_| "[]".into());
-        Self {
-            kind: ModelStreamEventKind::SteerAccepted,
-            delta,
             output_index: None,
             item_id: None,
             phase: None,

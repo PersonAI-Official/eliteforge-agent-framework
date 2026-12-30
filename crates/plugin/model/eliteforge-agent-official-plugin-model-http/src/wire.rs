@@ -78,20 +78,26 @@ impl fw::ChatModel for ProtocolChatModel {
         config.temperature = request.options.temperature.or(config.temperature);
         config.top_p = request.options.top_p.or(config.top_p);
         config.max_tokens = request.options.max_output_tokens;
-        // Manual compaction calls are never steerable; they share the run
-        // extensions but must not consume pending live steering.
-        let steer = if request
+        let native_channel = request
             .extensions
-            .get::<fw::ContextCompactionRequest>()
-            .is_some()
+            .get::<fw::NativeSteerChannelService>()
+            .map(|service| service.0.clone());
+        // Manual compaction calls are never steerable; they share the run
+        // extensions but must not consume pending live steering. Native steer
+        // options only apply to streamed calls; non-streaming callers yield
+        // attempt ownership below instead.
+        let steer = if !self.streaming
+            || request
+                .extensions
+                .get::<fw::ContextCompactionRequest>()
+                .is_some()
         {
             None
         } else {
-            request
-                .extensions
-                .get::<fw::NativeSteerChannelService>()
-                .filter(|service| !service.0.ws_disabled_for_run())
-                .map(|service| {
+            native_channel
+                .as_ref()
+                .filter(|channel| !channel.ws_disabled_for_run())
+                .map(|channel| {
                     let pool = request
                         .extensions
                         .get::<ResponsesWebSocketPoolService>()
@@ -101,7 +107,7 @@ impl fw::ChatModel for ProtocolChatModel {
                         .extensions
                         .get::<ResponsesWebSocketScope>()
                         .map(|scope| scope.0.clone());
-                    ResponsesSteerOptions::new(service.0.clone(), pool, scope)
+                    ResponsesSteerOptions::new(channel.clone(), pool, scope)
                 })
         };
         let client = HttpProtocolClient::new(self.factory.create(&self.config).await?);
@@ -146,6 +152,13 @@ impl fw::ChatModel for ProtocolChatModel {
             }
             result?
         } else {
+            // Non-streaming HTTP execution cannot honour two-phase native
+            // steering. Release only this attempt's native ownership so the
+            // framework can soft-preempt pending input without permanently
+            // disabling WebSocket for later streamed attempts.
+            if let Some(channel) = &native_channel {
+                channel.yield_attempt_to_soft_preempt();
+            }
             client.generate(&config, &input).await?
         };
         response_to_framework(response)
@@ -186,13 +199,6 @@ async fn emit(stream: &dyn fw::ChatStream, event: ModelStreamEvent) {
             Some(index) => stream.message_abort(index, &event.delta).await,
             None => stream.legacy_message_abort(&event.delta).await,
         },
-        ModelStreamEventKind::SteerAccepted => {
-            // A malformed payload must never panic a stream task; ignore it and
-            // keep the underlying pending steering untouched for soft preempt.
-            if let Ok(inputs) = serde_json::from_str::<Vec<fw::LiveInput>>(&event.delta) {
-                stream.steer_accepted(inputs).await;
-            }
-        }
     }
 }
 #[derive(Clone)]

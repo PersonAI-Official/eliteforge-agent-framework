@@ -825,16 +825,17 @@ impl ModelInvoker {
             previous = Some(selected.clone());
             if response.is_err() {
                 let cancelled = context.cancellation.is_cancelled();
-                // A rejected native steer falls back to soft preemption by
-                // setting ws_disabled while leaving host input pending. If the
-                // provider error beat the biased select branch, post-check the
-                // state and convert to a soft-steer outcome instead of retrying
-                // the stale request.
+                // Native steering may release attempt ownership without
+                // permanently disabling WS: a non-streaming yield, a rejected
+                // steer, or a WS fallback. If the provider error beat the
+                // biased select branch while host input is still pending,
+                // post-check ownership and convert to a soft-steer outcome
+                // instead of retrying the stale request.
                 let native_fallback_soft = allow_soft_preempt
                     && context
                         .extensions
                         .get::<NativeSteerChannelService>()
-                        .is_some_and(|channel| channel.0.ws_disabled_for_run())
+                        .is_some_and(|channel| !channel.0.attempt_native_owner())
                     && has_pending_steering_hint(context);
                 if cancelled {
                     accept_live_inputs(context, &accepted)?;
@@ -950,28 +951,28 @@ impl ModelInvoker {
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
                     if let Some(error) = stream_error {
+                        accept_live_inputs(context, &accepted)?;
                         history_step.status = HistoryStatus::Failed;
                         history_step.finished_at_ms = Some(unix_time_ms());
-                        let mut partial = stream.history_items(false);
-                        if stream.legacy_open.load(Ordering::Acquire) {
-                            history_message.status = HistoryStatus::Interrupted;
-                            history_message.content = stream
-                                .content
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .clone();
-                            partial.push(history_message.clone());
-                        }
+                        let partial = stream.failed_records(&accepted);
                         if let Some(writer) = context.extensions.get::<HistoryCommitterService>() {
                             writer
                                 .0
-                                .model_attempt(
-                                    history_step,
-                                    partial.into_iter().map(attempt_message).collect(),
-                                    None,
-                                    Default::default(),
-                                )
+                                .model_attempt(history_step, partial, None, Default::default())
                                 .await?;
+                        }
+                        if !accepted.is_empty() {
+                            // Provider-acknowledged steers must survive a
+                            // streamed failure: commit them with the attempt,
+                            // close the stream before Steered, and let the
+                            // engine continue with the full context.
+                            drop(stream);
+                            for input in &accepted {
+                                context
+                                    .emit(AgentEvent::Steered(input.content.protocol_text()))
+                                    .await;
+                            }
+                            return Ok(ModelInvokeOutcome::Steered);
                         }
                         return Err(ModelError::Indeterminate(error).into());
                     }
@@ -1142,7 +1143,7 @@ impl ModelInvoker {
                                     let parent = tool_parents
                                         .get(&call.invocation_id)
                                         .cloned()
-                                        .unwrap_or_else(|| stream.message_id.clone());
+                                        .unwrap_or_else(|| stream.current_legacy_id());
                                     context.emit_output(OutputEvent::ToolCalls {
                                         message_id: parent,
                                         calls: vec![call.clone()],
@@ -1158,7 +1159,7 @@ impl ModelInvoker {
                                 let parent = tool_parents
                                     .get(&call.invocation_id)
                                     .cloned()
-                                    .unwrap_or_else(|| stream.message_id.clone());
+                                    .unwrap_or_else(|| stream.current_legacy_id());
                                 context.emit_output(OutputEvent::ToolCalls {
                                     message_id: parent,
                                     calls: vec![call.clone()],
@@ -1526,6 +1527,13 @@ impl RecordingNativeSteerChannel {
 impl NativeSteerChannel for RecordingNativeSteerChannel {
     fn native_steer_lifecycle(&self) -> &Arc<NativeSteerLifecycle> {
         self.inner.native_steer_lifecycle()
+    }
+    fn has_confirmed_inputs(&self) -> bool {
+        !self
+            .recorded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
     async fn wait_for_pending(&self) {
         self.inner.wait_for_pending().await

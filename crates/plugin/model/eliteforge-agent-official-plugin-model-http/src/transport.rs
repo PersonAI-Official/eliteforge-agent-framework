@@ -3,6 +3,7 @@ use eliteforge_agent_core::{ModelError, ProviderErrorCategory, ProviderModelErro
 pub use eliteforge_agent_model_protocols::{GenaiHttpClient, ModelHttpClientOptions};
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub type EventSink<'a> = Arc<dyn Fn(Value) -> Result<(), ModelError> + Send + Sync + 'a>;
 
@@ -18,6 +19,9 @@ pub struct ResponsesWebSocketTarget {
     /// never be included in diagnostics.
     pub headers: std::collections::BTreeMap<String, String>,
     pub max_request_bytes: usize,
+    /// Handshake/connect timeout inherited from the HTTP client options. The
+    /// WebSocket dial uses a bounded default when this is absent.
+    pub connect_timeout: Option<Duration>,
 }
 
 /// A transport makes exactly one HTTP request. Authentication recovery is an
@@ -56,15 +60,37 @@ pub trait ModelTransport: Send + Sync {
     }
 }
 
+/// WebSocket side of the HTTP client policy. The native WS dial cannot see
+/// reqwest's proxy/TLS configuration, so an explicitly configured proxy or
+/// invalid-certificate acceptance keeps the transport on HTTP SSE instead.
+#[derive(Clone, Copy, Default)]
+struct ModelHttpWebSocketPolicy {
+    proxy_configured: bool,
+    accept_invalid_certs: bool,
+    connect_timeout: Option<Duration>,
+}
+
 /// Model HTTP pool whose redirect policy cannot hide a second model request.
 /// Host builders retain proxy, connection, pool and timeout settings.
 #[derive(Clone)]
-pub struct ModelHttpClient(reqwest::Client, Option<GenaiHttpClient>);
+pub struct ModelHttpClient {
+    http: reqwest::Client,
+    native: Option<GenaiHttpClient>,
+    websocket: ModelHttpWebSocketPolicy,
+}
 impl std::fmt::Debug for ModelHttpClient {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ModelHttpClient")
-            .field("native_protocols", &self.1.is_some())
+            .field("native_protocols", &self.native.is_some())
+            .field(
+                "websocket_proxy_configured",
+                &self.websocket.proxy_configured,
+            )
+            .field(
+                "websocket_accept_invalid_certs",
+                &self.websocket.accept_invalid_certs,
+            )
             .finish_non_exhaustive()
     }
 }
@@ -73,15 +99,27 @@ impl ModelHttpClient {
         Self::from_options(&ModelHttpClientOptions::default())
             .expect("model HTTP client initialization")
     }
+    /// Build from a caller-provided reqwest builder. Its proxy/TLS policy
+    /// cannot be inspected through the builder API, so native WebSocket uses
+    /// the conservative default (no proxy, valid certificates, 5s handshake
+    /// timeout). Callers needing proxy/invalid-certificate support must use
+    /// [`Self::from_options`] so those policies are recorded and honoured.
     pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, reqwest::Error> {
-        builder
+        let http = builder
             .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map(|client| Self(client, None))
+            .build()?;
+        Ok(Self {
+            http,
+            native: None,
+            websocket: ModelHttpWebSocketPolicy::default(),
+        })
     }
     pub fn with_native_client(mut self, client: GenaiHttpClient) -> Self {
-        self.1 = Some(client);
+        self.native = Some(client);
         self
+    }
+    fn websocket_allowed(&self) -> bool {
+        !self.websocket.proxy_configured && !self.websocket.accept_invalid_certs
     }
     pub fn from_options(options: &ModelHttpClientOptions) -> Result<Self, ModelError> {
         let mut builder = reqwest::Client::builder()
@@ -110,9 +148,14 @@ impl ModelHttpClient {
                     .map_err(|_| ModelError::Fatal("invalid model proxy configuration".into()))?,
             );
         }
-        Ok(Self::from_builder(builder)
-            .map_err(|_| ModelError::Fatal("model HTTP client initialization failed".into()))?
-            .with_native_client(GenaiHttpClient::from_options(options)?))
+        let mut client = Self::from_builder(builder)
+            .map_err(|_| ModelError::Fatal("model HTTP client initialization failed".into()))?;
+        client.websocket = ModelHttpWebSocketPolicy {
+            proxy_configured: options.proxy_url.is_some(),
+            accept_invalid_certs: options.accept_invalid_certificates,
+            connect_timeout: options.connect_timeout,
+        };
+        Ok(client.with_native_client(GenaiHttpClient::from_options(options)?))
     }
 }
 impl Default for ModelHttpClient {
@@ -174,7 +217,7 @@ impl HttpModelTransport {
         }
         let request = self
             .client
-            .0
+            .http
             .post(format!(
                 "{}/{}",
                 self.base_url.trim_end_matches('/'),
@@ -248,7 +291,7 @@ impl ModelTransport for HttpModelTransport {
         request: &crate::ModelRequest,
         sink: Option<Arc<dyn Fn(crate::ModelStreamEvent) + Send + Sync>>,
     ) -> Result<crate::ModelResponse, ModelError> {
-        let client = self.client.1.clone().ok_or_else(|| ModelError::Fatal(
+        let client = self.client.native.clone().ok_or_else(|| ModelError::Fatal(
             "native protocols require ModelHttpClient::from_options or an explicitly injected native client".into(),
         ))?;
         // The transport owns routing and authorization, even when the request
@@ -314,6 +357,11 @@ impl ModelTransport for HttpModelTransport {
         &self,
         _: &crate::AgentModelConfig,
     ) -> Option<ResponsesWebSocketTarget> {
+        if !self.client.websocket_allowed() {
+            // reqwest's proxy/custom-TLS policy cannot be carried by the WS
+            // dial; fall back to HTTP SSE without spending a handshake attempt.
+            return None;
+        }
         Some(ResponsesWebSocketTarget {
             base_url: self.base_url.clone(),
             api_key: self.api_key.clone(),
@@ -328,6 +376,7 @@ impl ModelTransport for HttpModelTransport {
                 })
                 .collect(),
             max_request_bytes: self.max_request_bytes,
+            connect_timeout: self.client.websocket.connect_timeout,
         })
     }
 }
@@ -360,7 +409,7 @@ impl PersonAiModelTransport {
                 .map_err(|_| {
                     ModelError::Fatal("PersonAI HTTP client initialization failed".into())
                 })?
-                .0,
+                .http,
             ),
             context,
             quality,

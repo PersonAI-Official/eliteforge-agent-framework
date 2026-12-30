@@ -47,7 +47,7 @@ use crate::{
 /// Maximum accepted serialized bytes for one WS message / the whole stream.
 pub const MAX_RESPONSES_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RESPONSES_WS_FRAME_BYTES: usize = 1024 * 1024;
-const RESPONSES_WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+const RESPONSES_WS_DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const RESPONSES_WS_DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const RESPONSES_WS_MAX_IDLE_PER_KEY: usize = 4;
 const RESPONSES_WS_STEER_RETRY_BACKOFF: Duration = Duration::from_millis(50);
@@ -61,9 +61,14 @@ type StreamSink = Arc<dyn Fn(ModelStreamEvent) + Send + Sync>;
 pub enum ResponsesWsFallback {
     /// Dial/handshake failed: TLS, proxy, DNS, timeout or HTTP 400/404/426.
     HandshakeFailed,
-    /// `response.steer.failed`, a confirmation error, or the connection dropped
-    /// while a sent steer was not yet accepted.
-    SteerRejectedOrDropped,
+    /// Upstream explicitly rejected native steering (`response.steer.failed`)
+    /// or local confirmation failed. Native WS is disabled for the run.
+    SteerRejected,
+    /// This attempt yielded to generic soft preemption (for example an
+    /// unconfirmed in-flight steer at completion, a send/connection failure
+    /// while steering, or a non-steer upstream error). Ownership of the
+    /// current attempt is released without disabling WS for later attempts.
+    SteerYielded,
     /// The socket closed or failed before a completing response.
     StreamDropped,
     /// Malformed frame, request encoding or unexpected stream shape.
@@ -290,6 +295,7 @@ impl ResponsesWebSocketPool {
                 stream: Some(stream),
                 target: target.clone(),
                 return_slot: Some((self.clone(), key.clone())),
+                reused: true,
             });
         }
         let stream = dial(config, target).await?;
@@ -297,6 +303,7 @@ impl ResponsesWebSocketPool {
             stream: Some(stream),
             target: target.clone(),
             return_slot: key.map(|key| (self.clone(), key)),
+            reused: false,
         })
     }
     fn take_idle(&self, key: &PoolKey) -> Option<ResponsesWsStream> {
@@ -335,6 +342,8 @@ pub struct ResponsesWebSocketSession {
     stream: Option<ResponsesWsStream>,
     target: ResponsesWebSocketTarget,
     return_slot: Option<(ResponsesWebSocketPool, PoolKey)>,
+    /// True when the socket came from the idle pool and may be half-open.
+    reused: bool,
 }
 impl ResponsesWebSocketSession {
     /// Dial a fresh private connection (not registered in a pool).
@@ -347,6 +356,7 @@ impl ResponsesWebSocketSession {
             stream: Some(stream),
             target: target.clone(),
             return_slot: None,
+            reused: false,
         })
     }
 
@@ -371,6 +381,55 @@ impl ResponsesWebSocketSession {
                 self.target.max_request_bytes
             )));
         }
+        let mut state = WsState::new(self.target.max_request_bytes);
+        let result = self
+            .run_attempt(&create_text, sink, channel.clone(), &mut state)
+            .await;
+        let retry = self.reused
+            && !state.steer_involved
+            && matches!(
+                &result,
+                Err(ResponsesWsError::Fallback {
+                    kind: ResponsesWsFallback::StreamDropped | ResponsesWsFallback::Protocol,
+                    delivered_output: false,
+                    ..
+                })
+            );
+        if retry {
+            // A pooled socket may have been closed by the peer while idle.
+            // The half-open connection was evicted when its halves were dropped
+            // by the failed attempt; dial once and retry before falling back.
+            let stream = dial(config, &self.target).await?;
+            self.stream = Some(stream);
+            self.reused = false;
+            let mut state = WsState::new(self.target.max_request_bytes);
+            let result = self
+                .run_attempt(&create_text, sink, channel, &mut state)
+                .await;
+            return match result {
+                Ok(response) => {
+                    self.release_to_pool();
+                    Ok(response)
+                }
+                Err(error) => Err(error),
+            };
+        }
+        match result {
+            Ok(response) => {
+                self.release_to_pool();
+                Ok(response)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn run_attempt(
+        &mut self,
+        create_text: &str,
+        sink: &StreamSink,
+        channel: Option<Arc<dyn fw::NativeSteerChannel>>,
+        state: &mut WsState,
+    ) -> Result<ModelResponse, ResponsesWsError> {
         let Some(stream) = self.stream.take() else {
             return Err(ResponsesWsError::Fallback {
                 kind: ResponsesWsFallback::StreamDropped,
@@ -379,23 +438,18 @@ impl ResponsesWebSocketSession {
             });
         };
         let (mut writer, mut reader) = stream.split();
-        let mut state = WsState::new(self.target.max_request_bytes);
-        if writer.send(Message::text(create_text)).await.is_err() {
+        if writer
+            .send(Message::text(create_text.to_owned()))
+            .await
+            .is_err()
+        {
             return Err(state.fallback(ResponsesWsFallback::StreamDropped, sink));
         }
-        let result = run_loop(
-            &mut state,
-            channel.as_deref(),
-            sink,
-            &mut writer,
-            &mut reader,
-        )
-        .await;
+        let result = run_loop(state, channel.as_deref(), sink, &mut writer, &mut reader).await;
         match result {
             Ok(response) => {
                 if let Ok(stream) = reader.reunite(writer) {
                     self.stream = Some(stream);
-                    self.release_to_pool();
                 }
                 Ok(response)
             }
@@ -467,8 +521,11 @@ async fn dial(
     let ws_config = WebSocketConfig::default()
         .max_message_size(Some(MAX_RESPONSES_WS_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_RESPONSES_WS_FRAME_BYTES));
+    let handshake_timeout = target
+        .connect_timeout
+        .unwrap_or(RESPONSES_WS_DEFAULT_HANDSHAKE_TIMEOUT);
     match tokio::time::timeout(
-        RESPONSES_WS_HANDSHAKE_TIMEOUT,
+        handshake_timeout,
         connect_async_with_config(request, Some(ws_config), true),
     )
     .await
@@ -526,6 +583,9 @@ struct WsState {
     segment: SegmentState,
     next_segment_base: usize,
     in_flight_steer: Option<usize>,
+    /// Any steer was sent (or attempted) during this session; a half-open
+    /// pooled connection must not be retried once steering was involved.
+    steer_involved: bool,
     /// An accepted steer awaits its `response.incomplete`/successor boundary.
     /// Further steering must not reuse the response id that is already ending.
     awaiting_steer_boundary: bool,
@@ -544,6 +604,7 @@ impl WsState {
             segment: SegmentState::new(0),
             next_segment_base: 0,
             in_flight_steer: None,
+            steer_involved: false,
             awaiting_steer_boundary: false,
             steered_segment: false,
             emitted: false,
@@ -581,7 +642,7 @@ impl WsState {
 
     fn fallback(&mut self, kind: ResponsesWsFallback, sink: &StreamSink) -> ResponsesWsError {
         let reason = match kind {
-            ResponsesWsFallback::SteerRejectedOrDropped => "steered",
+            ResponsesWsFallback::SteerRejected | ResponsesWsFallback::SteerYielded => "steered",
             ResponsesWsFallback::HandshakeFailed
             | ResponsesWsFallback::StreamDropped
             | ResponsesWsFallback::Protocol => "stream_dropped",
@@ -624,11 +685,9 @@ impl WsState {
                         }
                         Err(_) => {
                             // The upstream accepted, but local confirmation
-                            // failed. Inputs stay pending in the channel; hand
-                            // preemption back to soft steering and replay safely.
-                            return Err(
-                                self.fallback(ResponsesWsFallback::SteerRejectedOrDropped, sink)
-                            );
+                            // failed; native WS is now permanently rejected for
+                            // the run.
+                            return Err(self.fallback(ResponsesWsFallback::SteerRejected, sink));
                         }
                     }
                     self.awaiting_steer_boundary = true;
@@ -638,7 +697,7 @@ impl WsState {
             "response.steer.failed" => {
                 // Never confirm. The inputs remain pending for soft steering.
                 self.in_flight_steer = None;
-                return Err(self.fallback(ResponsesWsFallback::SteerRejectedOrDropped, sink));
+                return Err(self.fallback(ResponsesWsFallback::SteerRejected, sink));
             }
             "response.created" => {
                 let id = responses_response_id(event).map(str::to_owned);
@@ -682,7 +741,7 @@ impl WsState {
             "response.completed" => {
                 if self.in_flight_steer.is_some() {
                     // Steer was sent but never accepted/confirmed: zero-loss.
-                    return Err(self.fallback(ResponsesWsFallback::SteerRejectedOrDropped, sink));
+                    return Err(self.fallback(ResponsesWsFallback::SteerYielded, sink));
                 }
                 let body = event
                     .get("response")
@@ -708,7 +767,7 @@ impl WsState {
             }
             "error" | "response.failed" => {
                 if self.in_flight_steer.is_some() {
-                    return Err(self.fallback(ResponsesWsFallback::SteerRejectedOrDropped, sink));
+                    return Err(self.fallback(ResponsesWsFallback::SteerYielded, sink));
                 }
                 let error =
                     crate::client::stream_failure(event, first_event).unwrap_or_else(|| {
@@ -723,7 +782,7 @@ impl WsState {
         }
         if event.get("error").is_some_and(|error| !error.is_null()) {
             if self.in_flight_steer.is_some() {
-                return Err(self.fallback(ResponsesWsFallback::SteerRejectedOrDropped, sink));
+                return Err(self.fallback(ResponsesWsFallback::SteerYielded, sink));
             }
             let error = crate::client::stream_failure(event, first_event).unwrap_or_else(|| {
                 fw::ModelError::Indeterminate("model stream failed before completion".into())
@@ -783,8 +842,7 @@ impl WsState {
             ModelStreamEventKind::ToolCallDelta
             | ModelStreamEventKind::ToolBoundary
             | ModelStreamEventKind::MessageEnd
-            | ModelStreamEventKind::MessageAbort
-            | ModelStreamEventKind::SteerAccepted => {}
+            | ModelStreamEventKind::MessageAbort => {}
         }
         self.emit(sink, delta);
         Ok(EventFlow::Continue)
@@ -818,7 +876,7 @@ async fn run_loop(
                 let Some(channel) = channel else { continue; };
                 let inputs = match channel.peek_inputs().await {
                     Ok(inputs) => inputs,
-                    Err(_) => return Err(state.fallback(ResponsesWsFallback::SteerRejectedOrDropped, sink)),
+                    Err(_) => return Err(state.fallback(ResponsesWsFallback::SteerYielded, sink)),
                 };
                 if inputs.is_empty() {
                     // A wake-up without pending input must not gate frame reads.
@@ -847,9 +905,10 @@ async fn run_loop(
                         state.max_request_bytes
                     )));
                 }
+                state.steer_involved = true;
                 if writer.send(Message::text(text)).await.is_err() {
                     // The steer never left the socket; never confirm it.
-                    return Err(state.fallback(ResponsesWsFallback::SteerRejectedOrDropped, sink));
+                    return Err(state.fallback(ResponsesWsFallback::SteerYielded, sink));
                 }
                 state.in_flight_steer = Some(inputs.len());
             }
@@ -863,7 +922,7 @@ async fn run_loop(
             message = reader.next() => {
                 let Some(message) = message else {
                     let kind = if state.in_flight_steer.is_some() {
-                        ResponsesWsFallback::SteerRejectedOrDropped
+                        ResponsesWsFallback::SteerYielded
                     } else {
                         ResponsesWsFallback::StreamDropped
                     };
@@ -900,7 +959,7 @@ async fn run_loop(
                     Ok(Message::Pong(_)) => {}
                     Ok(Message::Close(_)) => {
                         let kind = if state.in_flight_steer.is_some() {
-                            ResponsesWsFallback::SteerRejectedOrDropped
+                            ResponsesWsFallback::SteerYielded
                         } else {
                             ResponsesWsFallback::StreamDropped
                         };
@@ -909,7 +968,7 @@ async fn run_loop(
                     Ok(Message::Frame(_)) => {}
                     Err(_) => {
                         let kind = if state.in_flight_steer.is_some() {
-                            ResponsesWsFallback::SteerRejectedOrDropped
+                            ResponsesWsFallback::SteerYielded
                         } else {
                             ResponsesWsFallback::StreamDropped
                         };

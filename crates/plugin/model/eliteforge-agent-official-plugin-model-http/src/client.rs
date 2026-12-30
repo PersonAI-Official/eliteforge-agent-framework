@@ -54,14 +54,17 @@ impl HttpProtocolClient {
     /// cannot carry its own routing/authorization over WebSocket.
     ///
     /// A native attempt owns the run-scoped lifecycle guard from before
-    /// acquiring a connection until this call returns. Failures permanently
-    /// disable native steering for the run via
-    /// [`fw::NativeSteerChannel::fallback_to_soft_preempt`]:
+    /// acquiring a connection until this call returns. Failures are classified
+    /// through the shared lifecycle:
     /// - handshake failure or a dropped/protocol error with no delivered
-    ///   output transparently replays HTTP SSE in a fresh output-index range;
-    /// - a rejected, unconfirmed or dropped steer returns a recognizable
-    ///   error without replaying the old request (pending inputs stay with the
-    ///   channel for generic soft steering);
+    ///   output transparently replays HTTP SSE in a fresh output-index range
+    ///   after permanently disabling native steering for the run;
+    /// - an explicit steer rejection permanently disables native steering and
+    ///   returns a recognizable error without replaying the old request;
+    /// - a yielded attempt (unconfirmed in-flight steer at completion, steer
+    ///   send/drop while steering, or a non-steer upstream error) only releases
+    ///   the current attempt's native ownership, so a later attempt may still
+    ///   use WebSocket;
     /// - a dropped/protocol error after output returns `Indeterminate` and is
     ///   never silently replayed.
     ///
@@ -144,39 +147,42 @@ impl HttpProtocolClient {
                 kind,
                 delivered_output,
                 next_output_index,
-            } => {
-                // Native steering is no longer authoritative for this run.
-                channel.fallback_to_soft_preempt();
-                match kind {
-                    ResponsesWsFallback::SteerRejectedOrDropped => {
-                        // The old response was already steered or the steer
-                        // never left; replaying the same request as SSE would
-                        // duplicate output and race the pending input. The
-                        // framework turns this error into soft preemption when
-                        // steer input is still pending.
-                        Err(fw::ModelError::Indeterminate(
-                            "native steer rejected before acceptance".into(),
-                        ))
-                    }
-                    ResponsesWsFallback::HandshakeFailed
-                    | ResponsesWsFallback::StreamDropped
-                    | ResponsesWsFallback::Protocol
-                        if !delivered_output =>
-                    {
-                        self.generate_stream_sse(config, request, sink, next_output_index)
-                            .await
-                    }
-                    ResponsesWsFallback::HandshakeFailed
-                    | ResponsesWsFallback::StreamDropped
-                    | ResponsesWsFallback::Protocol => {
+            } => match kind {
+                ResponsesWsFallback::SteerYielded => {
+                    // Release only this attempt's native ownership. WebSocket
+                    // remains available for the next attempt, and the
+                    // framework turns the error into soft preemption while
+                    // steer input is still pending.
+                    channel.yield_attempt_to_soft_preempt();
+                    Err(fw::ModelError::Indeterminate(
+                        "native steer yielded to soft preemption".into(),
+                    ))
+                }
+                ResponsesWsFallback::SteerRejected => {
+                    // Permanent run-level rejection: replaying the old request
+                    // as SSE would duplicate output and race pending input.
+                    channel.fallback_to_soft_preempt();
+                    Err(fw::ModelError::Indeterminate(
+                        "native steer rejected before acceptance".into(),
+                    ))
+                }
+                ResponsesWsFallback::HandshakeFailed
+                | ResponsesWsFallback::StreamDropped
+                | ResponsesWsFallback::Protocol => {
+                    // Native steering is no longer authoritative for this run.
+                    channel.fallback_to_soft_preempt();
+                    if delivered_output {
                         // Never silently rerun a request whose partial output
                         // was already delivered to the host.
                         Err(fw::ModelError::Indeterminate(
                             "responses websocket stream ended after streamed output".into(),
                         ))
+                    } else {
+                        self.generate_stream_sse(config, request, sink, next_output_index)
+                            .await
                     }
                 }
-            }
+            },
         }
     }
 

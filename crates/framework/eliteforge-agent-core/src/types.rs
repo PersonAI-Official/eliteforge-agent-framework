@@ -1173,9 +1173,6 @@ pub trait ChatStream: Send + Sync {
     async fn message_abort(&self, _index: usize, _reason: &str) {}
     /// Aborts a legacy text/reasoning-only carrier that has no message items.
     async fn legacy_message_abort(&self, _reason: &str) {}
-    /// Reports native steering inputs already accepted upstream so the
-    /// framework can commit them in order at the final attempt boundary.
-    async fn steer_accepted(&self, _inputs: Vec<LiveInput>) {}
     /// Marks a provider tool item before later messages in the same response.
     async fn tool_boundary(&self, _index: usize) {}
 }
@@ -1710,9 +1707,10 @@ pub struct LiveInputSourceService(pub Arc<dyn LiveInputSource>);
 /// Run-scoped lifecycle for native Responses WebSocket steering.
 ///
 /// `ws_disabled` permanently disables native steering for the whole run.
-/// `owners` counts model attempts that currently own native preemption, and
-/// `generation` advances on every observable lifecycle transition so waiters
-/// never miss a state change.
+/// `owners` counts model attempts that currently own native preemption; an
+/// attempt may yield that ownership to generic soft preemption without
+/// disabling WebSocket steering for the rest of the run. `generation` advances
+/// on every observable lifecycle transition so waiters never miss a change.
 #[derive(Default)]
 pub struct NativeSteerLifecycle {
     ws_disabled: AtomicBool,
@@ -1750,8 +1748,19 @@ impl NativeSteerLifecycle {
         })
     }
 
+    /// Release ownership held by the current model attempts so generic soft
+    /// preemption can take over for this attempt, without disabling WebSocket
+    /// native steering for the rest of the run. Outstanding guards may still
+    /// drop safely because their owner decrement saturates at zero.
+    pub fn yield_attempt_to_soft_preempt(&self) {
+        self.owners.store(0, Ordering::Release);
+        self.notify_state_change();
+    }
+
     /// Permanently disable native steering for this run and wake observers.
-    /// Existing owner guards are not reset here so their drops cannot underflow.
+    /// Unlike [`Self::yield_attempt_to_soft_preempt`], this rejects all future
+    /// native attempts for the run. Existing owner guards are not reset here so
+    /// their drops cannot underflow.
     pub fn fallback_to_soft_preempt(&self) {
         self.ws_disabled.store(true, Ordering::Release);
         self.notify_state_change();
@@ -1816,6 +1825,11 @@ pub trait NativeSteerChannel: Send + Sync {
     async fn peek_inputs(&self) -> Result<Vec<LiveInput>, AgentError>;
     /// Called ONLY after upstream emits `response.steer.accepted`.
     async fn confirm_accepted(&self, count: usize) -> Result<Vec<LiveInput>, AgentError>;
+    /// Whether native steering inputs were already confirmed upstream during
+    /// this attempt. Recording wrappers override this for inner retry checks.
+    fn has_confirmed_inputs(&self) -> bool {
+        false
+    }
     /// Whether WebSocket native steering is permanently disabled for this run.
     fn ws_disabled_for_run(&self) -> bool {
         self.native_steer_lifecycle().ws_disabled_for_run()
@@ -1828,6 +1842,12 @@ pub trait NativeSteerChannel: Send + Sync {
     /// run fell back to generic soft preemption.
     fn begin_native_attempt(&self) -> Option<NativeSteerAttemptGuard> {
         self.native_steer_lifecycle().begin_attempt()
+    }
+    /// Release attempt-level ownership so generic soft preemption can take over
+    /// for this attempt without permanently disabling WebSocket steering.
+    fn yield_attempt_to_soft_preempt(&self) {
+        self.native_steer_lifecycle()
+            .yield_attempt_to_soft_preempt();
     }
     /// Permanently disable native steering for this run and wake observers.
     fn fallback_to_soft_preempt(&self) {

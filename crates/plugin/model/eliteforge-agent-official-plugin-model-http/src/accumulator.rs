@@ -104,8 +104,7 @@ impl StreamAccumulator {
             | ModelStreamEventKind::MessageEnd
             | ModelStreamEventKind::ToolBoundary
             | ModelStreamEventKind::ToolCallDelta
-            | ModelStreamEventKind::MessageAbort
-            | ModelStreamEventKind::SteerAccepted => {}
+            | ModelStreamEventKind::MessageAbort => {}
         }
     }
 
