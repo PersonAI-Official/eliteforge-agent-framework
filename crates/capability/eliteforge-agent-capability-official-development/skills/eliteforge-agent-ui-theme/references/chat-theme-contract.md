@@ -58,9 +58,9 @@ Both frameworks implement this via the message component's `showActions` prop (R
 
 Trailing expand chevrons on work-process summaries, groups, and tool items appear only when the corresponding row is hovered or receives keyboard focus on fine-pointer devices with hover support; devices without hover or with coarse pointers keep them visible. Hidden chevrons preserve their reserved space and do not change expansion state or hit area. This behavior has been available since `1.0.0-preview.4`.
 
-### Steered reply closure hint (next release `1.0.0-preview.53`)
+### Steered reply closure hint (next release `1.0.0-preview.54`)
 
-React `ChatBubble` renders a quiet inline `.ef-chat__steer-note` line inside an assistant card when the live message carries `interruptedBySteer: true` (set by `CUSTOM("framework.message.aborted", { reason: "steered" })`). It reuses `--agent-ui-chat-text-muted` and `--agent-ui-chat-border` for a muted label and 6px dot, adds no variables, anchors, or motion, and leaves completed reply appearance unchanged. Vue and React Native do not render this hint yet; hosts can present the same optional `ChatMessage.interruptedBySteer` contract in their own message components.
+React and Vue `ChatBubble` render a quiet inline `.ef-chat__steer-note` line inside an assistant card when the live message carries `interruptedBySteer: true` (set by `CUSTOM("framework.message.aborted", { reason: "steered" })`), using `role="status"` and `data-steer-interrupted="true"` on the card. They reuse `--agent-ui-chat-text-muted` and `--agent-ui-chat-border` for a muted label and 6px dot, add no variables, anchors, or motion, and leave completed reply appearance unchanged. React Native `MessageBubble` renders the same zh/en hint inside the assistant bubble with `accessibilityRole="text"` and `accessibilityLiveRegion="polite"`, reusing `mutedTextColor` and `borderColor` without new theme variables. Hosts can still restyle with the existing Chat tokens or present their own hint from `ChatMessage.interruptedBySteer`.
 
 ## Conversation History Rail
 

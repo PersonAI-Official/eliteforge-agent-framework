@@ -90,6 +90,7 @@ impl fw::ChatModel for ProtocolChatModel {
             request
                 .extensions
                 .get::<fw::NativeSteerChannelService>()
+                .filter(|service| !service.0.ws_disabled_for_run())
                 .map(|service| {
                     let pool = request
                         .extensions
@@ -181,11 +182,10 @@ async fn emit(stream: &dyn fw::ChatStream, event: ModelStreamEvent) {
                 stream.tool_boundary(index).await
             }
         }
-        ModelStreamEventKind::MessageAbort => {
-            if let Some(index) = event.output_index {
-                stream.message_abort(index, &event.delta).await
-            }
-        }
+        ModelStreamEventKind::MessageAbort => match event.output_index {
+            Some(index) => stream.message_abort(index, &event.delta).await,
+            None => stream.legacy_message_abort(&event.delta).await,
+        },
         ModelStreamEventKind::SteerAccepted => {
             // A malformed payload must never panic a stream task; ignore it and
             // keep the underlying pending steering untouched for soft preempt.
@@ -493,6 +493,12 @@ pub fn model_descriptor(config: &AgentModelConfig) -> fw::ModelDescriptor {
     descriptor.context_window_tokens = config.context_window_tokens.map(|v| v as usize);
     descriptor.max_output_tokens = config.max_tokens.filter(|v| *v > 0);
     descriptor.max_request_bytes = config.max_request_bytes.filter(|v| *v > 0);
+    if config.protocol == AgentModelProtocol::Responses && config.supports_response_steer {
+        descriptor.metadata.insert(
+            fw::MODEL_METADATA_SUPPORTS_RESPONSE_STEER.to_owned(),
+            serde_json::Value::Bool(true),
+        );
+    }
     descriptor
 }
 pub fn model_protocol(config: &AgentModelConfig) -> &'static str {

@@ -29,6 +29,10 @@ pub struct ModelMessageContext {
     pub data: serde_json::Value,
 }
 
+/// `ModelDescriptor.metadata` key advertising native Responses `response.steer`
+/// over WebSocket support for a model.
+pub const MODEL_METADATA_SUPPORTS_RESPONSE_STEER: &str = "eliteforge.model.supports_response_steer";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelDescriptor {
     pub id: String,

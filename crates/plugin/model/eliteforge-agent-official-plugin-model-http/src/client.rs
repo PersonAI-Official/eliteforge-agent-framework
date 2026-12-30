@@ -49,14 +49,25 @@ impl HttpProtocolClient {
     /// Stream through a native Responses WebSocket with opt-in `response.steer`.
     ///
     /// This is exactly [`Self::generate_stream`] when `steer` is `None`, when
-    /// the model is not an opted-in Responses model, or when the injected
-    /// transport cannot carry its own routing/authorization over WebSocket.
-    /// Otherwise a WebSocket failure falls back to HTTP SSE inside this call:
-    /// native segments already shown to the sink are closed with
-    /// `message_abort("steered")`, the run is marked for soft preemption via
-    /// [`fw::NativeSteerChannel::fallback_to_soft_preempt`], and the SSE replay
-    /// streams into a fresh output-index range so message identities never
-    /// collide. A definite upstream model error is returned without replay.
+    /// the model is not an opted-in Responses model, when native steering has
+    /// already been disabled for the run, or when the injected transport
+    /// cannot carry its own routing/authorization over WebSocket.
+    ///
+    /// A native attempt owns the run-scoped lifecycle guard from before
+    /// acquiring a connection until this call returns. Failures permanently
+    /// disable native steering for the run via
+    /// [`fw::NativeSteerChannel::fallback_to_soft_preempt`]:
+    /// - handshake failure or a dropped/protocol error with no delivered
+    ///   output transparently replays HTTP SSE in a fresh output-index range;
+    /// - a rejected, unconfirmed or dropped steer returns a recognizable
+    ///   error without replaying the old request (pending inputs stay with the
+    ///   channel for generic soft steering);
+    /// - a dropped/protocol error after output returns `Indeterminate` and is
+    ///   never silently replayed.
+    ///
+    /// Aborted segments always carry the real reason: `"steered"` only for a
+    /// steer rejection or `response.incomplete(reason: "steered")`; all other
+    /// failures use `"stream_dropped"`.
     pub async fn generate_stream_with_steer(
         &self,
         config: &AgentModelConfig,
@@ -75,10 +86,21 @@ impl HttpProtocolClient {
             // channel's ownership decision to the caller that bound the model.
             return self.generate_stream(config, request, sink).await;
         }
+        if steer.channel.ws_disabled_for_run() {
+            // A previous failure already degraded this run; do not repeat a
+            // handshake or attempt another WebSocket.
+            return self.generate_stream(config, request, sink).await;
+        }
         let Some(target) = self.transport.responses_websocket_target(config) else {
             // Custom transports keep their own routing/authorization; hand the
             // preemption decision back to generic soft steering.
             steer.channel.fallback_to_soft_preempt();
+            return self.generate_stream(config, request, sink).await;
+        };
+        // Register this attempt as a native steering owner before any socket
+        // work. The guard lives until this call returns; a concurrent fallback
+        // makes ownership false immediately even while the guard is alive.
+        let Some(_native_guard) = steer.channel.begin_native_attempt() else {
             return self.generate_stream(config, request, sink).await;
         };
         let session = match steer
@@ -119,14 +141,41 @@ impl HttpProtocolClient {
                 Err(fw::ModelError::ContextOverflow(message))
             }
             ResponsesWsError::Fallback {
-                kind: _,
-                delivered_output: _,
+                kind,
+                delivered_output,
                 next_output_index,
             } => {
                 // Native steering is no longer authoritative for this run.
                 channel.fallback_to_soft_preempt();
-                self.generate_stream_sse(config, request, sink, next_output_index)
-                    .await
+                match kind {
+                    ResponsesWsFallback::SteerRejectedOrDropped => {
+                        // The old response was already steered or the steer
+                        // never left; replaying the same request as SSE would
+                        // duplicate output and race the pending input. The
+                        // framework turns this error into soft preemption when
+                        // steer input is still pending.
+                        Err(fw::ModelError::Indeterminate(
+                            "native steer rejected before acceptance".into(),
+                        ))
+                    }
+                    ResponsesWsFallback::HandshakeFailed
+                    | ResponsesWsFallback::StreamDropped
+                    | ResponsesWsFallback::Protocol
+                        if !delivered_output =>
+                    {
+                        self.generate_stream_sse(config, request, sink, next_output_index)
+                            .await
+                    }
+                    ResponsesWsFallback::HandshakeFailed
+                    | ResponsesWsFallback::StreamDropped
+                    | ResponsesWsFallback::Protocol => {
+                        // Never silently rerun a request whose partial output
+                        // was already delivered to the host.
+                        Err(fw::ModelError::Indeterminate(
+                            "responses websocket stream ended after streamed output".into(),
+                        ))
+                    }
+                }
             }
         }
     }

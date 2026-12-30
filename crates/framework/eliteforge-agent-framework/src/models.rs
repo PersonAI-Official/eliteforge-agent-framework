@@ -440,6 +440,10 @@ impl ModelInvoker {
         };
         call.limits.validate()?;
         call.options.validate()?;
+        let manual_compaction = context
+            .extensions
+            .get::<ContextCompactionRequest>()
+            .is_some();
         let runtime_snapshot = self.runtime.as_ref().map(|runtime| runtime.snapshot());
         let mut catalog_snapshot = runtime_snapshot.as_ref().map_or_else(
             || Arc::new(self.catalog.clone()),
@@ -633,11 +637,7 @@ impl ModelInvoker {
                     .context_compaction(HistoryStatus::Completed)
                     .await?;
             }
-            if context
-                .extensions
-                .get::<ContextCompactionRequest>()
-                .is_some()
-            {
+            if manual_compaction {
                 return Ok(ModelInvokeOutcome::Completed(ChatResponse::text("")));
             }
             models.reserve(false)?;
@@ -678,7 +678,9 @@ impl ModelInvoker {
                 legacy_open: AtomicBool::new(false),
                 content: std::sync::Mutex::new(Vec::new()),
                 items: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-                accepted_steers: std::sync::Mutex::new(Vec::new()),
+                legacy_id: std::sync::Mutex::new(attempt_id.clone()),
+                legacy_counter: std::sync::atomic::AtomicUsize::new(0),
+                aborted_legacy: std::sync::Mutex::new(Vec::new()),
                 tool_boundary: std::sync::Mutex::new(None),
                 buffered_items: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 history_step: history_step.clone(),
@@ -748,13 +750,31 @@ impl ModelInvoker {
             }
             // Ordinary steerable calls soft-abort their provider stream when a
             // live steering input arrives. Manual compaction never takes this
-            // path; native WS ownership is resolved inside the wait future so
-            // an in-generate WS-to-SSE fallback still enables soft preemption.
-            let allow_soft_preempt = steerable
-                && context
-                    .extensions
-                    .get::<ContextCompactionRequest>()
-                    .is_none();
+            // path.
+            let allow_soft_preempt = steerable && !manual_compaction;
+            // Native ownership is acquired before entering select so a host
+            // steer arriving before model-http polls its WS cannot be mistaken
+            // for generic soft preemption. The guard covers the whole attempt.
+            let native_service = context.extensions.get::<NativeSteerChannelService>();
+            let recording = native_service
+                .as_ref()
+                .map(|service| Arc::new(RecordingNativeSteerChannel::new(service.0.clone())));
+            if let Some(recording) = &recording {
+                let wrapped: Arc<dyn NativeSteerChannel> = recording.clone();
+                request_extensions.insert(NativeSteerChannelService(wrapped));
+            }
+            let _native_attempt_guard =
+                if allow_soft_preempt && descriptor_supports_response_steer(descriptor) {
+                    native_service.as_ref().and_then(|service| {
+                        if service.0.ws_disabled_for_run() {
+                            None
+                        } else {
+                            service.0.begin_native_attempt()
+                        }
+                    })
+                } else {
+                    None
+                };
             let outcome = tokio::select! {
                 biased;
                 _ = context.cancelled() => AttemptCompletion::Response(Box::new(Err(ModelError::Indeterminate("model invocation cancelled".into())))),
@@ -774,16 +794,23 @@ impl ModelInvoker {
                     response.unwrap_or_else(|_| Err(ModelError::Indeterminate("model invocation timed out".into())))
                 )),
             };
+            let accepted = recording
+                .as_ref()
+                .map(|recording| recording.take_recorded())
+                .unwrap_or_default();
             let response = match outcome {
                 AttemptCompletion::Steered => {
                     // The provider future and its stream were dropped when the
-                    // select settled. Persist the produced prefix as an
-                    // interrupted attempt, then close every still-open message
-                    // before AttemptStream::drop emits MessageAborted and
-                    // StepFinished.
-                    stream
-                        .commit_steered(&mut history_step, &mut history_message)
-                        .await?;
+                    // select settled. Persist the produced prefix (and any
+                    // provider-acknowledged steer inputs), then explicitly drop
+                    // the stream so StepFinished precedes Steered events.
+                    stream.commit_steered(&mut history_step, &accepted).await?;
+                    drop(stream);
+                    for input in &accepted {
+                        context
+                            .emit(AgentEvent::Steered(input.content.protocol_text()))
+                            .await;
+                    }
                     return Ok(ModelInvokeOutcome::Steered);
                 }
                 AttemptCompletion::Response(response) => *response,
@@ -797,48 +824,52 @@ impl ModelInvoker {
             }
             previous = Some(selected.clone());
             if response.is_err() {
-                history_step.status = if context.cancellation.is_cancelled() {
-                    HistoryStatus::Interrupted
-                } else {
-                    HistoryStatus::Failed
-                };
+                let cancelled = context.cancellation.is_cancelled();
+                // A rejected native steer falls back to soft preemption by
+                // setting ws_disabled while leaving host input pending. If the
+                // provider error beat the biased select branch, post-check the
+                // state and convert to a soft-steer outcome instead of retrying
+                // the stale request.
+                let native_fallback_soft = allow_soft_preempt
+                    && context
+                        .extensions
+                        .get::<NativeSteerChannelService>()
+                        .is_some_and(|channel| channel.0.ws_disabled_for_run())
+                    && has_pending_steering_hint(context);
+                if cancelled {
+                    accept_live_inputs(context, &accepted)?;
+                    history_step.status = HistoryStatus::Interrupted;
+                    history_step.finished_at_ms = Some(unix_time_ms());
+                    let failed_messages = stream.failed_records(&accepted);
+                    if let Some(writer) = context.extensions.get::<HistoryCommitterService>() {
+                        writer
+                            .0
+                            .model_attempt(
+                                history_step.clone(),
+                                failed_messages,
+                                None,
+                                Default::default(),
+                            )
+                            .await?;
+                    }
+                    return Err(AgentError::Cancelled);
+                }
+                if !accepted.is_empty() || native_fallback_soft {
+                    // Keep provider-acknowledged steers durable and close the
+                    // attempt as a soft steer; never retry the stale request.
+                    stream.commit_steered(&mut history_step, &accepted).await?;
+                    drop(stream);
+                    for input in &accepted {
+                        context
+                            .emit(AgentEvent::Steered(input.content.protocol_text()))
+                            .await;
+                    }
+                    return Ok(ModelInvokeOutcome::Steered);
+                }
+                // Genuine model error: preserve the existing failure/retry path.
+                history_step.status = HistoryStatus::Failed;
                 history_step.finished_at_ms = Some(unix_time_ms());
-                history_message.status = HistoryStatus::Interrupted;
-                history_message.content = stream
-                    .content
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let accepted: Vec<LiveInput> = std::mem::take(
-                    &mut *stream
-                        .accepted_steers
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()),
-                );
-                accept_live_inputs(context, &accepted)?;
-                let failed_messages = if accepted.is_empty() {
-                    let mut messages = stream.history_items(false);
-                    if stream.legacy_open.load(Ordering::Acquire) {
-                        messages.push(history_message.clone());
-                    }
-                    messages.into_iter().map(attempt_message).collect()
-                } else {
-                    // Keep provider-acknowledged steers durable even when the
-                    // attempt fails after accepting them.
-                    let (aborted, others) = stream.history_items_split(false);
-                    let mut records = Vec::new();
-                    records.extend(aborted.into_iter().map(attempt_message));
-                    records.extend(live_input_messages(
-                        context.run_id,
-                        &accepted,
-                        context.message_provenance(),
-                    ));
-                    records.extend(others.into_iter().map(attempt_message));
-                    if stream.legacy_open.load(Ordering::Acquire) {
-                        records.push(attempt_message(history_message.clone()));
-                    }
-                    records
-                };
+                let failed_messages = stream.failed_records(&[]);
                 if let Some(writer) = context.extensions.get::<HistoryCommitterService>() {
                     writer
                         .0
@@ -849,9 +880,6 @@ impl ModelInvoker {
                             Default::default(),
                         )
                         .await?;
-                }
-                if context.cancellation.is_cancelled() {
-                    return Err(AgentError::Cancelled);
                 }
             }
             match response {
@@ -976,6 +1004,7 @@ impl ModelInvoker {
                             .as_ref()
                             .unwrap_or(&response.content),
                     ));
+                    history_message.id = stream.current_legacy_id();
                     let segmented = !stream
                         .items
                         .lock()
@@ -999,6 +1028,11 @@ impl ModelInvoker {
                             messages[index].structured = Some(structured.clone());
                         }
                     }
+                    let mut aborted_legacy = stream.aborted_legacy_records();
+                    if !aborted_legacy.is_empty() {
+                        aborted_legacy.append(&mut messages);
+                        messages = aborted_legacy;
+                    }
                     let mut tool_parents = std::collections::BTreeMap::new();
                     if !segmented {
                         stream.ensure_legacy();
@@ -1021,15 +1055,17 @@ impl ModelInvoker {
                                     previous_message = Some(stream.item_id(*output_index))
                                 }
                                 ModelOutputItem::ToolCall { call, .. } => {
+                                    let legacy_id = stream.current_legacy_id();
                                     let parent = previous_message
                                         .clone()
-                                        .unwrap_or_else(|| stream.message_id.clone());
-                                    if parent == stream.message_id
+                                        .unwrap_or_else(|| legacy_id.clone());
+                                    if parent == legacy_id
                                         && !messages.iter().any(|m| m.id == parent)
                                     {
                                         stream.ensure_legacy();
                                         let mut carrier = history_message.clone();
                                         carrier.content.clear();
+                                        carrier.id = legacy_id;
                                         messages.push(carrier);
                                     }
                                     tool_parents.insert(call.invocation_id, parent);
@@ -1047,17 +1083,11 @@ impl ModelInvoker {
                             }
                         }
                     }
-                    // Native-acknowledged steer inputs become durable user
-                    // messages at this attempt boundary. They are ordered
-                    // after interrupted old segments and before non-aborted
-                    // successor segments (or before a legacy carrier when the
-                    // attempt produced no items).
-                    let accepted: Vec<LiveInput> = std::mem::take(
-                        &mut *stream
-                            .accepted_steers
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner()),
-                    );
+                    // Native-acknowledged steer inputs (recorded by our channel
+                    // wrapper) become durable user messages at this attempt
+                    // boundary. They are ordered after interrupted old segments
+                    // and before non-aborted successor segments (or before a
+                    // legacy carrier when the attempt produced no items).
                     accept_live_inputs(context, &accepted)?;
                     let records = if accepted.is_empty() {
                         messages
@@ -1092,7 +1122,7 @@ impl ModelInvoker {
                     if segmented {
                         if stream.legacy_open.load(Ordering::Acquire) {
                             context.emit_output(OutputEvent::MessageFinished {
-                                message_id: stream.message_id.clone(),
+                                message_id: stream.current_legacy_id(),
                                 content: Content::default(),
                                 structured: None,
                                 tool_calls: Vec::new(),
@@ -1169,7 +1199,7 @@ impl ModelInvoker {
                         }
                     } else {
                         context.emit_output(OutputEvent::MessageFinished {
-                            message_id: stream.message_id.clone(),
+                            message_id: stream.current_legacy_id(),
                             content: response.content.clone(),
                             structured: response.structured.clone(),
                             tool_calls: response.tool_calls.clone(),
@@ -1452,9 +1482,6 @@ enum AttemptCompletion {
     Steered,
 }
 
-/// Wait until either the run's built-in steering queue or a host-owned live
-/// input source has pending input. Both hints are re-checked after every
-/// wake-up so a notification racing with a drain cannot be missed.
 fn has_pending_steering_hint(context: &RunContext) -> bool {
     context.has_pending_steering() || host_pending_steering(context)
 }
@@ -1465,64 +1492,125 @@ fn host_pending_steering(context: &RunContext) -> bool {
         .is_some_and(|source| source.0.has_pending())
 }
 
-async fn wait_for_any_steering(context: &RunContext) {
+/// Whether the selected model's descriptor advertises native Responses
+/// `response.steer` support. Only such attempts may own native preemption.
+fn descriptor_supports_response_steer(descriptor: &ModelDescriptor) -> bool {
+    descriptor
+        .metadata
+        .get(MODEL_METADATA_SUPPORTS_RESPONSE_STEER)
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
+/// Wraps the host native steering channel for one attempt, recording inputs
+/// only after `confirm_accepted` succeeds. This removes accepted-input transport
+/// from the bounded model stream: the framework reads them directly from here.
+struct RecordingNativeSteerChannel {
+    inner: Arc<dyn NativeSteerChannel>,
+    recorded: std::sync::Mutex<Vec<LiveInput>>,
+}
+
+impl RecordingNativeSteerChannel {
+    fn new(inner: Arc<dyn NativeSteerChannel>) -> Self {
+        Self {
+            inner,
+            recorded: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+    fn take_recorded(&self) -> Vec<LiveInput> {
+        std::mem::take(&mut *self.recorded.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+#[async_trait]
+impl NativeSteerChannel for RecordingNativeSteerChannel {
+    fn native_steer_lifecycle(&self) -> &Arc<NativeSteerLifecycle> {
+        self.inner.native_steer_lifecycle()
+    }
+    async fn wait_for_pending(&self) {
+        self.inner.wait_for_pending().await
+    }
+    async fn peek_inputs(&self) -> Result<Vec<LiveInput>, AgentError> {
+        self.inner.peek_inputs().await
+    }
+    async fn confirm_accepted(&self, count: usize) -> Result<Vec<LiveInput>, AgentError> {
+        let inputs = self.inner.confirm_accepted(count).await?;
+        if !inputs.is_empty() {
+            self.recorded
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(inputs.iter().cloned());
+        }
+        // Confirming clears host pending and changes native ownership/state;
+        // wake framework waiters even if the caller drops the returned inputs.
+        self.inner.notify_steer_state_change();
+        Ok(inputs)
+    }
+}
+
+/// Wait until generic soft preemption should take over. The built-in
+/// `RunContext` queue is always framework-owned and returns immediately.
+/// Host pending input is owned by native WS only while
+/// `attempt_native_owner()` is true; we then wait on lifecycle generation
+/// changes (confirm/fallback/guard drop) instead of polling.
+async fn wait_for_soft_steering(context: &RunContext) {
     loop {
-        if has_pending_steering_hint(context) {
+        let channel = context.extensions.get::<NativeSteerChannelService>();
+        // Capture generation before reading state: if a lifecycle transition
+        // races the state snapshot, the generation check observes it below
+        // instead of waiting for a future change that already happened.
+        let since = channel
+            .as_ref()
+            .map_or(0, |channel| channel.0.native_steer_state_generation());
+        // Built-in steering is never visible to a host-native channel.
+        if context.has_pending_steering() {
             return;
         }
-        let Some(source) = context.extensions.get::<LiveInputSourceService>() else {
-            context.wait_for_steering().await;
+        let host_pending = host_pending_steering(context);
+        let owner = channel
+            .as_ref()
+            .is_some_and(|channel| channel.0.attempt_native_owner());
+        if host_pending {
+            if !owner {
+                // No native attempt owns preemption (never native, Auto picked
+                // a non-native model, or WS fell back): generic soft abort.
+                return;
+            }
+            let Some(channel) = channel.as_ref() else {
+                return;
+            };
+            tokio::select! {
+                biased;
+                _ = context.wait_for_steering() => {}
+                _ = channel.0.wait_for_steer_state_change(since) => {}
+            }
             continue;
-        };
-        tokio::select! {
-            biased;
-            _ = context.wait_for_steering() => {}
-            _ = source.0.wait_for_pending(context) => {}
+        }
+        // No host input is pending. Wait for host admission, built-in steering,
+        // or (re)check after a lifecycle transition observed above.
+        if let Some(source) = context.extensions.get::<LiveInputSourceService>() {
+            tokio::select! {
+                biased;
+                _ = context.wait_for_steering() => {}
+                _ = source.0.wait_for_pending(context) => {}
+                _ = wait_for_lifecycle_change(channel.as_deref(), since) => {}
+            }
+        } else {
+            tokio::select! {
+                biased;
+                _ = context.wait_for_steering() => {}
+                _ = wait_for_lifecycle_change(channel.as_deref(), since) => {}
+            }
         }
     }
 }
 
-/// Wait until generic soft preemption should take over. While a native
-/// steering channel is active it owns pending steering (its WS loop peeks and
-/// confirms or rejects it), so wait until it consumes the pending input or
-/// falls back mid-attempt. Falling back inside one `generate()` call must
-/// enable soft preemption for the remaining SSE stream, not only next attempt.
-async fn wait_for_soft_steering(context: &RunContext) {
-    loop {
-        // The built-in queue is never visible to a host-native channel, so a
-        // pending entry there can always be preempted by the framework.
-        if context.has_pending_steering() {
-            return;
+async fn wait_for_lifecycle_change(channel: Option<&NativeSteerChannelService>, since: u64) {
+    match channel {
+        Some(channel) => {
+            let _ = channel.0.wait_for_steer_state_change(since).await;
         }
-        wait_for_any_steering(context).await;
-        if context.has_pending_steering() {
-            return;
-        }
-        // What remains is host-owned live steering. While native steering is
-        // active it owns that input (peek/confirm or reject), so wait for it
-        // to be consumed or for a WS->SSE fallback to release it.
-        let Some(channel) = context.extensions.get::<NativeSteerChannelService>() else {
-            return;
-        };
-        loop {
-            if context.has_pending_steering() {
-                return;
-            }
-            if !channel.0.native_steer_active() {
-                // Fallback happened. Preempt only if steering is still pending:
-                // a native steer that was consumed before fallback must not
-                // trigger a spurious model abort.
-                if host_pending_steering(context) {
-                    return;
-                }
-                break;
-            }
-            if !host_pending_steering(context) {
-                // The native channel consumed the pending input.
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        None => std::future::pending::<()>().await,
     }
 }
 
@@ -1534,7 +1622,9 @@ struct AttemptStream<'a> {
     legacy_open: AtomicBool,
     content: std::sync::Mutex<Vec<HistoryContentBlock>>,
     items: std::sync::Mutex<std::collections::BTreeMap<usize, AttemptItem>>,
-    accepted_steers: std::sync::Mutex<Vec<LiveInput>>,
+    legacy_id: std::sync::Mutex<String>,
+    legacy_counter: std::sync::atomic::AtomicUsize,
+    aborted_legacy: std::sync::Mutex<Vec<HistoryMessage>>,
     tool_boundary: std::sync::Mutex<Option<usize>>,
     buffered_items: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<OutputEvent>>>,
     history_step: HistoryStep,
@@ -1611,8 +1701,41 @@ impl AttemptStream<'_> {
     fn ensure_legacy(&self) {
         if !self.legacy_open.swap(true, Ordering::AcqRel) {
             self.context.emit_output(OutputEvent::MessageStarted {
-                message_id: self.message_id.clone(),
+                message_id: self.current_legacy_id(),
             });
+        }
+    }
+    fn current_legacy_id(&self) -> String {
+        self.legacy_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    fn aborted_legacy_records(&self) -> Vec<HistoryMessage> {
+        self.aborted_legacy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    fn legacy_record(&self, status: HistoryStatus) -> HistoryMessage {
+        HistoryMessage {
+            annotations: Vec::new(),
+            requested_skills: Vec::new(),
+            id: self.current_legacy_id(),
+            run_id: self.context.run_id,
+            step_id: Some(self.message_id.clone()),
+            role: Role::Assistant,
+            phase: None,
+            output_index: None,
+            provenance: self.context.assistant_provenance(),
+            content: self
+                .content
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            structured: None,
+            status,
+            created_at_ms: self.history_step.started_at_ms,
         }
     }
     fn item_id(&self, index: usize) -> String {
@@ -1699,61 +1822,51 @@ impl AttemptStream<'_> {
     async fn commit_steered(
         &self,
         history_step: &mut HistoryStep,
-        history_message: &mut HistoryMessage,
+        accepted: &[LiveInput],
     ) -> Result<(), AgentError> {
-        let accepted = std::mem::take(
-            &mut *self
-                .accepted_steers
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        );
-        accept_live_inputs(self.context, &accepted)?;
+        accept_live_inputs(self.context, accepted)?;
         history_step.status = HistoryStatus::Interrupted;
         history_step.finished_at_ms = Some(unix_time_ms());
-        history_message.status = HistoryStatus::Interrupted;
-        history_message.content = self
-            .content
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if accepted.is_empty() {
-            let mut messages = self.history_items(false);
+        let records = if accepted.is_empty() {
+            let mut messages = self.aborted_legacy_records();
+            messages.append(&mut self.history_items(false));
             if self.legacy_open.load(Ordering::Acquire) {
-                messages.push(history_message.clone());
+                messages.push(self.legacy_record(HistoryStatus::Interrupted));
             }
-            if let Some(writer) = self.context.extensions.get::<HistoryCommitterService>() {
-                writer
-                    .0
-                    .model_attempt(
-                        history_step.clone(),
-                        messages.into_iter().map(attempt_message).collect(),
-                        None,
-                        Default::default(),
-                    )
-                    .await?;
-            }
+            messages
+                .into_iter()
+                .map(attempt_message)
+                .collect::<Vec<_>>()
         } else {
             // Native steers accepted before this soft abort are already
-            // durable user inputs: keep them between the aborted segment and
+            // durable user inputs: keep them between aborted old segments and
             // any partially produced successor segment.
             let (aborted, others) = self.history_items_split(false);
             let mut records = Vec::new();
+            records.extend(
+                self.aborted_legacy_records()
+                    .into_iter()
+                    .map(attempt_message),
+            );
             records.extend(aborted.into_iter().map(attempt_message));
             records.extend(live_input_messages(
                 self.context.run_id,
-                &accepted,
+                accepted,
                 self.context.message_provenance(),
             ));
             records.extend(others.into_iter().map(attempt_message));
             if self.legacy_open.load(Ordering::Acquire) {
-                records.push(attempt_message(history_message.clone()));
+                records.push(attempt_message(
+                    self.legacy_record(HistoryStatus::Interrupted),
+                ));
             }
-            if let Some(writer) = self.context.extensions.get::<HistoryCommitterService>() {
-                writer
-                    .0
-                    .model_attempt(history_step.clone(), records, None, Default::default())
-                    .await?;
-            }
+            records
+        };
+        if let Some(writer) = self.context.extensions.get::<HistoryCommitterService>() {
+            writer
+                .0
+                .model_attempt(history_step.clone(), records, None, Default::default())
+                .await?;
         }
         // Flush deferred segment events before the abort markers so consumers
         // observe MessageStarted/TextDelta ahead of framework.message.aborted.
@@ -1762,7 +1875,7 @@ impl AttemptStream<'_> {
             self.context.emit_output(OutputEvent::Custom {
                 name: "framework.message.aborted".into(),
                 value: serde_json::json!({
-                    "messageId": self.message_id,
+                    "messageId": self.current_legacy_id(),
                     "reason": "steered",
                 }),
             });
@@ -1785,6 +1898,40 @@ impl AttemptStream<'_> {
             });
         }
         Ok(())
+    }
+    /// Failure/cancellation records: existing message items followed by the
+    /// still-open legacy carrier, with any aborted legacy segments first and
+    /// accepted native-steer user messages between aborted and successor parts.
+    fn failed_records(&self, accepted: &[LiveInput]) -> Vec<RunMessage> {
+        if accepted.is_empty() {
+            let mut messages = self.aborted_legacy_records();
+            messages.append(&mut self.history_items(false));
+            if self.legacy_open.load(Ordering::Acquire) {
+                messages.push(self.legacy_record(HistoryStatus::Interrupted));
+            }
+            messages.into_iter().map(attempt_message).collect()
+        } else {
+            let (aborted, others) = self.history_items_split(false);
+            let mut records = Vec::new();
+            records.extend(
+                self.aborted_legacy_records()
+                    .into_iter()
+                    .map(attempt_message),
+            );
+            records.extend(aborted.into_iter().map(attempt_message));
+            records.extend(live_input_messages(
+                self.context.run_id,
+                accepted,
+                self.context.message_provenance(),
+            ));
+            records.extend(others.into_iter().map(attempt_message));
+            if self.legacy_open.load(Ordering::Acquire) {
+                records.push(attempt_message(
+                    self.legacy_record(HistoryStatus::Interrupted),
+                ));
+            }
+            records
+        }
     }
     fn fail(&self, error: impl Into<String>) {
         let mut current = self.stream_error.lock().unwrap_or_else(|e| e.into_inner());
@@ -1818,7 +1965,7 @@ impl Drop for AttemptStream<'_> {
         if !self.finished.load(Ordering::Acquire) {
             if self.legacy_open.load(Ordering::Acquire) {
                 self.context.emit_output(OutputEvent::MessageAborted {
-                    message_id: self.message_id.clone(),
+                    message_id: self.current_legacy_id(),
                 });
             }
             for (index, item) in self.items.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -1849,7 +1996,7 @@ impl ChatStream for AttemptStream<'_> {
             self.append(text, false);
             self.emitted.store(true, Ordering::Release);
             self.context.emit_output(OutputEvent::TextDelta {
-                message_id: self.message_id.clone(),
+                message_id: self.current_legacy_id(),
                 delta: text.into(),
             });
         }
@@ -1861,7 +2008,7 @@ impl ChatStream for AttemptStream<'_> {
             self.append(text, true);
             self.emitted.store(true, Ordering::Release);
             self.context.emit_output(OutputEvent::ReasoningDelta {
-                message_id: self.message_id.clone(),
+                message_id: self.current_legacy_id(),
                 delta: text.into(),
             });
         }
@@ -2066,17 +2213,52 @@ impl ChatStream for AttemptStream<'_> {
         );
         self.emit_item(index, OutputEvent::MessageAborted { message_id });
     }
-    async fn steer_accepted(&self, inputs: Vec<LiveInput>) {
-        if inputs.is_empty() {
+    async fn legacy_message_abort(&self, reason: &str) {
+        // Only an open legacy carrier has a reasoning/text card to close. A
+        // repeated or stray abort after rotation is a no-op.
+        if !self.legacy_open.swap(false, Ordering::AcqRel) {
             return;
         }
-        // Keep provider-acknowledged steering in acceptance order. The final
-        // attempt commit places these user messages between an aborted old
-        // segment and its successor, so they are committed exactly once.
-        self.accepted_steers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(inputs);
+        let old_id = self.current_legacy_id();
+        let blocks = std::mem::take(&mut *self.content.lock().unwrap_or_else(|e| e.into_inner()));
+        if !blocks.is_empty() {
+            let record = HistoryMessage {
+                annotations: Vec::new(),
+                requested_skills: Vec::new(),
+                id: old_id.clone(),
+                run_id: self.context.run_id,
+                step_id: Some(self.message_id.clone()),
+                role: Role::Assistant,
+                phase: None,
+                output_index: None,
+                provenance: self.context.assistant_provenance(),
+                content: blocks,
+                structured: None,
+                status: HistoryStatus::Interrupted,
+                created_at_ms: self.history_step.started_at_ms,
+            };
+            self.aborted_legacy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(record);
+        }
+        // The successor's legacy reasoning must use a fresh message identity;
+        // the aborted id stays a tombstone and must not block reopening.
+        let next = self
+            .legacy_counter
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        *self.legacy_id.lock().unwrap_or_else(|e| e.into_inner()) =
+            format!("{}/legacy/{next}", self.message_id);
+        self.context.emit_output(OutputEvent::Custom {
+            name: "framework.message.aborted".into(),
+            value: serde_json::json!({
+                "messageId": old_id,
+                "reason": reason,
+            }),
+        });
+        self.context
+            .emit_output(OutputEvent::MessageAborted { message_id: old_id });
     }
     async fn tool_boundary(&self, index: usize) {
         let mut boundary = self.tool_boundary.lock().unwrap_or_else(|e| e.into_inner());

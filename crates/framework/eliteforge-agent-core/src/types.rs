@@ -4,7 +4,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -1171,6 +1171,8 @@ pub trait ChatStream: Send + Sync {
     async fn message_end(&self, _index: usize, _phase: Option<&str>, _text: &str) {}
     /// Marks a message item as aborted with a reason before its normal end.
     async fn message_abort(&self, _index: usize, _reason: &str) {}
+    /// Aborts a legacy text/reasoning-only carrier that has no message items.
+    async fn legacy_message_abort(&self, _reason: &str) {}
     /// Reports native steering inputs already accepted upstream so the
     /// framework can commit them in order at the final attempt boundary.
     async fn steer_accepted(&self, _inputs: Vec<LiveInput>) {}
@@ -1705,23 +1707,152 @@ impl From<crate::Content> for LiveInput {
 #[derive(Clone)]
 pub struct LiveInputSourceService(pub Arc<dyn LiveInputSource>);
 
+/// Run-scoped lifecycle for native Responses WebSocket steering.
+///
+/// `ws_disabled` permanently disables native steering for the whole run.
+/// `owners` counts model attempts that currently own native preemption, and
+/// `generation` advances on every observable lifecycle transition so waiters
+/// never miss a state change.
+#[derive(Default)]
+pub struct NativeSteerLifecycle {
+    ws_disabled: AtomicBool,
+    owners: AtomicUsize,
+    generation: AtomicU64,
+    notify: tokio::sync::Notify,
+}
+
+impl NativeSteerLifecycle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether native steering has permanently fallen back for this run.
+    pub fn ws_disabled_for_run(&self) -> bool {
+        self.ws_disabled.load(Ordering::Acquire)
+    }
+
+    /// Whether some model attempt currently owns native preemption.
+    pub fn attempt_native_owner(&self) -> bool {
+        !self.ws_disabled_for_run() && self.owners.load(Ordering::Acquire) > 0
+    }
+
+    /// Register one model attempt as a native steering owner. Returns `None`
+    /// once native steering fell back for the run; the returned guard releases
+    /// ownership on drop.
+    pub fn begin_attempt(self: &Arc<Self>) -> Option<NativeSteerAttemptGuard> {
+        if self.ws_disabled_for_run() {
+            return None;
+        }
+        self.owners.fetch_add(1, Ordering::AcqRel);
+        self.notify_state_change();
+        Some(NativeSteerAttemptGuard {
+            lifecycle: Arc::clone(self),
+        })
+    }
+
+    /// Permanently disable native steering for this run and wake observers.
+    /// Existing owner guards are not reset here so their drops cannot underflow.
+    pub fn fallback_to_soft_preempt(&self) {
+        self.ws_disabled.store(true, Ordering::Release);
+        self.notify_state_change();
+    }
+
+    /// Advance the lifecycle generation and wake all observers.
+    pub fn notify_state_change(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.notify.notify_waiters();
+    }
+
+    /// Current lifecycle generation, used as the baseline for
+    /// [`Self::wait_for_change_since`].
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Wait until the lifecycle generation differs from `since`, returning the
+    /// new generation. The waiter is registered before the generation check so
+    /// a concurrent change cannot be missed.
+    pub async fn wait_for_change_since(&self, since: u64) -> u64 {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let generation = self.generation();
+            if generation != since {
+                return generation;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Owns one model attempt's native steering registration until dropped.
+#[must_use = "dropping the guard releases native steering ownership"]
+pub struct NativeSteerAttemptGuard {
+    lifecycle: Arc<NativeSteerLifecycle>,
+}
+
+impl Drop for NativeSteerAttemptGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .lifecycle
+            .owners
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |owners| {
+                Some(owners.saturating_sub(1))
+            });
+        self.lifecycle.notify_state_change();
+    }
+}
+
 /// Two-phase native steering bridge for transports that can acknowledge an
 /// upstream steer before committing inputs locally.
 #[async_trait]
 pub trait NativeSteerChannel: Send + Sync {
+    /// Run-scoped lifecycle shared with framework attempt arbitration.
+    fn native_steer_lifecycle(&self) -> &Arc<NativeSteerLifecycle>;
     /// Wait until host-owned live steering is pending.
     async fn wait_for_pending(&self);
     /// Preview pending inputs without removing or committing them.
     async fn peek_inputs(&self) -> Result<Vec<LiveInput>, AgentError>;
     /// Called ONLY after upstream emits `response.steer.accepted`.
     async fn confirm_accepted(&self, count: usize) -> Result<Vec<LiveInput>, AgentError>;
-    /// Whether native steering currently owns preemption for this run.
-    fn native_steer_active(&self) -> bool {
-        true
+    /// Whether WebSocket native steering is permanently disabled for this run.
+    fn ws_disabled_for_run(&self) -> bool {
+        self.native_steer_lifecycle().ws_disabled_for_run()
     }
-    /// Signal that native steering is unavailable so generic soft preemption
-    /// may take over.
-    fn fallback_to_soft_preempt(&self) {}
+    /// Whether some attempt currently owns native preemption for this run.
+    fn attempt_native_owner(&self) -> bool {
+        self.native_steer_lifecycle().attempt_native_owner()
+    }
+    /// Register this model attempt as a native steering owner. `None` once the
+    /// run fell back to generic soft preemption.
+    fn begin_native_attempt(&self) -> Option<NativeSteerAttemptGuard> {
+        self.native_steer_lifecycle().begin_attempt()
+    }
+    /// Permanently disable native steering for this run and wake observers.
+    fn fallback_to_soft_preempt(&self) {
+        self.native_steer_lifecycle().fallback_to_soft_preempt();
+    }
+    /// Current lifecycle generation for [`Self::wait_for_steer_state_change`].
+    fn native_steer_state_generation(&self) -> u64 {
+        self.native_steer_lifecycle().generation()
+    }
+    /// Wait until the lifecycle generation differs from `since`.
+    async fn wait_for_steer_state_change(&self, since: u64) -> u64 {
+        self.native_steer_lifecycle()
+            .wait_for_change_since(since)
+            .await
+    }
+    /// Advance the lifecycle generation and wake observers.
+    fn notify_steer_state_change(&self) {
+        self.native_steer_lifecycle().notify_state_change();
+    }
+    /// Compatibility alias for the previous native steer ownership probe.
+    /// New code should use [`Self::attempt_native_owner`] or
+    /// [`Self::ws_disabled_for_run`].
+    fn native_steer_active(&self) -> bool {
+        self.attempt_native_owner()
+    }
 }
 
 #[derive(Clone)]

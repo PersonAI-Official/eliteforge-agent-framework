@@ -5,12 +5,18 @@
 //! encoded as Responses input items and sent as `response.steer`. Inputs are
 //! confirmed locally only after the upstream emits `response.steer.accepted`.
 //! A rejected, unconfirmed or dropped steer is never confirmed; the connection
-//! is evicted and the caller falls back to HTTP SSE plus generic soft steering.
+//! is evicted, native steering is permanently disabled for the run through the
+//! shared lifecycle, and the caller returns a recognizable error so generic
+//! soft steering can take over. Confirmed inputs are recorded by the
+//! framework's native channel wrapper; this layer never emits control events.
 //!
 //! A steered response ends with `response.incomplete` (`reason: "steered"`).
-//! Its streamed message items are closed with `message_abort("steered")` and a
+//! Its streamed message items are closed with `message_abort("steered")`, its
+//! legacy reasoning carrier (when open) with `legacy_abort("steered")`, and a
 //! successor response continues in a fresh output-index range, so message
 //! identities never collide and the old segment never enters model context.
+//! Only steer rejection and a steered incomplete use the `"steered"` reason;
+//! ordinary drops and protocol errors close segments as `"stream_dropped"`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -478,6 +484,9 @@ struct SegmentState {
     max_provider_index: Option<usize>,
     message_indices: BTreeSet<usize>,
     saw_output: bool,
+    /// Non-empty Reasoning/ReasoningSummary was emitted in this segment, so the
+    /// legacy carrier is open and must be aborted with the segment.
+    saw_reasoning: bool,
 }
 impl SegmentState {
     fn new(base: usize) -> Self {
@@ -548,13 +557,20 @@ impl WsState {
         sink(event);
     }
 
-    /// Close the current segment's streamed message items as aborted and move
-    /// the following output to a fresh output-index range. A successor (or an
-    /// SSE replay) never reuses an aborted item's index.
-    fn abort_current_segment(&mut self, sink: &StreamSink) {
+    /// Close the current segment's streamed message items (and its open legacy
+    /// reasoning carrier) with the real abort reason, then move following
+    /// output to a fresh output-index range. A successor (or an SSE replay)
+    /// never reuses an aborted item's index.
+    fn abort_current_segment(&mut self, sink: &StreamSink, reason: &str) {
         let indices = std::mem::take(&mut self.segment.message_indices);
         for index in indices {
-            self.emit(sink, ModelStreamEvent::message_abort(index, "steered"));
+            self.emit(sink, ModelStreamEvent::message_abort(index, reason));
+        }
+        // Reasoning-only segments never open a message item; close their
+        // legacy carrier so the old thinking card cannot stay open or bleed
+        // into the next segment.
+        if self.segment.saw_reasoning {
+            self.emit(sink, ModelStreamEvent::legacy_abort(reason));
         }
         let next_base = self.segment.next_base();
         self.next_segment_base = next_base;
@@ -564,7 +580,13 @@ impl WsState {
     }
 
     fn fallback(&mut self, kind: ResponsesWsFallback, sink: &StreamSink) -> ResponsesWsError {
-        self.abort_current_segment(sink);
+        let reason = match kind {
+            ResponsesWsFallback::SteerRejectedOrDropped => "steered",
+            ResponsesWsFallback::HandshakeFailed
+            | ResponsesWsFallback::StreamDropped
+            | ResponsesWsFallback::Protocol => "stream_dropped",
+        };
+        self.abort_current_segment(sink, reason);
         ResponsesWsError::Fallback {
             kind,
             delivered_output: self.emitted,
@@ -595,14 +617,10 @@ impl WsState {
                         return Err(self.fallback(ResponsesWsFallback::Protocol, sink));
                     };
                     match channel.confirm_accepted(count).await {
-                        Ok(inputs) => {
-                            // Deliver confirmed inputs to the framework before
-                            // any successor output. The framework records them
-                            // and decides on `NativeSteered`; this layer never
-                            // writes history or emits `AgentEvent::Steered`.
-                            if !inputs.is_empty() {
-                                self.emit(sink, ModelStreamEvent::steer_accepted(&inputs));
-                            }
+                        Ok(_) => {
+                            // Confirmed inputs are recorded by the framework's
+                            // NativeSteerChannel wrapper; never emit a control
+                            // event to the host sink.
                         }
                         Err(_) => {
                             // The upstream accepted, but local confirmation
@@ -634,7 +652,7 @@ impl WsState {
                 {
                     // A new response id without a steered incomplete boundary:
                     // close the old segment so its ids cannot collide.
-                    self.abort_current_segment(sink);
+                    self.abort_current_segment(sink, "stream_dropped");
                     self.steered_segment = false;
                 }
                 self.active_response_id = id;
@@ -651,14 +669,14 @@ impl WsState {
                     // unconfirmed in-flight steer is intentionally left as-is:
                     // it is resolved only by an accepted event or fails at the
                     // next completion/disconnect.
-                    self.abort_current_segment(sink);
+                    self.abort_current_segment(sink, "steered");
                     return Ok(EventFlow::Continue);
                 }
                 let error =
                     crate::client::stream_failure(event, first_event).unwrap_or_else(|| {
                         fw::ModelError::Indeterminate("model stream incomplete".into())
                     });
-                self.abort_current_segment(sink);
+                self.abort_current_segment(sink, "stream_dropped");
                 return Err(ResponsesWsError::Model(error));
             }
             "response.completed" => {
@@ -698,7 +716,7 @@ impl WsState {
                             "model stream failed before completion".into(),
                         )
                     });
-                self.abort_current_segment(sink);
+                self.abort_current_segment(sink, "stream_dropped");
                 return Err(ResponsesWsError::Model(error));
             }
             _ => {}
@@ -710,7 +728,7 @@ impl WsState {
             let error = crate::client::stream_failure(event, first_event).unwrap_or_else(|| {
                 fw::ModelError::Indeterminate("model stream failed before completion".into())
             });
-            self.abort_current_segment(sink);
+            self.abort_current_segment(sink, "stream_dropped");
             return Err(ResponsesWsError::Model(error));
         }
         let Some(mut delta) = parse_responses_stream_event(event) else {
@@ -759,6 +777,7 @@ impl WsState {
             ModelStreamEventKind::Reasoning | ModelStreamEventKind::ReasoningSummary => {
                 if !delta.delta.is_empty() {
                     self.segment.saw_output = true;
+                    self.segment.saw_reasoning = true;
                 }
             }
             ModelStreamEventKind::ToolCallDelta
@@ -821,7 +840,7 @@ async fn run_loop(
                     Err(_) => return Err(state.fallback(ResponsesWsFallback::Protocol, sink)),
                 };
                 if text.len() > state.max_request_bytes {
-                    state.abort_current_segment(sink);
+                    state.abort_current_segment(sink, "stream_dropped");
                     return Err(ResponsesWsError::ContextOverflow(format!(
                         "model steering request exceeds byte limit ({} > {} bytes)",
                         text.len(),

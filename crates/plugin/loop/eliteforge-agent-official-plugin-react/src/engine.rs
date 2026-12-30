@@ -32,6 +32,67 @@ fn steered_skipped_output() -> ToolOutput {
     output
 }
 
+/// Close every call that never started because live steering interrupted the
+/// batch. Already-started calls are intentionally preserved so they can drain;
+/// returns the skipped indices for tests and diagnostics.
+fn skip_unstarted_executions(executions: &mut [ToolExecution]) -> Vec<usize> {
+    let mut skipped = Vec::new();
+    for (index, execution) in executions.iter_mut().enumerate() {
+        if matches!(
+            execution.state,
+            ToolExecutionState::Planned | ToolExecutionState::Approved
+        ) {
+            execution.state = ToolExecutionState::Finished(steered_skipped_output());
+            skipped.push(index);
+        }
+    }
+    skipped
+}
+
+/// Whether live steering is pending in either the framework queue or a
+/// host-owned live input source. Both hints are lock-free.
+fn steering_pending(context: &RunContext) -> bool {
+    context.has_pending_steering()
+        || context
+            .extensions
+            .get::<LiveInputSourceService>()
+            .is_some_and(|source| source.0.has_pending())
+}
+
+/// Account for one completed-free steering preemption. Bound consecutive
+/// preemptions without a completed model response so repeated steering cannot
+/// spin the ReAct loop forever.
+fn record_steer_preemption(consecutive: &mut usize) -> Result<(), AgentError> {
+    *consecutive = consecutive.saturating_add(1);
+    if *consecutive > MAX_CONSECUTIVE_STEER_PREEMPTIONS {
+        return Err(AgentError::Run(
+            "too many consecutive steering preemptions without a completed model response".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// A completed model response (including native steered success) resets the
+/// consecutive soft-preemption counter.
+fn complete_model_step(consecutive: &mut usize) {
+    *consecutive = 0;
+}
+
+/// Bookkeeping for a soft-preempted model step. Steered attempts produce no
+/// completed response, so steps/usage/output/tool call state must stay
+/// untouched; only the shared requested-skills selection is synchronized and
+/// the consecutive preemption budget advances.
+fn settle_steered_outcome(
+    state: &mut ReactState,
+    context: &RunContext,
+    consecutive: &mut usize,
+) -> Result<(), AgentError> {
+    if let Some(selected) = context.extensions.get::<RequestedSkills>() {
+        state.request.requested_skills = selected.names();
+    }
+    record_steer_preemption(consecutive)
+}
+
 pub struct ModelExecutionEngine {
     lease_duration: Duration,
 }
@@ -970,12 +1031,7 @@ impl ModelExecutionRuntime<'_> {
     /// Live steering is pending either in the framework queue or in a host
     /// live-input source. Both hints are advisory and lock-free.
     fn has_pending_steering(&self) -> bool {
-        self.context.has_pending_steering()
-            || self
-                .context
-                .extensions
-                .get::<LiveInputSourceService>()
-                .is_some_and(|source| source.0.has_pending())
+        steering_pending(self.context)
     }
     /// Close every call that has not started yet because live steering arrived.
     /// Calls already in `Started` always run to completion.
@@ -983,14 +1039,7 @@ impl ModelExecutionRuntime<'_> {
         let ReactCursor::Tools { executions, .. } = &mut self.state.cursor else {
             return;
         };
-        for execution in executions.iter_mut() {
-            if matches!(
-                execution.state,
-                ToolExecutionState::Planned | ToolExecutionState::Approved
-            ) {
-                execution.state = ToolExecutionState::Finished(steered_skipped_output());
-            }
-        }
+        let _ = skip_unstarted_executions(executions);
     }
     /// Adopt the shared head's latest cursor and records. Model and budget
     /// stages commit through the head while tools run; a stale working copy
@@ -1608,19 +1657,18 @@ impl ModelExecutionRuntime<'_> {
                             // top to drain and persist the steering input. Bound
                             // consecutive preemptions so steering cannot spin the
                             // loop forever without a completed model response.
-                            self.consecutive_steer_preemptions =
-                                self.consecutive_steer_preemptions.saturating_add(1);
-                            if self.consecutive_steer_preemptions
-                                > MAX_CONSECUTIVE_STEER_PREEMPTIONS
-                            {
-                                return Err(AgentError::Run(
-                                    "too many consecutive steering preemptions without a completed model response".into(),
-                                ));
-                            }
+                            // Accepted native steers may already have extended the
+                            // shared RequestedSkills extension before this attempt
+                            // was preempted; keep the durable request in sync.
+                            settle_steered_outcome(
+                                &mut self.state,
+                                self.context,
+                                &mut self.consecutive_steer_preemptions,
+                            )?;
                             continue;
                         }
                         ModelInvokeOutcome::Completed(response) => {
-                            self.consecutive_steer_preemptions = 0;
+                            complete_model_step(&mut self.consecutive_steer_preemptions);
                             response
                         }
                         ModelInvokeOutcome::NativeSteered(response, inputs) => {
@@ -1629,7 +1677,7 @@ impl ModelExecutionRuntime<'_> {
                             // already committed by the model attempt. Publish
                             // the steered notifications and mirror the skill
                             // selection without saving or invoking again.
-                            self.consecutive_steer_preemptions = 0;
+                            complete_model_step(&mut self.consecutive_steer_preemptions);
                             let skill_support = self
                                 .context
                                 .extensions
