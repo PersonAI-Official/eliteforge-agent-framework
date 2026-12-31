@@ -35,7 +35,7 @@ Use the `eliteforge-agent-capability-pack-development` skill first to scaffold t
    - **Tier 2a (`declarative`)**: `platform: "any"`, `runtime: "declarative"`, no `backend`, and no native binaries anywhere in the ZIP (`.exe`/`.dylib`/`.so`/`.dll` or ELF/Mach-O/PE magic headers).
    - **Tier 2b (`wasm`)**: `platform: "any"`, `runtime: "wasm"`, `backend.kind: "wasm"`, the declared `.wasm` module exists in the ZIP and starts with `\x00asm`, and no native binaries are present.
    - **Tier 3 (`native`)**: `platform: "<os>-<arch>"`, `runtime: "native"`, `backend.executables` contains the derived `platformKey`, and the ZIP includes the corresponding executable.
-4. Confirm the archive contains no debug credentials, private keys, or undeclared local paths, and that all resources, skills, `tron/surfaces.json`, `tron/agents.json`, `tron/avatars.json`, and `tron/navigation.json` are listed in `manifest.resources` or `manifest.skills`.
+4. Confirm the archive contains no debug credentials, private keys, or undeclared local paths, and that all resources, skills, `tron/surfaces.json`, `tron/agents.json`, `tron/avatars.json`, `tron/themes.json` (plus unpacked `skin.json` and local theme assets, never a nested theme `.zip`), and `tron/navigation.json` are listed in `manifest.resources` or `manifest.skills`.
 
 ---
 
@@ -47,7 +47,7 @@ Use the `eliteforge-agent-capability-pack-development` skill first to scaffold t
 2. If an agent is currently running, the import enters the capability operation queue (`pending`) and runs automatically once all external/internal agents are idle; when idle, it executes immediately and returns the result.
 3. After installation succeeds, verify:
    - The pack appears in the capability pack list with `enabled: true` (`effective: true`).
-   - Slots declared in `tron/surfaces.json`, navigation items (`tron/navigation.json`), dedicated agents (`tron/agents.json`), and avatars (`tron/avatars.json`) render properly.
+   - Slots declared in `tron/surfaces.json`, navigation items (`tron/navigation.json`), dedicated agents (`tron/agents.json`), avatars (`tron/avatars.json`), and appearance themes (`tron/themes.json` under **Settings → Appearance**) render properly.
    - For sensitive `host.*` permissions, the UI prompts for confirmation on first call; once approved, the grant is persisted on the server.
    - Agents must explicitly hold tool/skill grants for the pack (especially when `isolatePackCapabilities: true`).
 

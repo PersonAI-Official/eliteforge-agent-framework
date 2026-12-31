@@ -39,11 +39,12 @@ Validation rules:
 - `wasm` requires `backend.kind: "wasm"`, `module` as a safe relative path ending in `.wasm` and listed in `resources`, `memory_mib` in 1–256, and `fuel`/`timeout_ms` > 0. The template generates `wasm32-wasip2` source in `wasm-src/` and automatically compiles and copies it to `backend.module` during `make build`.
 - `native` writes `platform: "<os>-<arch>"` and `runtime: "native"` at build time. Keys in `backend.executables` use `<arch>-<os>` (e.g., `aarch64-macos`); do not confuse them with `platform`.
 
-## UI Surfaces, Dedicated Agents, and Avatars
+## UI Surfaces, Dedicated Agents, Avatars, and Themes
 
 - `tron/surfaces.json` (version 1): Declares the 11 standard slots (`page`, `sidebar.widget`, `topbar.action`, `right-panel.tab`, `bottom-panel.tab`, `shell.overlay`, `workspace.home`, `settings.page`, `chat.composer.action`, `chat.tool-card`, `chat.message.action`). Entrypoint `ui/client.js` is a single ES module exporting `apply(ctx)` and registering components via `ctx.slots.register(surfaceId, Component)`. React must be reused from `window.__TRON_UI_RUNTIME__.React`. `surfaces.permissions` must be a subset of `manifest.permissions`. Optional full-page `mode: "iframe"` is only valid for the `page` slot. Legacy `tron/pages.json` has been removed.
 - `tron/agents.json` (`--with-agent`, version 1): Up to 8 dedicated internal agents with `code` matching `^[a-z0-9_-]{1,32}$` and `isolatePackCapabilities: true` by default. Tron generates the final code `pack-<sanitized-packId>-<code>`, read at runtime from `ctx.packAgents[].code`. Must be listed in `manifest.resources`.
 - `tron/avatars.json` (`--with-avatars`, version 1): Up to 64 optional agent avatars with `id` matching `^[a-z0-9][a-z0-9_-]{0,31}$` and persisted ID `pack:<packId>/<id>`. `label` requires non-empty `zh-CN` and `en-US` values (each ≤ 60 characters). `file` supports `png`/`jpg`/`jpeg`/`gif`/`webp`/`svg`/`ico` (≤ 2 MiB), and both `tron/avatars.json` and every image file must be listed in `manifest.resources`.
+- `tron/themes.json` (`--with-themes`, version 1): Up to 16 v3 appearance themes declared via `{ "version": 1, "themes": [{ "file": "themes/<id>/skin.json" }] }`. Do **not** embed a nested theme `.zip` inside the capability pack; list `tron/themes.json`, each `skin.json` (≤ 256 KiB), and every local resource (`css` ≤ 1 MiB, `background`/`font` and local CSS `url(...)` assets ≤ 20 MiB) directly in `manifest.resources`. Tron exposes active pack themes read-only in **Settings → Appearance** under the namespaced ID `pack:<packId>:<skinId>` and removes them automatically on disable/uninstall (falling back to `default`).
 
 ## Navigation Codes and Upgrades
 
@@ -54,7 +55,7 @@ Validation rules:
 
 ## Validation Boundary
 
-`make lint` runs template static checks (manifest, resources, skills, MCP, surfaces, agents, avatars, navigation, and the corresponding Rust/WASM `cargo check`). `make build` compiles (if needed) and emits a ZIP with `checksums.json`. To verify real Framework installer compatibility, run from the skill's `assets/tron-harness-cap-template` directory:
+`make lint` runs template static checks (manifest, resources, skills, MCP, surfaces, agents, avatars, themes, navigation, and the corresponding Rust/WASM `cargo check`). `make build` compiles (if needed) and emits a ZIP with `checksums.json`. To verify real Framework installer compatibility, run from the skill's `assets/tron-harness-cap-template` directory:
 
 ```sh
 cargo run --locked --bin validate-pack -- /absolute/path/package.zip

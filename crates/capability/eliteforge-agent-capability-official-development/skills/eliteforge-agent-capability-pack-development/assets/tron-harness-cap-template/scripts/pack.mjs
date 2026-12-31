@@ -286,6 +286,71 @@ function checkAvatars(root, files) {
   }
 }
 
+/** Validate `tron/themes.json` mirroring Tron's `host_themes.rs`. */
+function checkThemes(root, files, manifest) {
+  if (!fs.existsSync(path.join(root, 'tron/themes.json'))) return;
+  if (!files.has('tron/themes.json')) throw new Error('tron/themes.json must be listed in resources');
+  if (files.get('tron/themes.json').length > 256 * 1024) throw new Error('tron/themes.json must not exceed 256 KiB');
+  if (!manifest.id || /[\/:\s\x00-\x1f\x7f]/.test(manifest.id)) throw new Error(`Invalid pack id for theme namespace: ${manifest.id}`);
+  const data = readJson(root, 'tron/themes.json');
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('tron/themes.json must be an object');
+  for (const key of Object.keys(data)) if (!['version', 'themes'].includes(key)) throw new Error(`tron/themes.json has unknown field: ${key}`);
+  const list = data.themes === undefined ? [] : data.themes;
+  if (data.version !== 1 || !Array.isArray(list) || list.length > 16) throw new Error('themes declaration version or count violates contract (max 16)');
+  const seenFiles = new Set();
+  const seenIds = new Set();
+  const requiredTokens = ['--color-background', '--color-on-surface', '--color-primary', '--color-on-primary'];
+  const imageExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+  const fontExts = new Set(['.woff', '.woff2', '.ttf', '.otf']);
+  for (const theme of list) {
+    if (!theme || typeof theme !== 'object' || Array.isArray(theme)) throw new Error('Theme declaration must be an object');
+    for (const key of Object.keys(theme)) if (key !== 'file') throw new Error(`Theme declaration has unknown field: ${key}`);
+    if (typeof theme.file !== 'string' || !theme.file.endsWith('.json')) throw new Error(`Theme file must end with .json: ${theme.file}`);
+    if (seenFiles.has(theme.file)) throw new Error(`Duplicate theme file in tron/themes.json: ${theme.file}`);
+    seenFiles.add(theme.file);
+    safeFile(root, theme.file);
+    if (!files.has(theme.file)) throw new Error(`Theme file must be listed in manifest.resources: ${theme.file}`);
+    if (files.get(theme.file).length > 256 * 1024) throw new Error(`Theme file must not exceed 256 KiB: ${theme.file}`);
+    const skin = readJson(root, theme.file);
+    if (!skin || typeof skin !== 'object' || Array.isArray(skin)) throw new Error(`Invalid theme JSON: ${theme.file}`);
+    for (const key of Object.keys(skin)) if (!['id', 'name', 'version', 'variants', 'layout', 'resources'].includes(key)) throw new Error(`Theme ${theme.file} has unknown field: ${key}`);
+    if (typeof skin.id !== 'string' || !/^[a-z0-9-]{1,64}$/.test(skin.id)) throw new Error(`Invalid theme id in ${theme.file}: ${skin.id}`);
+    if (seenIds.has(skin.id)) throw new Error(`Duplicate theme id in tron/themes.json: ${skin.id}`);
+    seenIds.add(skin.id);
+    if (typeof skin.name !== 'string' || !skin.name.trim() || skin.name.length > 120) throw new Error(`Theme ${skin.id} name must be 1–120 bytes`);
+    if (skin.version !== 3) throw new Error(`Theme ${skin.id} must use protocol version 3`);
+    for (const mode of ['light', 'dark']) {
+      const palette = skin.variants?.[mode];
+      if (!palette || typeof palette !== 'object' || Array.isArray(palette)) throw new Error(`Theme ${skin.id} is missing variants.${mode}`);
+      for (const token of requiredTokens) if (!(token in palette)) throw new Error(`Theme ${skin.id} variants.${mode} is missing ${token}`);
+    }
+    const dirRel = theme.file.includes('/') ? theme.file.slice(0, theme.file.lastIndexOf('/')) : '';
+    const resolveAsset = rel => (dirRel ? `${dirRel}/${rel}` : rel);
+    const resources = skin.resources ?? {};
+    for (const key of Object.keys(resources)) if (!['background', 'font', 'css'].includes(key)) throw new Error(`Theme ${skin.id} resources has unknown field: ${key}`);
+    for (const [key, allowed, maxBytes] of [['background', imageExts, 20 * 1024 * 1024], ['font', fontExts, 20 * 1024 * 1024], ['css', new Set(['.css']), 1024 * 1024]]) {
+      const value = resources[key];
+      if (value === undefined || value === null) continue;
+      if (typeof value !== 'string') throw new Error(`Theme ${skin.id} resources.${key} must be a string or null`);
+      if (key !== 'css' && value.startsWith('https://')) continue;
+      if (!allowed.has(path.extname(value).toLowerCase())) throw new Error(`Theme ${skin.id} resources.${key} has unsupported extension: ${value}`);
+      const packRel = resolveAsset(value);
+      safeFile(root, packRel);
+      if (!files.has(packRel)) throw new Error(`Theme ${skin.id} resource must be listed in manifest.resources: ${packRel}`);
+      if (files.get(packRel).length > maxBytes) throw new Error(`Theme ${skin.id} resource exceeds size limit: ${packRel}`);
+      if (key === 'css') {
+        const css = files.get(packRel).toString('utf8');
+        for (const match of css.matchAll(/url\(\s*['"]?([^)'"\s]+)['"]?\s*\)/gi)) {
+          const ref = match[1];
+          const refRel = resolveAsset(ref);
+          safeFile(root, refRel);
+          if (!files.has(refRel)) throw new Error(`Theme ${skin.id} CSS url() asset must be listed in manifest.resources: ${refRel}`);
+        }
+      }
+    }
+  }
+}
+
 /** Validate `tron/surfaces.json` and return the page/widget surface ids. */
 function checkSurfaces(root, files, manifest, kind) {
   const surfaces = readJson(root, 'tron/surfaces.json');
@@ -537,6 +602,7 @@ export function checkProject(root, { requireWasmArtifact = false } = {}) {
   const { pageIds, widgetIds } = checkSurfaces(root, files, manifest, kind);
   checkAgents(root, files);
   checkAvatars(root, files);
+  checkThemes(root, files, manifest);
   const navigation = readJson(root, 'tron/navigation.json');
   if (!files.has('tron/navigation.json')) throw new Error('tron/navigation.json must be listed in resources');
   checkNavigation(navigation, pageIds, widgetIds, manifest.id);

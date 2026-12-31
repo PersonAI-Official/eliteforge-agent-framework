@@ -4,7 +4,7 @@ This page applies only to the Tron host. Capability packs register native React 
 
 - Declaration file: `tron/surfaces.json` must be listed in `manifest.json.resources`.
 - Native entrypoint: `ui/client.js` (a single ES module file with `export function apply(ctx)`), plus optional `ui/client.css`.
-- Optional declarations: `tron/agents.json` (pack-owned internal Agents), `tron/avatars.json` (optional Agent avatars), and `tron/navigation.json` (menus/domains).
+- Optional declarations: `tron/agents.json` (pack-owned internal Agents), `tron/avatars.json` (optional Agent avatars), `tron/themes.json` (appearance themes), and `tron/navigation.json` (menus/domains).
 - Host implementation references (https://github.com/PersonAI-Official/Tron-Harness): `tron-backend/src/application/agent/framework_runtime/host_surfaces.rs`, `host_agents.rs`, `host_avatars.rs`, and `tron-frontend/src/domain/capability-ui/`.
 
 ## 1. `tron/surfaces.json`
@@ -241,7 +241,28 @@ A pack can contribute up to 64 optional Agent avatars selectable in Agent config
 - `pixelated`: optional boolean; set `true` for pixel-art avatars.
 - `tron/avatars.json` (≤ 256 KiB) and every `avatars[].file` must be listed in `manifest.resources`.
 
-## 6. Permissions
+## 6. Optional `tron/themes.json`
+
+A pack can contribute up to 16 v3 appearance themes to **Settings → Appearance**. Once declared, Tron validates `skin.json` and CSS during import, indexes active packs during `reconcile`, and serves assets read-only from the installed pack directory (never copying into `config_dir/skins`). Every resource read re-verifies pack activity and SHA-256 checksums against `checksums.json`. Disabling or uninstalling the pack removes its themes from the Appearance list and falls back cleanly to `default`.
+
+```json
+{
+  "version": 1,
+  "themes": [
+    {
+      "file": "themes/old-school-v3/skin.json"
+    }
+  ]
+}
+```
+
+- `version`: must be `1`.
+- `themes[].file`: required, safe relative path ending in `.json`, pointing to an unpacked v3 `skin.json` (≤ 256 KiB). Do **not** embed a nested theme `.zip` inside the capability pack; if you want a standalone theme ZIP for manual import, attach it separately as a release asset.
+- Persisted theme ID: `pack:<packId>:<skinId>` (no `/`, avoiding `%2F` path-segment issues). Pack themes are read-only in **Settings → Appearance** (no delete button) and managed from the Capability Center.
+- Resource paths in `skin.json` (`resources.css`, `resources.background`, `resources.font`) and local `url(...)` references in CSS resolve relative to the directory containing that `skin.json`.
+- `tron/themes.json` (≤ 256 KiB), every `themes[].file`, and every local referenced resource (`css` ≤ 1 MiB, `background`/`font`/CSS assets ≤ 20 MiB) must be listed in `manifest.resources`.
+
+## 7. Permissions
 
 `tron/surfaces.json.permissions` may declare the UI permissions below, and each must also be listed in `manifest.permissions`:
 
@@ -254,17 +275,17 @@ A pack can contribute up to 64 optional Agent avatars selectable in Agent config
 
 Syntax for `manifest.permissions` / `surfaces.json.permissions` is validated uniformly by crate-root `validate_permission_entry`: entries must be ≤ 128 bytes with no whitespace, control characters, or `*` wildcards. `host.*` must match `host.<segment>(.<segment>)*` with non-empty segments containing only lowercase ASCII letters, digits, `_`, and `-`; empty segments, uppercase letters, and whitespace are rejected. Other known namespaces (`http`, `variable`, `external_account`, `storage`, `log`, `tools`, `backend`, `agent`, `thread`, `context`, `estimator`, `model`, `conversation`, `extension`, `interaction`, `state`, and single-segment `output`) must likewise use the exact lowercase permission names from the data-driven rules—for example `storage.read`, `tools.call`, `tools.list`, `tools.invoke`, `agent.spawn_child`—without wildcards or typos; unknown namespaces remain accepted for compatibility. The frontend helper `capabilityRoutePermission(method, path)` maps routes to required permissions and rejects unmatched routes. When a sensitive `host.*` permission is ungranted, the host opens a confirmation dialog; approving calls `PUT /api/v1/capabilities/packs/{id}/permissions`, while denying throws a permission error without sending the request. Never store or read tokens in UI code—credentials stay strictly on the host side.
 
-## 7. Navigation
+## 8. Navigation
 
 For `PackPage` menus in `tron/navigation.json`, set `pageCode` to the `id` of a `page`-slot surface in this pack (for example `dashboard`); do not reference the removed `tron/pages.json`. The unified `PackPage` route is `/capability-pages/{packId}/{surfaceId}`.
 
 For the `sidebar.widget` slot, add a menu with `menuType: "Widget"` in `tron/navigation.json`: `pageCode` must be verbatim `pack:<packId>/<surfaceId>`, where `<surfaceId>` is the `id` of a `sidebar.widget` surface in this pack, and `url` is omitted or `null`. Do not point to built-in widgets (`chat.projects` / `chat.directories` / `chat.recents`) or other packs. Tron normalizes the prefix to this pack when reading. Capability pack navigation also rejects `Internal` (built-in page) menus. See [Tron Navigation Contract](tron-navigation.md) for encoding, layout, and examples.
 
-## 8. Generation and Validation
+## 9. Generation and Validation
 
 ```sh
 node "<pack-skill-dir>/assets/tron-harness-cap-template/scripts/tron-cap.mjs" create \
-  --id com.example.assistant --name "Example Assistant" --runtime native --out ./example-assistant --with-agent --with-avatars
+  --id com.example.assistant --name "Example Assistant" --runtime native --out ./example-assistant --with-agent --with-avatars --with-themes
 ```
 
-The generator lives in `assets/tron-harness-cap-template/` inside the sibling `eliteforge-agent-capability-pack-development` skill and supports `--runtime native|wasm|declarative`, `--category`, `--with-agent` (`tron/agents.json`), and `--with-avatars` (`tron/avatars.json`). It outputs `tron/surfaces.json`, native `ui/client.js` + `ui/client.css`, and `PackPage` navigation. The generated project's `make lint` runs static validation (manifest/resources/skills/MCP/surfaces/agents/avatars/navigation references), and `make build` compiles (if needed) and builds the final ZIP. Full host validation (`matchTools` ownership, permissions, resource details) still runs during Tron installation/activation; passing static checks does not guarantee live verification.
+The generator lives in `assets/tron-harness-cap-template/` inside the sibling `eliteforge-agent-capability-pack-development` skill and supports `--runtime native|wasm|declarative`, `--category`, `--with-agent` (`tron/agents.json`), `--with-avatars` (`tron/avatars.json`), and `--with-themes` (`tron/themes.json`). It outputs `tron/surfaces.json`, native `ui/client.js` + `ui/client.css`, and `PackPage` navigation. The generated project's `make lint` runs static validation (manifest/resources/skills/MCP/surfaces/agents/avatars/themes/navigation references), and `make build` compiles (if needed) and builds the final ZIP. Full host validation (`matchTools` ownership, permissions, resource details) still runs during Tron installation/activation; passing static checks does not guarantee live verification.

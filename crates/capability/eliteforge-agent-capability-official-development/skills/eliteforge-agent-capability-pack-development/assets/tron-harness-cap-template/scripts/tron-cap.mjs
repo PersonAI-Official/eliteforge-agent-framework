@@ -16,7 +16,7 @@ const RUNTIMES = new Set(['native', 'wasm', 'declarative']);
 const usage = `Tron capability pack full template (aligned with Framework ^1.2.0)
   tron-cap create --id com.example.assistant --name "Example Assistant" --out ./example-assistant \\
     [--version 0.1.0] [--runtime native|wasm|declarative] [--category productivity] \\
-    [--with-agent] [--with-avatars]
+    [--with-agent] [--with-avatars] [--with-themes]
 
 Runtimes:
   native       (default) Tier 3 native sidecar (native/), builds a platform-specific ZIP
@@ -26,6 +26,7 @@ Runtimes:
 Optional contributions:
   --with-agent    Generate tron/agents.json dedicated internal agent (isolatePackCapabilities: true)
   --with-avatars  Generate tron/avatars.json and avatars/default.svg optional agent avatar
+  --with-themes   Generate tron/themes.json and unpacked v3 themes/<slug>/skin.json appearance theme
 
 Pre-creates skills, ui, tron, mcp, resources, scripts, and the matching runtime directory; refuses to overwrite an existing directory.
 Requires Node.js >= 22; native builds also require Rust/Cargo, and wasm builds also require the wasm32-wasip2 target.`;
@@ -91,6 +92,7 @@ function create(options) {
 
   const withAgent = Boolean(options['with-agent']);
   const withAvatars = Boolean(options['with-avatars']);
+  const withThemes = Boolean(options['with-themes']);
   if (withAvatars) collect(path.join(optionalTemplates, 'avatars'), 'avatars');
 
   for (const file of ['pack.mjs', 'archive.mjs', 'project.mjs']) {
@@ -101,6 +103,9 @@ function create(options) {
   const resources = ['README.md', 'resources/guide.md', 'tron/surfaces.json', 'tron/navigation.json', 'ui/client.js', 'ui/client.css'];
   if (withAgent) resources.push('tron/agents.json');
   if (withAvatars) resources.push('tron/avatars.json', 'avatars/default.svg');
+  const themeId = slug.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 64);
+  const themeSkinFile = `themes/${themeId}/skin.json`;
+  if (withThemes) resources.push('tron/themes.json', themeSkinFile);
   const wasmModule = `wasm/${slug}.wasm`;
   if (runtime === 'wasm') resources.push(wasmModule);
 
@@ -184,6 +189,34 @@ function create(options) {
     }));
   }
 
+  if (withThemes) {
+    files.set('tron/themes.json', json({
+      version: 1,
+      themes: [{ file: themeSkinFile }],
+    }));
+    files.set(themeSkinFile, json({
+      id: themeId,
+      name,
+      version: 3,
+      variants: {
+        light: {
+          '--color-background': '#fdf8f8',
+          '--color-on-surface': '#1c1b1b',
+          '--color-primary': '#245b8a',
+          '--color-on-primary': '#ffffff',
+        },
+        dark: {
+          '--color-background': '#0d1117',
+          '--color-on-surface': '#e6edf3',
+          '--color-primary': '#58a6ff',
+          '--color-on-primary': '#0d1117',
+        },
+      },
+      layout: {},
+      resources: { background: null, font: null, css: null },
+    }));
+  }
+
   const domain = `${id.replaceAll(/[.-]/g, '_').toUpperCase()}_DOMAIN`;
   const menu = `${id.replaceAll(/[.-]/g, '_').toUpperCase()}_OVERVIEW`;
   files.set('tron/navigation.json', json({
@@ -228,6 +261,7 @@ try {
       help: { type: 'boolean' },
       'with-agent': { type: 'boolean' },
       'with-avatars': { type: 'boolean' },
+      'with-themes': { type: 'boolean' },
     },
   });
   if (values.help || positionals.length === 0 || positionals[0] === 'help') console.log(usage);

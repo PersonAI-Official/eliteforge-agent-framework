@@ -16,6 +16,8 @@ tron/navigation.json  Menu and domain codes
 tron/agents.json      Optional: dedicated internal agents (generated with --with-agent)
 tron/avatars.json     Optional: optional agent avatars (generated with --with-avatars)
 avatars/              Optional: avatar image assets (generated with --with-avatars)
+tron/themes.json      Optional: appearance themes (generated with --with-themes)
+themes/               Optional: unpacked v3 theme skin.json and assets (generated with --with-themes)
 mcp/                  MCP server config and integration guide
 resources/            Resources distributed with the pack
 scripts/              Validation, build, and packaging scripts
@@ -39,6 +41,7 @@ UI surfaces are declared in `tron/surfaces.json` (version 1). Entrypoint `ui/cli
 Optional extensions:
 - **Dedicated internal agents**: Pass `--with-agent` during generation to create `tron/agents.json` (up to 8 agents, `isolatePackCapabilities: true` by default). Final codes are `pack-<sanitized-packId>-<code>`, read from `ctx.packAgents[].code`.
 - **Optional agent avatars**: Pass `--with-avatars` during generation to create `tron/avatars.json` and `avatars/default.svg` (up to 64 avatars, persisted ID `pack:<packId>/<id>`, supporting `png`/`jpg`/`jpeg`/`gif`/`webp`/`svg`/`ico`, ≤ 2 MiB per file).
+- **Optional appearance themes**: Pass `--with-themes` during generation to create `tron/themes.json` and unpacked v3 `themes/<slug>/skin.json` (up to 16 themes, persisted ID `pack:<packId>:<skinId>`, no nested ZIP; list `tron/themes.json`, each `skin.json`, and every local CSS/image/font asset in `manifest.resources`).
 - **Declarative HTTP tools**: Declare them in top-level `http_tools` of `manifest.json` with no native or WASM binary required; explicitly set `operationKind` (`query` / `command`) on every declaration.
 - **MCP servers**: Maintain them in `mcp/servers.json`, with support for `fallback_url`, `elicitation`, `skills`, and `auth` (`none` / `bearer_static` / `external_account` / `mcp_oauth`).
 

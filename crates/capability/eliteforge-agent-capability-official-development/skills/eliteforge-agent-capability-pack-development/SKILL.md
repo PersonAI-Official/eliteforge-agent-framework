@@ -1,6 +1,6 @@
 ---
 name: eliteforge-agent-capability-pack-development
-description: Create or extend reusable EliteForge Agent Framework capability pack crates, or scaffold installable Tron capability pack projects (declarative, WASM, and native tiers aligned with Framework 1.2.0). Covers pack IDs and configuration, plugin composition, declarative capabilities, bundled skills, surfaces, agents, avatars, navigation, exports, and verification.
+description: Create or extend reusable EliteForge Agent Framework capability pack crates, or scaffold installable Tron capability pack projects (declarative, WASM, and native tiers aligned with Framework 1.2.0). Covers pack IDs and configuration, plugin composition, declarative capabilities, bundled skills, surfaces, agents, avatars, themes, navigation, exports, and verification.
 metadata:
   version: 1.2.0
 ---
@@ -14,7 +14,7 @@ This skill is self-contained. Use the bundled API contract and patterns instead 
 When you need to double-check locked-version internals or real-world pack implementations, refer to the upstream GitHub repositories:
 
 - `eliteforge-agent-framework` (core contracts, macros, runtime, WASM SDK, this skill): https://github.com/PersonAI-Official/eliteforge-agent-framework
-- `Tron-Harness` (host validation for `surfaces.json`, `agents.json`, `avatars.json`, `navigation.json`): https://github.com/PersonAI-Official/Tron-Harness
+- `Tron-Harness` (host validation for `surfaces.json`, `agents.json`, `avatars.json`, `themes.json`, `navigation.json`): https://github.com/PersonAI-Official/Tron-Harness
 - `eliteforge-capability-google` (Tier 2a declarative MCP + external account reference packs): https://github.com/PersonAI-Official/eliteforge-capability-google
 - `eliteforge-capability-computer-use` (Tier 3 native capability pack reference): https://github.com/PersonAI-Official/eliteforge-capability-computer-use
 
@@ -40,6 +40,7 @@ Supported flags:
 | `--category` | Optional market category (for example `automation`, `development`, `knowledge`, `productivity`, `tools`) |
 | `--with-agent` | Generates `tron/agents.json` (up to 8 dedicated agents, `isolatePackCapabilities: true`) |
 | `--with-avatars` | Generates `tron/avatars.json` and `avatars/default.svg` (up to 64 selectable agent avatars, `pack:<packId>/<id>`) |
+| `--with-themes` | Generates `tron/themes.json` and unpacked v3 `themes/<slug>/skin.json` (up to 16 appearance themes, `pack:<packId>:<skinId>`, no nested ZIP) |
 
 The generated project includes `manifest.json` (`description`, optional `category`, `framework: "^1.2.0"`, `http_tools`, `oauth2_providers`, `external_accounts`), `tron/surfaces.json` (11 standard slots, native ES module `ui/client.js` reusing `window.__TRON_UI_RUNTIME__.React`), `tron/navigation.json` (including optional `domains[].mainAgentPrompt`), `mcp/servers.json` (supporting `fallback_url`, `elicitation`, `skills`, and `auth`), `skills/`, `resources/`, `scripts/`, and `Makefile`. See the [pack contract](assets/tron-harness-cap-template/docs/pack-contract.md) for validation rules and build commands (`make doctor`, `make install`, `make lint`, `make build`).
 
