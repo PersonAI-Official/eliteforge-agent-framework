@@ -64,6 +64,10 @@ React and Vue `ChatBubble` render a quiet inline `.ef-chat__steer-note` line ins
 
 `1.0.0-preview.55` introduces no theme variables, anchors, or visual changes; it only aligns Vue runtime boundary tracking and the React Native `useSteerTimelineBoundary` hook.
 
+### User message sizing and conditional collapse (since `1.0.0-preview.62`, source)
+
+User message bubbles shrink to content and stay bounded at `max-width: min(420px, 100%)` on React/Vue (`.ef-chat__message-entry--user > .ef-chat__message` no longer overrides `max-width` with `100%`). `.ef-chat__message--collapsed` (with `max-height: 140px`, `overflow: hidden`, `cursor: pointer`, and the `36px` bottom gradient fade mask `::after`), `.ef-chat__message--expanded`, and click-to-toggle are applied only when the measured border-box height exceeds `USER_MESSAGE_COLLAPSED_MAX_HEIGHT` (`140px`, exported from `chat-core` / `chat-core/headless` alongside `USER_MESSAGE_MAX_WIDTH = 420` and `USER_MESSAGE_FADE_HEIGHT = 36`) and re-evaluated on content changes and `ResizeObserver` events. React Native `MessageBubble` caps `maxWidth` at `Math.min(420, Math.round(containerWidth * 0.85))` (falling back to `"85%"` before layout), drops `numberOfLines={4}`, and renders the interactive `Pressable` and `36px` bottom fade overlay (layered `theme.userBubbleColor` strips) only when measured height exceeds `140`. No new public theme variables or anchors are added.
+
 ## Conversation History Rail
 
 Starting in `1.0.0-preview.12`, the React/Vue history rail shares `packages/chat-core/src/history-rail.css`, imported by `styles.css` in both frameworks and bundled into the build (not a separate npm CSS entry). It is absolutely positioned in the chat's existing left gutter without altering text or composer widths. Normal turns render as micro-dots and the active turn as a short vertical bar; transparent buttons supply a wider hit area, and hover or focus displays the single prompt plus up to two lines of plain-text reply. Previews do not render links, images, or Mermaid, and stay out of body layout flow.
