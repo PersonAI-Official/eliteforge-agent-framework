@@ -239,10 +239,9 @@ impl HttpOAuth2Engine {
                 "{role} host resolved to no address"
             )));
         }
-        if addrs
-            .iter()
-            .any(|address| is_forbidden_ip(address.ip(), allow_loopback))
-        {
+        if addrs.iter().any(|address| {
+            !is_fake_ip(address.ip()) && is_forbidden_ip(address.ip(), allow_loopback)
+        }) {
             return Err(ExternalAccountError::Invalid(format!(
                 "{role} resolves to a private, loopback or metadata address"
             )));
@@ -1245,6 +1244,22 @@ fn is_blocked_host_name(host: &str) -> bool {
             | "instance-data.ec2.internal"
     ) || host.ends_with(".localhost")
         || host.ends_with(".internal")
+}
+
+/// True when `ip` falls in the RFC 2544 benchmarking range (`198.18.0.0/15`),
+/// which Fake-IP TUN proxies (Clash, Surge, Mihomo, etc.) use for synthetic DNS
+/// responses. Literal URLs in this range remain blocked, while domain DNS
+/// resolutions into it are allowed so OAuth2 requests work behind TUN proxies.
+fn is_fake_ip(ip: IpAddr) -> bool {
+    let v4 = match ip {
+        IpAddr::V4(v4) => v4,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+            Some(v4) => v4,
+            None => return false,
+        },
+    };
+    let octets = v4.octets();
+    octets[0] == 198 && (octets[1] & 0xfe) == 18
 }
 
 /// True when `ip` is not a public, globally routable address. This mirrors the

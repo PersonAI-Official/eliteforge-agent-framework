@@ -426,7 +426,9 @@ async fn resolve_target(policy: &HttpGuardPolicy, url: &Url) -> Result<ResolvedT
         return Err(format!("could not resolve permitted host `{host}`"));
     }
     for addr in &addrs {
-        check_ip(policy, addr.ip())?;
+        if !is_fake_ip(addr.ip()) {
+            check_ip(policy, addr.ip())?;
+        }
     }
     Ok(ResolvedTarget::Domain(addrs))
 }
@@ -438,6 +440,22 @@ fn check_ip(policy: &HttpGuardPolicy, ip: IpAddr) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// True when `ip` falls in the RFC 2544 benchmarking range (`198.18.0.0/15`),
+/// which Fake-IP TUN proxies (Clash, Surge, Mihomo, etc.) use for synthetic DNS
+/// responses. Literal URLs in this range remain blocked, while domain DNS
+/// resolutions into it are allowed so guarded HTTP works behind TUN proxies.
+fn is_fake_ip(ip: IpAddr) -> bool {
+    let v4 = match ip {
+        IpAddr::V4(v4) => v4,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+            Some(v4) => v4,
+            None => return false,
+        },
+    };
+    let octets = v4.octets();
+    octets[0] == 198 && (octets[1] & 0xfe) == 18
 }
 
 /// True when `ip` is not a public, globally routable address. Loopback is
