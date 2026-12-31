@@ -26,6 +26,7 @@ Import types from `@personai/agent-ui-chat-core`. Required members are `capabili
 | Delivered files (artifacts) | `supportsArtifacts` + `artifactAction` / `artifactContentUrl`; host resolves actions and URLs |
 | A2UI | `loadA2uiState` / `sendA2uiActionStream`; host restores state and routes actions |
 | Delete history turn | `deleteTurn(sessionId, {rootRunId, expectedVersion}, signal)`; backend enforces version checks and deletion semantics |
+| External session changes | `subscribeSessionChanges(sessionId, onChange)` (since `1.0.0-preview.61`); triggers non-destructive history/active-run reconciliation without remounting |
 
 Enable flags/methods only when the backend genuinely provides the capability; do not fake support with no-op success returns. `supportsAbort` means an observation request can be aborted and cannot substitute for `supportsStop`. The `AbortSignal` passed to `streamMessage` disconnects browser observation only; host-owned runs are cancelled solely through the stop endpoint.
 
@@ -316,3 +317,17 @@ Source navigation: `packages/chat-core/src/types.ts`, `packages/chat-react/src/{
 - Vue receives async outcomes and error semantics through callback props (`:on-submit` / `:on-open-url` / `:on-authorize` / `:on-dismiss`), matching React and React Native.
 
 Source navigation: `packages/chat-core/src/{mcpElicitation,mcpStepUpAuth}.ts`, `packages/chat-core/src/mcp-cards.css`, `packages/chat-react/src/{McpElicitationCard,McpStepUpAuthCard}.tsx`, `packages/chat-vue/src/components/{McpElicitationCard,McpStepUpAuthCard}.vue`, and `packages/chat-react-native/src/{McpElicitationCard,McpStepUpAuthCard}.tsx`.
+
+## External Session Change Reconciliation (since `1.0.0-preview.61`)
+
+When a session is woken up or modified outside the currently open client (background heartbeat recovery, mobile remote actions, goal resume, or another browser tab), hosts can notify the chat runtime without remounting or polling while idle:
+
+- **`ChatAdapter.subscribeSessionChanges?: (sessionId, onChange) => () => void`**: emit `ChatSessionChangeEvent` (`{ sessionId, kind?: "metadata_changed" | "run_started" | "run_finished" | "history_changed" | "resync", runId?: string | null }`). The returned cleanup function runs on session switch or unmount.
+- **Shared `chat-core` / `chat-core/headless` helpers**:
+  - `shouldReconcileSessionChange(sessionId, event, { sending, completedRunKeys })`: ignores mismatched session IDs, `metadata_changed`, local `sending`, and trailing `run_finished` echoes whose `<sessionId>:<runId>` is already in `completedRunKeys`.
+  - `isIdleHistoryUnchanged(previous, next, nextActiveRun)`: skips overwriting `messages` / `historyCursor` when durable history version, pending interactions, and active runs are unchanged so expanded `loadOlderHistory` pages stay intact across window focus or tab-visibility catch-up.
+  - `createSessionChangeReconciler({ reconcile, debounceMs = 80 })`: single-flight debounced scheduler with at most one trailing rerun after an in-flight read completes.
+- **React & Vue `ChatRuntimeWindow`**: share a non-destructive `reconcileSessionState` path between the 1s active-run poll and `subscribeSessionChanges`; when reconciliation sees a `remoteActiveRun`, polling resumes automatically until completion.
+- **React Native (`@personai/agent-ui-chat-react-native`)**: exports the matching headless `useSessionChangeSync({ sessionId, subscribeSessionChanges?, onReconcile, sending?, completedRunKeys?, debounceMs? })` hook returning `{ notifySessionChange, reconcileNow }`.
+
+Source navigation: `packages/chat-core/src/{types,sessionChanges}.ts`, `packages/chat-react/src/ChatRuntimeWindow.tsx`, `packages/chat-vue/src/components/ChatRuntimeWindow.vue`, and `packages/chat-react-native/src/useSessionChangeSync.ts`.

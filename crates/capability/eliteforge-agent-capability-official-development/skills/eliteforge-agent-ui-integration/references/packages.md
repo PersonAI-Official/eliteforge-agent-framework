@@ -27,10 +27,10 @@ Configure the scoped registry in the host project without replacing registries f
 @personai:registry=https://registry.npmjs.org/
 ```
 
-Current baseline (`1.0.0-preview.60`) React chat example:
+Current baseline (`1.0.0-preview.61`) React chat example:
 
 ```sh
-npm install --save-exact @personai/agent-ui-chat-react@1.0.0-preview.60 @personai/agent-ui-chat-core@1.0.0-preview.60
+npm install --save-exact @personai/agent-ui-chat-react@1.0.0-preview.61 @personai/agent-ui-chat-core@1.0.0-preview.61
 ```
 
 For Vue, replace `chat-react` with `chat-vue`. For React Native, use `chat-react-native` with `chat-core/headless` (peers are `react`/`react-native`, with no CSS entry point). If you need the full global theme, install the matching version of `chat-theme`; select other packages from the table above. All packages are ESM, and the bundler must handle CSS imports.
@@ -42,7 +42,7 @@ The terminal currently depends on xterm `5.5.0`, and its install script `scripts
 Verify versions, dependencies, and installation source:
 
 ```sh
-npm view @personai/agent-ui-chat-react@1.0.0-preview.60 version peerDependencies exports --json --registry=https://registry.npmjs.org/
+npm view @personai/agent-ui-chat-react@1.0.0-preview.61 version peerDependencies exports --json --registry=https://registry.npmjs.org/
 npm ls --all
 ```
 
