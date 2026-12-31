@@ -754,7 +754,10 @@ impl ModelInvoker {
             let allow_soft_preempt = steerable && !manual_compaction;
             // Native ownership is acquired before entering select so a host
             // steer arriving before model-http polls its WS cannot be mistaken
-            // for generic soft preemption. The guard covers the whole attempt.
+            // for generic soft preemption. The guard covers only this provider
+            // attempt future, not response handling. Host retry/backoff sleeps
+            // that run inside the future must yield ownership when steering
+            // arrives (for example Tron's SessionModelRetry select).
             let native_service = context.extensions.get::<NativeSteerChannelService>();
             let recording = native_service
                 .as_ref()
@@ -763,7 +766,7 @@ impl ModelInvoker {
                 let wrapped: Arc<dyn NativeSteerChannel> = recording.clone();
                 request_extensions.insert(NativeSteerChannelService(wrapped));
             }
-            let _native_attempt_guard =
+            let mut native_attempt_guard =
                 if allow_soft_preempt && descriptor_supports_response_steer(descriptor) {
                     native_service.as_ref().and_then(|service| {
                         if service.0.ws_disabled_for_run() {
@@ -813,7 +816,14 @@ impl ModelInvoker {
                     }
                     return Ok(ModelInvokeOutcome::Steered);
                 }
-                AttemptCompletion::Response(response) => *response,
+                AttemptCompletion::Response(response) => {
+                    // The provider attempt is over. Release native ownership
+                    // before validation/error handling so pending steering can
+                    // take over even on Model/ContextOverflow/timeout errors
+                    // that never yielded explicitly from the transport.
+                    drop(native_attempt_guard.take());
+                    *response
+                }
             };
             let response = response.and_then(|mut response| {
                 crate::middleware::validate_model_response(&mut response, call.options)?;
@@ -964,8 +974,10 @@ impl ModelInvoker {
                         if !accepted.is_empty() {
                             // Provider-acknowledged steers must survive a
                             // streamed failure: commit them with the attempt,
-                            // close the stream before Steered, and let the
-                            // engine continue with the full context.
+                            // publish steer abort hints before the stream drop
+                            // closes open segments, then emit Steered and let
+                            // the engine continue with the full context.
+                            stream.emit_steer_aborts();
                             drop(stream);
                             for input in &accepted {
                                 context
@@ -1876,6 +1888,14 @@ impl AttemptStream<'_> {
                 .model_attempt(history_step.clone(), records, None, Default::default())
                 .await?;
         }
+        self.emit_steer_aborts();
+        Ok(())
+    }
+    /// Flush deferred segment events, then publish `framework.message.aborted`
+    /// for a still-open legacy carrier and every open (not ended/aborted) item.
+    /// Callers drop the stream afterwards so these hints precede the drop's
+    /// `MessageAborted`/`StepFinished` terminal events.
+    fn emit_steer_aborts(&self) {
         // Flush deferred segment events before the abort markers so consumers
         // observe MessageStarted/TextDelta ahead of framework.message.aborted.
         self.flush_all();
@@ -1905,7 +1925,6 @@ impl AttemptStream<'_> {
                 }),
             });
         }
-        Ok(())
     }
     /// Failure/cancellation records: existing message items followed by the
     /// still-open legacy carrier, with any aborted legacy segments first and

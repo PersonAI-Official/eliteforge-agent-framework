@@ -60,14 +60,18 @@ pub trait ModelTransport: Send + Sync {
     }
 }
 
-/// WebSocket side of the HTTP client policy. The native WS dial cannot see
-/// reqwest's proxy/TLS configuration, so an explicitly configured proxy or
-/// invalid-certificate acceptance keeps the transport on HTTP SSE instead.
-#[derive(Clone, Copy, Default)]
+/// WebSocket side of the HTTP client policy. The native WS dial does not
+/// inherit reqwest's proxy/TLS configuration: explicit proxy or
+/// invalid-certificate client options keep SSE, and environment/system proxies
+/// are detected through hyper-util's target-aware matcher.
+#[derive(Clone)]
 struct ModelHttpWebSocketPolicy {
     proxy_configured: bool,
     accept_invalid_certs: bool,
     connect_timeout: Option<Duration>,
+    /// Snapshot taken alongside the reqwest client so both transports evaluate
+    /// the same environment/system proxy state even if it changes later.
+    proxy_matcher: Arc<hyper_util::client::proxy::matcher::Matcher>,
 }
 
 /// Model HTTP pool whose redirect policy cannot hide a second model request.
@@ -99,27 +103,68 @@ impl ModelHttpClient {
         Self::from_options(&ModelHttpClientOptions::default())
             .expect("model HTTP client initialization")
     }
-    /// Build from a caller-provided reqwest builder. Its proxy/TLS policy
-    /// cannot be inspected through the builder API, so native WebSocket uses
-    /// the conservative default (no proxy, valid certificates, 5s handshake
-    /// timeout). Callers needing proxy/invalid-certificate support must use
+    /// Build from a caller-provided reqwest builder. Its explicit proxy/TLS
+    /// policy cannot be inspected through the builder API, so native WebSocket
+    /// uses the conservative default (no explicit proxy, valid certificates,
+    /// 5s handshake timeout). Environment and system proxies are still detected
+    /// for the target URL with the same hyper-util matcher reqwest uses.
+    /// Callers needing explicit proxy/invalid-certificate support must use
     /// [`Self::from_options`] so those policies are recorded and honoured.
     pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, reqwest::Error> {
         let http = builder
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
+        // reqwest snapshots its proxy matcher when building the client; keep
+        // the same snapshot for the WebSocket eligibility check.
+        let proxy_matcher = Arc::new(hyper_util::client::proxy::matcher::Matcher::from_system());
         Ok(Self {
             http,
             native: None,
-            websocket: ModelHttpWebSocketPolicy::default(),
+            websocket: ModelHttpWebSocketPolicy {
+                proxy_configured: false,
+                accept_invalid_certs: false,
+                connect_timeout: None,
+                proxy_matcher,
+            },
         })
     }
     pub fn with_native_client(mut self, client: GenaiHttpClient) -> Self {
         self.native = Some(client);
         self
     }
-    fn websocket_allowed(&self) -> bool {
-        !self.websocket.proxy_configured && !self.websocket.accept_invalid_certs
+    /// Whether a native WebSocket may be dialled for `target_url`.
+    ///
+    /// Explicit proxy/invalid-certificate client options always stay on HTTP
+    /// SSE. Environment/system proxies also keep SSE because the WebSocket dial
+    /// does not inherit reqwest's proxy handling; `NO_PROXY`/`no_proxy`
+    /// exemptions are evaluated by the same hyper-util matcher as HTTP.
+    fn websocket_allowed(&self, target_url: &str) -> bool {
+        if self.websocket.proxy_configured || self.websocket.accept_invalid_certs {
+            return false;
+        }
+        !self.proxy_intercepts_target(target_url)
+    }
+    fn proxy_intercepts_target(&self, target_url: &str) -> bool {
+        // hyper-util's matcher understands http/https URIs only. Map the
+        // WebSocket schemes to their HTTP equivalents so proxy/no-proxy
+        // decisions stay identical to the HTTP transport.
+        let target_url = target_url.trim();
+        let normalized = match target_url.split_once("://") {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("ws") => {
+                format!("http://{rest}")
+            }
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("wss") => {
+                format!("https://{rest}")
+            }
+            _ => target_url.to_owned(),
+        };
+        // The URI type is inferred from `Matcher::intercept`'s parameter,
+        // avoiding a direct `http` dependency. An unparseable target cannot
+        // be dialled safely; keep native WebSocket disabled.
+        let Ok(uri) = normalized.parse() else {
+            return true;
+        };
+        self.websocket.proxy_matcher.intercept(&uri).is_some()
     }
     pub fn from_options(options: &ModelHttpClientOptions) -> Result<Self, ModelError> {
         let mut builder = reqwest::Client::builder()
@@ -150,10 +195,12 @@ impl ModelHttpClient {
         }
         let mut client = Self::from_builder(builder)
             .map_err(|_| ModelError::Fatal("model HTTP client initialization failed".into()))?;
+        let proxy_matcher = client.websocket.proxy_matcher.clone();
         client.websocket = ModelHttpWebSocketPolicy {
             proxy_configured: options.proxy_url.is_some(),
             accept_invalid_certs: options.accept_invalid_certificates,
             connect_timeout: options.connect_timeout,
+            proxy_matcher,
         };
         Ok(client.with_native_client(GenaiHttpClient::from_options(options)?))
     }
@@ -357,7 +404,8 @@ impl ModelTransport for HttpModelTransport {
         &self,
         _: &crate::AgentModelConfig,
     ) -> Option<ResponsesWebSocketTarget> {
-        if !self.client.websocket_allowed() {
+        // The target host/scheme/port come from the transport-owned base URL.
+        if !self.client.websocket_allowed(&self.base_url) {
             // reqwest's proxy/custom-TLS policy cannot be carried by the WS
             // dial; fall back to HTTP SSE without spending a handshake attempt.
             return None;

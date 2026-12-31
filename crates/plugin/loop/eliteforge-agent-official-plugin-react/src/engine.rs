@@ -2507,7 +2507,11 @@ impl HistoryCommitter for ReactBudgetJournal {
         for message in messages {
             let id = message.id().to_owned();
             let mut message = message;
-            if hidden {
+            // Only hide segments that belong to this failed/interrupted step.
+            // Confirmed native-steer user inputs have no step_id and must stay
+            // in the model context even when they were committed alongside the
+            // failed attempt.
+            if hidden && message.history.step_id.as_deref() == Some(step.id.as_str()) {
                 message.in_model_context = false;
             }
             // Hidden or pending messages stay so: a later segment update must
