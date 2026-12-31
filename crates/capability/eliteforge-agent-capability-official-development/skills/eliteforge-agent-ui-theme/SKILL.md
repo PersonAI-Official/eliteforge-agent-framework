@@ -2,7 +2,7 @@
 name: eliteforge-agent-ui-theme
 description: "Maintains Agent UI themes for Chat, Composer, A2UI, Motion, and Terminal; used for updating public style variables, theme anchors, motion policies, and React/Vue visual consistency."
 metadata:
-  version: 1.2.21
+  version: 1.2.0
 ---
 
 # EliteForge Agent UI Theme

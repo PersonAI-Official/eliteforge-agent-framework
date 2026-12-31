@@ -2,7 +2,7 @@
 name: eliteforge-agent-capability-pack-development
 description: Create or extend reusable EliteForge Agent Framework capability pack crates, or scaffold installable Tron capability pack projects (declarative, WASM, and native tiers aligned with Framework 1.2.0). Covers pack IDs and configuration, plugin composition, declarative capabilities, bundled skills, surfaces, agents, avatars, navigation, exports, and verification.
 metadata:
-  version: 1.1.0
+  version: 1.2.0
 ---
 
 # Develop an EliteForge Capability Pack

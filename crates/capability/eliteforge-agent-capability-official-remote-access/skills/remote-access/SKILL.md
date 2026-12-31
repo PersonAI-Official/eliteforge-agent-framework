@@ -2,7 +2,7 @@
 name: remote-access
 description: 指导 PersonAI 产品（含 Tron）的远程访问配置、移动端配对、HTTPS 与 JWT 短期令牌、令牌轮换和 FRP/反向代理转发。用户询问手机连不上、配对失败、远程地址、令牌轮换、开启或关闭远程访问时使用。
 metadata:
-  version: 1.0.0
+  version: 1.2.0
 ---
 
 # 远程访问规范

@@ -2,7 +2,7 @@
 name: tron-capability-pack-publish
 description: Guide installing a Tron capability pack ZIP locally into Tron (UI import, HTTP API, queue state, enablement, permissions, verification) and publishing it to the official tron-market GitHub registry (GitHub Release, packs/<packId>.json, tier gate, local validation, PR workflow, and index sync). Use after building a capability pack ZIP with eliteforge-agent-capability-pack-development.
 metadata:
-  version: 1.0.0
+  version: 1.2.0
 ---
 
 # Install a Tron Capability Pack Locally and Publish to `tron-market`
