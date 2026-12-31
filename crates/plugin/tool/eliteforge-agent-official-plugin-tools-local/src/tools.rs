@@ -111,7 +111,7 @@ fn read_text_descriptor() -> ToolDescriptor {
             }
         }),
     ).with_display_resource(include_str!("tool-display.json"))
-        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query)
+        .with_model_display_resource(include_str!("model-tool-display.json")).with_operation_kind(eliteforge_agent_core::ToolOperationKind::Query).with_single_input()
 }
 
 fn list_descriptor() -> ToolDescriptor {
