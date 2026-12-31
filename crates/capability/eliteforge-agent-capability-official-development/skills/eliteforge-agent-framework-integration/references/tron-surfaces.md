@@ -174,9 +174,9 @@ await ctx.api.request(`${base}/tools/${encodeURIComponent(tool.callName)}/invoke
 });
 ```
 
-The `tools` endpoint requires declaring `tools.call`. After an Agent or UI successfully invokes a tool belonging to this pack, the host SSE stream pushes `tool.completed`; refresh local state inside `ctx.events.subscribe`. Custom topics from a Tier 3 sidecar's `PageSession::publish` travel over the same SSE stream.
+The `tools` endpoint requires declaring `tools.call`. After an Agent or UI successfully invokes a tool belonging to this pack, the host SSE stream pushes `tool.completed`; refresh local state inside `ctx.events.subscribe`. Custom topics from a native sidecar's `PageSession::publish` travel over the same SSE stream.
 
-> For Tier 3 `/backend-call`, the host synthesizes a `PageDescriptor` from `tron/surfaces.json` (preferring a `page`-slot surface, then any native surface, then the first surface; `manifest.pages` is no longer mandatory). The host creates the `page.call` / `PageMessage` session via `PageSession::new_for_pack`, so packs that declare only surfaces can still reach `page.call`. Note that the Framework's Tier 3 backend SDK `BackendServer` handles only page IDs declared in `manifest.pages`; if the sidecar actually handles `page.call`, declare the same ID in `manifest.pages` (`manifest.pages` is the Framework page contribution field, unrelated to the removed `tron/pages.json`; `tron/surfaces.json` is purely the UI declaration), otherwise the SDK may return `unknown page`.
+> For native `/backend-call`, the host synthesizes a `PageDescriptor` from `tron/surfaces.json` (preferring a `page`-slot surface, then any native surface, then the first surface; `manifest.pages` is no longer mandatory). The host creates the `page.call` / `PageMessage` session via `PageSession::new_for_pack`, so packs that declare only surfaces can still reach `page.call`. Note that the Framework's native backend SDK `BackendServer` handles only page IDs declared in `manifest.pages`; if the sidecar actually handles `page.call`, declare the same ID in `manifest.pages` (`manifest.pages` is the Framework page contribution field, unrelated to the removed `tron/pages.json`; `tron/surfaces.json` is purely the UI declaration), otherwise the SDK may return `unknown page`.
 
 ## 3. Optional Full-Page `iframe` Mode
 
@@ -269,7 +269,7 @@ A pack can contribute up to 16 v3 appearance themes to **Settings → Appearance
 | Permission | Meaning |
 | --- | --- |
 | `tools.call` | List and invoke this pack's tools (`/packs/{id}/tools*`) |
-| `backend.call` | Call this pack's Tier 3 sidecar (`/packs/{id}/backend-call`) |
+| `backend.call` | Call this pack's native sidecar (`/packs/{id}/backend-call`) |
 | `agent.read` | Read-only access: `GET`/`HEAD` on `/api/v1/agents*` (excluding `/agents/runs` and `/agents/agui`), `/api/v1/skills*` (plus read-only query `POST /api/v1/skills/search`), `/api/v1/models*`, `/api/v1/model-providers*`, `/api/v1/prompts*`, and `/api/v1/mcp*` |
 | `host.<area>.read` / `host.<area>.write` / `host.chat.run`, etc. | Sensitive host REST routes; the frontend prompts with a native authorization dialog on first call and persists grants on the server |
 

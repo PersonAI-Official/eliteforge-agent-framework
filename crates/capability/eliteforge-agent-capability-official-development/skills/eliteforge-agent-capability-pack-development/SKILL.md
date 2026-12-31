@@ -15,8 +15,8 @@ When you need to double-check locked-version internals or real-world pack implem
 
 - `eliteforge-agent-framework` (core contracts, macros, runtime, WASM SDK, this skill): https://github.com/PersonAI-Official/eliteforge-agent-framework
 - `Tron-Harness` (host validation for `surfaces.json`, `agents.json`, `avatars.json`, `themes.json`, `navigation.json`): https://github.com/PersonAI-Official/Tron-Harness
-- `eliteforge-capability-google` (Tier 2a declarative MCP + external account reference packs): https://github.com/PersonAI-Official/eliteforge-capability-google
-- `eliteforge-capability-computer-use` (Tier 3 native capability pack reference): https://github.com/PersonAI-Official/eliteforge-capability-computer-use
+- `eliteforge-capability-google` (declarative MCP + external account reference packs): https://github.com/PersonAI-Official/eliteforge-capability-google
+- `eliteforge-capability-computer-use` (native capability pack reference): https://github.com/PersonAI-Official/eliteforge-capability-computer-use
 
 ## Tron Installable Capability Pack Template
 
@@ -36,7 +36,7 @@ Supported flags:
 
 | Flag | Values / Effect |
 | --- | --- |
-| `--runtime` | `native` (default, Tier 3 sidecar in `native/`), `wasm` (Tier 2b `wasm32-wasip2` component in `wasm-src/` → `wasm/<slug>.wasm`), or `declarative` (Tier 2a, no `backend`, supports `http_tools`/`mcp`/`oauth2_providers`/`external_accounts`/`skills`/`surfaces`) |
+| `--runtime` | `native` (default, sidecar executable in `native/`), `wasm` (sandboxed `wasm32-wasip2` component in `wasm-src/` → `wasm/<slug>.wasm`), or `declarative` (no `backend`, supports `http_tools`/`mcp`/`oauth2_providers`/`external_accounts`/`skills`/`surfaces`) |
 | `--category` | Optional market category (for example `automation`, `development`, `knowledge`, `productivity`, `tools`) |
 | `--with-agent` | Generates `tron/agents.json` (up to 8 dedicated agents, `isolatePackCapabilities: true`) |
 | `--with-avatars` | Generates `tron/avatars.json` and `avatars/default.svg` (up to 64 selectable agent avatars, `pack:<packId>/<id>`) |

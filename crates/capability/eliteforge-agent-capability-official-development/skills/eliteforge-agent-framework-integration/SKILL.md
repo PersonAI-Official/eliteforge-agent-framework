@@ -18,8 +18,8 @@ The API baseline for this skill is the Framework commit that ships this skill's 
 | `eliteforge-agent-framework` | https://github.com/PersonAI-Official/eliteforge-agent-framework | Framework runtime, plugins, three-tier capability pack manifest/WASM SDK, and this `development` capability pack source |
 | `Tron-Harness` | https://github.com/PersonAI-Official/Tron-Harness | Tron host implementation (`tron/surfaces.json`, `tron/agents.json`, `tron/avatars.json`, `tron/themes.json`, `tron/navigation.json`, and capability pack lifecycle) |
 | `eliteforge-agent-ui` | https://github.com/PersonAI-Official/eliteforge-agent-ui | React/Vue Agent UI component package and shared theme variables |
-| `eliteforge-capability-google` | https://github.com/PersonAI-Official/eliteforge-capability-google | Official declarative (Tier 2a) MCP + external account capability pack reference implementation |
-| `eliteforge-capability-computer-use` | https://github.com/PersonAI-Official/eliteforge-capability-computer-use | Official native (Tier 3) capability pack reference implementation |
+| `eliteforge-capability-google` | https://github.com/PersonAI-Official/eliteforge-capability-google | Official declarative MCP + external account capability pack reference implementation |
+| `eliteforge-capability-computer-use` | https://github.com/PersonAI-Official/eliteforge-capability-computer-use | Official native capability pack reference implementation |
 
 When executing a task, read the target project's Cargo manifest and wiring entrypoint first, then follow the relevant tutorial below. For existing applications, preserve their configuration, directory layout, and identity model; do not copy the sample data or global scopes verbatim.
 
@@ -34,7 +34,7 @@ Internal developers, external developers, and Agents running inside Tron all use
    node "<pack-skill-dir>/assets/tron-harness-cap-template/scripts/tron-cap.mjs" create --id com.example.assistant --name "Example Assistant" --version 0.1.0 --runtime native --out "<user-workspace>/example-assistant"
    ```
 
-   Supported flags include `--runtime native|wasm|declarative` (default: `native` Tier 3 native pack), `--category <category>`, `--with-agent` (generates `tron/agents.json`), `--with-avatars` (generates `tron/avatars.json` and `avatars/default.svg`), and `--with-themes` (generates `tron/themes.json` and unpacked v3 `themes/<slug>/skin.json`).
+   Supported flags include `--runtime native|wasm|declarative` (default: `native`), `--category <category>`, `--with-agent` (generates `tron/agents.json`), `--with-avatars` (generates `tron/avatars.json` and `avatars/default.svg`), and `--with-themes` (generates `tron/themes.json` and unpacked v3 `themes/<slug>/skin.json`).
 
 3. In one step, the generator creates `skills/`, `ui/`, `tron/`, `mcp/`, `resources/`, `scripts/`, and the runtime directory (`native/` or `wasm-src/`), along with the manifest, `Makefile`, and development docs. It no longer generates legacy `tron/pages.json` and does not overwrite existing directories. If generator files are missing, report that the skill assets are incomplete and fix the distribution rather than silently asking the model to rewrite the template.
 4. Read the generated project's `AGENTS.md`, `README.md`, and requirement-relevant files, then fill in business tools, slot UIs, skills, navigation, MCP config, and resources. Update the manifest to match actual contributions while keeping the complete directory structure. The sample echo tool and overview slot are only scaffolding and do not complete the task.
@@ -63,7 +63,7 @@ See [Pack Contract](../eliteforge-agent-capability-pack-development/assets/tron-
 ## What's New in 1.7.0
 
 - **Default OAuth2 engine**: The Framework bundles `eliteforge-agent-official-plugin-oauth2` (`OAuth2DefaultPlugin`, ID `framework.oauth2.default`), wired by default in `LocalFirstCapabilityPack`. It provides RFC 9728 / RFC 8414 / OIDC discovery, CIMD / DCR / preconfigured client selection, and RFC 8707 `resource`. See [External Accounts and OAuth2 Engine](references/extensions.md#7-external-accounts-and-oauth2-engine).
-- **Three-tier capability manifests**: `platform` / `runtime` (`declarative` / `wasm` / `native`) and `BackendEntrypoint::{Native, Wasm}`: Tier 2a declarative-only, Tier 2b WASI Preview 2 (`wasm32-wasip2` + `wasm-runtime` feature), and Tier 3 native. Legacy manifests remain valid. See [Three-Tier Capability Packs, Declarative HTTP, and MCP Declarations](references/capability-tiers.md).
+- **Pack runtime kinds**: `platform` / `runtime` (`declarative` / `wasm` / `native`) and `BackendEntrypoint::{Native, Wasm}`: declarative-only, sandboxed WASI Preview 2 (`wasm32-wasip2` + `wasm-runtime` feature), and native. Legacy manifests remain valid. See [Capability Pack Runtimes, Declarative HTTP, and MCP Declarations](references/capability-tiers.md).
 - **Declarative HTTP tools**: Top-level `http_tools` in the manifest are materialized into in-process tools by `HttpDeclarationFactoryPlugin` (`LocalFirstCapabilityPack` includes `http_tools_pack()` by default). The model cannot choose the target host.
 - **New MCP configuration**: `McpConfig` adds `auth_provider` / `elicitation` / `headless` + `fallback_url` / `skills_enabled` / `mrtr_mode`, along with `McpHttpAuthProvider`, `McpElicitationHandler`, `McpSkillProvider`, and run-scoped skill injection via `RunSkillProviders`. For manifest `mcp[].auth / fallback_url / elicitation / skills`, see [Three-Tier Capability Packs](references/capability-tiers.md#4-new-fields-in-mcp-declarations); for wiring details, see [Official Tools and Skills](references/tools.md#3-integrating-mcp).
 

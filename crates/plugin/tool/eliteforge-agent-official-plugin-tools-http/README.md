@@ -1,6 +1,6 @@
 # `eliteforge-agent-official-plugin-tools-http`
 
-Tier 1 **declarative HTTP tools**: turn provider-authored REST endpoints in
+Built-in **declarative HTTP tools**: turn provider-authored REST endpoints in
 `manifest.json` (`http_tools`) into ordinary in-process `ToolBinding`s. This
 lets a pure `manifest.json + skills/` package (`platform: "any"`,
 `runtime: "declarative"`) cover services without an official remote MCP server

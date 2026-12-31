@@ -1,4 +1,4 @@
-//! __PACK_ID__ — Tier 2b `wasm32-wasip2` capability package backend.
+//! __PACK_ID__ — sandboxed `wasm32-wasip2` capability package backend.
 //!
 //! Build via `make build` (runs `cargo build --locked --target wasm32-wasip2 --release`
 //! and copies the resulting component to `wasm/__PACK_SLUG__.wasm`).

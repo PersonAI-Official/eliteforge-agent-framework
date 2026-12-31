@@ -19,13 +19,13 @@ flowchart LR
 - `checksums.json` records the SHA-256 digest of every file except itself. Outputs are unsigned development archives; they pass Tron's current import checks but do not carry a publisher signature.
 - Native ZIPs apply only to the current OS and architecture named in the filename and manifest. `declarative` and `wasm` produce cross-platform `universal` ZIPs.
 
-## Runtime Tiers and Manifest Fields
+## Runtime Kinds and Manifest Fields
 
-| Tier | `--runtime` | `platform` | `runtime` | `backend` |
+| Runtime | `--runtime` | `platform` | `runtime` | `backend` |
 | --- | --- | --- | --- | --- |
-| Tier 2a Declarative | `declarative` | `"any"` | `"declarative"` | Omitted (supports `mcp` / `http_tools` / `oauth2_providers` / `external_accounts` / `skills` / `surfaces`) |
-| Tier 2b WASM Sandbox | `wasm` | `"any"` | `"wasm"` | `{"kind":"wasm","module":"wasm/<slug>.wasm","wit_version":"1.0.0","limits":{"memory_mib":64,"fuel":10000000,"timeout_ms":30000}}` |
-| Tier 3 Native | `native` | `<os>-<arch>` (written at build time) | `"native"` (written at build time) | `{"kind":"native","executables":{...},"args":[]}` |
+| Declarative | `declarative` | `"any"` | `"declarative"` | Omitted (supports `mcp` / `http_tools` / `oauth2_providers` / `external_accounts` / `skills` / `surfaces`) |
+| WASM Sandbox | `wasm` | `"any"` | `"wasm"` | `{"kind":"wasm","module":"wasm/<slug>.wasm","wit_version":"1.0.0","limits":{"memory_mib":64,"fuel":10000000,"timeout_ms":30000}}` |
+| Native | `native` | `<os>-<arch>` (written at build time) | `"native"` (written at build time) | `{"kind":"native","executables":{...},"args":[]}` |
 
 Optional top-level metadata:
 - `description`: `{ "zh-CN": "...", "en": "..." }`, shown on Capability Center cards.

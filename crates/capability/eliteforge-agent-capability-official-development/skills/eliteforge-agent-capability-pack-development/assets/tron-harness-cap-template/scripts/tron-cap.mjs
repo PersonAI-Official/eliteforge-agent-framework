@@ -19,9 +19,9 @@ const usage = `Tron capability pack full template (aligned with Framework ^1.2.0
     [--with-agent] [--with-avatars] [--with-themes]
 
 Runtimes:
-  native       (default) Tier 3 native sidecar (native/), builds a platform-specific ZIP
-  wasm         Tier 2b wasm32-wasip2 sandbox component (wasm-src/ → wasm/*.wasm), builds a universal ZIP
-  declarative  Tier 2a declarative pack (no backend; supports http_tools/mcp/oauth2/skills/surfaces), builds a universal ZIP
+  native       (default) Native sidecar executable (native/), builds a platform-specific ZIP
+  wasm         Sandboxed wasm32-wasip2 component (wasm-src/ → wasm/*.wasm), builds a universal ZIP
+  declarative  Declarative pack (no backend; supports http_tools/mcp/oauth2/skills/surfaces), builds a universal ZIP
 
 Optional contributions:
   --with-agent    Generate tron/agents.json dedicated internal agent (isolatePackCapabilities: true)

@@ -7,8 +7,8 @@ After generating the skeleton, fill in your business tools, UI surfaces, skill i
 ```text
 manifest.json         Pack identity, description, category, version, and contribution declarations
 skills/               Agent skills and reference materials
-native/               native only (Tier 3): Rust native tools and Framework backend entrypoint
-wasm-src/             wasm only (Tier 2b): wasm32-wasip2 component source (builds to wasm/*.wasm)
+native/               native only: Rust native tools and Framework backend entrypoint
+wasm-src/             wasm only: wasm32-wasip2 component source (builds to wasm/*.wasm)
 ui/client.js          Native surface entrypoint (ES module, exports apply(ctx))
 ui/client.css         Surface styles (reuses host theme variables)
 tron/surfaces.json    UI surface declarations (11 standard slots)

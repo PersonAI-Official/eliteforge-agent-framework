@@ -32,9 +32,9 @@ Use the `eliteforge-agent-capability-pack-development` skill first to scaffold t
    ```
 
 3. Verify the runtime tier matches the archive contents:
-   - **Tier 2a (`declarative`)**: `platform: "any"`, `runtime: "declarative"`, no `backend`, and no native binaries anywhere in the ZIP (`.exe`/`.dylib`/`.so`/`.dll` or ELF/Mach-O/PE magic headers).
-   - **Tier 2b (`wasm`)**: `platform: "any"`, `runtime: "wasm"`, `backend.kind: "wasm"`, the declared `.wasm` module exists in the ZIP and starts with `\x00asm`, and no native binaries are present.
-   - **Tier 3 (`native`)**: `platform: "<os>-<arch>"`, `runtime: "native"`, `backend.executables` contains the derived `platformKey`, and the ZIP includes the corresponding executable.
+   - **Declarative (`platform: "any"`, `runtime: "declarative"`)**: no `backend`, and no native binaries anywhere in the ZIP (`.exe`/`.dylib`/`.so`/`.dll` or ELF/Mach-O/PE magic headers).
+   - **WASM sandbox (`platform: "any"`, `runtime: "wasm"`)**: `backend.kind: "wasm"`, the declared `.wasm` module exists in the ZIP and starts with `\x00asm`, and no native binaries are present.
+   - **Native (`platform: "<os>-<arch>"`, `runtime: "native"`)**: `backend.executables` contains the derived `platformKey`, and the ZIP includes the corresponding executable.
 4. Confirm the archive contains no debug credentials, private keys, or undeclared local paths, and that all resources, skills, `tron/surfaces.json`, `tron/agents.json`, `tron/avatars.json`, `tron/themes.json` (plus unpacked `skin.json` and local theme assets, never a nested theme `.zip`), and `tron/navigation.json` are listed in `manifest.resources` or `manifest.skills`.
 
 ---

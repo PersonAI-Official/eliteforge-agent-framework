@@ -89,8 +89,8 @@ pub fn scaffold_capability_pack(options: &ScaffoldOptions) -> std::io::Result<Ve
         "name": options.name,
         "category": "productivity",
         "description": {
-            "en": format!("{} — sandboxed Tier 2b capability package.", options.name),
-            "zh-CN": format!("{} — 沙箱化的 Tier 2b 能力包。", options.name)
+            "en": format!("{} — sandboxed WASM capability package.", options.name),
+            "zh-CN": format!("{} — 沙箱化的 WASM 能力包。", options.name)
         },
         "platform": "any",
         "runtime": "wasm",
@@ -147,7 +147,7 @@ strip = true
     );
 
     let lib_rs = format!(
-        r##"//! {name} — Tier 2b WASI Preview 2 capability package.
+        r##"//! {name} — sandboxed WASI Preview 2 capability package.
 //!
 //! Build with: `cargo build --target wasm32-wasip2 --release`
 //! Then copy `target/wasm32-wasip2/release/{file_stem}.wasm` to `{wasm_rel}`.
@@ -209,7 +209,7 @@ capability package. The tool runs inside the host WASI Preview 2 sandbox.
     let readme = format!(
         r#"# {name}
 
-Tier 2b capability package: `platform: "any"`, `runtime: "wasm"`, one
+Sandboxed WASM capability package: `platform: "any"`, `runtime: "wasm"`, one
 WASI Preview 2 component shared by every platform.
 
 ## Build once, ship everywhere

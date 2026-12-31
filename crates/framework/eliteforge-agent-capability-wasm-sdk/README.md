@@ -1,6 +1,6 @@
 # `eliteforge-agent-capability-wasm-sdk`
 
-Rust SDK for **Tier 2b** capability packages: one `wasm32-wasip2` (WASI Preview 2)
+Rust SDK for **sandboxed WASM** capability packages: one `wasm32-wasip2` (WASI Preview 2)
 component that runs under the host's wasmtime sandbox and ships once for every
 platform (`manifest.platform = "any"`, `manifest.runtime = "wasm"`).
 

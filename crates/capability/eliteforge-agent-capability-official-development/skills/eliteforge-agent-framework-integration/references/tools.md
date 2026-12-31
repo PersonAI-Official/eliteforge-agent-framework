@@ -191,7 +191,7 @@ request.extensions.insert(SkillAccess {
 
 ### 3.4 Declarative HTTP Tools
 
-REST services without an official remote MCP server can use top-level `http_tools` in the manifest (Tier 1 built-in factory; zero compilation, zero sidecar). `LocalFirstCapabilityPack` installs `HttpDeclarationFactoryPlugin` by default; other hosts must install `eliteforge_agent_official_plugin_tools_http::HttpDeclarationFactoryPlugin`. It materializes `urlTemplate`, `allowedHosts`, mappings, and credential declarations into `HttpToolsPlugin`, so the model never chooses the target host. See [Three-Tier Capability Packs: `http_tools`](capability-tiers.md#3-tier-1-declarative-http-tools-http_tools) for fields, validation, and security guardrails.
+REST services without an official remote MCP server can use top-level `http_tools` in the manifest (built-in factory; zero compilation, zero sidecar). `LocalFirstCapabilityPack` installs `HttpDeclarationFactoryPlugin` by default; other hosts must install `eliteforge_agent_official_plugin_tools_http::HttpDeclarationFactoryPlugin`. It materializes `urlTemplate`, `allowedHosts`, mappings, and credential declarations into `HttpToolsPlugin`, so the model never chooses the target host. See [Capability Pack Runtimes: `http_tools`](capability-tiers.md#3-declarative-http-tools-http_tools) for fields, validation, and security guardrails.
 
 ## 4. Letting an Agent Use Local Skills
 
