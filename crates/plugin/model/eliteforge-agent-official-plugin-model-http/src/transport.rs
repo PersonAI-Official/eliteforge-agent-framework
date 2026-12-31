@@ -688,7 +688,16 @@ async fn read_events(response: reqwest::Response, sink: EventSink<'_>) -> Result
     while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
         decoder.feed(&chunk, &sink)?;
     }
-    decoder.finish(&sink)
+    decoder.finish(&sink)?;
+    if decoder.frame_count() == 0 || !decoder.saw_done() {
+        tracing::debug!(
+            raw_bytes = decoder.raw_bytes(),
+            frame_count = decoder.frame_count(),
+            saw_done = decoder.saw_done(),
+            "SSE stream ended without [DONE] or events"
+        );
+    }
+    Ok(())
 }
 
 /// Byte-oriented, bounded SSE decoder; arbitrary UTF-8 chunk boundaries and
@@ -698,6 +707,9 @@ pub struct SseDecoder {
     buffer: Vec<u8>,
     frame: Vec<u8>,
     limit: usize,
+    frame_count: usize,
+    raw_bytes: usize,
+    saw_done: bool,
 }
 impl SseDecoder {
     pub fn new(limit: usize) -> Self {
@@ -705,9 +717,22 @@ impl SseDecoder {
             buffer: Vec::new(),
             frame: Vec::new(),
             limit,
+            frame_count: 0,
+            raw_bytes: 0,
+            saw_done: false,
         }
     }
+    pub fn frame_count(&self) -> usize {
+        self.frame_count
+    }
+    pub fn raw_bytes(&self) -> usize {
+        self.raw_bytes
+    }
+    pub fn saw_done(&self) -> bool {
+        self.saw_done
+    }
     pub fn feed(&mut self, bytes: &[u8], sink: &EventSink<'_>) -> Result<(), ModelError> {
+        self.raw_bytes = self.raw_bytes.saturating_add(bytes.len());
         for &byte in bytes {
             if self.buffer.len() + self.frame.len() >= self.limit {
                 return Err(ModelError::Fatal(
@@ -742,11 +767,16 @@ impl SseDecoder {
         let data = std::str::from_utf8(&frame)
             .map_err(|_| ModelError::Fatal("model SSE contains invalid UTF-8".into()))?
             .trim();
-        if data.is_empty() || data == "[DONE]" {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if data == "[DONE]" {
+            self.saw_done = true;
             return Ok(());
         }
         let event = serde_json::from_str(data)
             .map_err(|_| ModelError::Fatal("model SSE contains invalid JSON".into()))?;
+        self.frame_count = self.frame_count.saturating_add(1);
         sink(event)
     }
     pub fn finish(&mut self, sink: &EventSink<'_>) -> Result<(), ModelError> {

@@ -219,6 +219,16 @@ impl HttpProtocolClient {
                             .map_err(|_| fw::ModelError::Fatal("invalid model event".into()))?
                             .len(),
                     );
+                    state.0.diagnostics.event_count =
+                        state.0.diagnostics.event_count.saturating_add(1);
+                    state.0.diagnostics.byte_count = state.2;
+                    if let Some(kind) = crate::accumulator::classify_responses_event_type(&event) {
+                        state.0.diagnostics.last_responses_event_type = Some(kind);
+                    }
+                    if let Some(finish) = event.pointer("/choices/0/finish_reason") {
+                        state.0.diagnostics.last_finish_reason_shape =
+                            Some(crate::accumulator::classify_finish_reason(Some(finish)));
+                    }
                     if state.2 > 16 * 1024 * 1024 {
                         return Err(fw::ModelError::Fatal(
                             "model stream exceeds total byte limit".into(),
@@ -229,6 +239,7 @@ impl HttpProtocolClient {
                     }
                     if let Some(usage) = adapter.parse_usage(&event) {
                         state.0.token_usage = Some(usage);
+                        state.0.diagnostics.has_usage = true;
                     }
                     if let Some(mut response) = adapter
                         .parse_stream_terminal_response(&event)
@@ -282,10 +293,25 @@ impl HttpProtocolClient {
             .await?;
         let (state, terminal, _) = state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if !terminal {
+            let d = &state.diagnostics;
+            tracing::warn!(
+                protocol = ?protocol,
+                event_count = d.event_count,
+                byte_count = d.byte_count,
+                text_chunks = d.text_chunks,
+                reasoning_chunks = d.reasoning_chunks,
+                reasoning_summary_chunks = d.reasoning_summary_chunks,
+                tool_call_chunks = d.tool_call_chunks,
+                has_usage = d.has_usage,
+                last_finish_reason_shape = d.finish_reason_shape(),
+                last_responses_event_type = d.last_responses_event_type.unwrap_or("none"),
+                "model stream ended without terminal response"
+            );
             return Err(fw::ModelError::Indeterminate(
                 "model stream ended without terminal response".into(),
             ));
         }
+        let diagnostics = state.diagnostics.clone();
         let usage = state.token_usage;
         let unindexed_response_text = state.unindexed_response_text;
         let indexed_response_message = state.indexed_response_message;
@@ -293,6 +319,20 @@ impl HttpProtocolClient {
             response
         } else {
             state.into_response().ok_or_else(|| {
+                tracing::warn!(
+                    protocol = ?protocol,
+                    event_count = diagnostics.event_count,
+                    byte_count = diagnostics.byte_count,
+                    text_chunks = diagnostics.text_chunks,
+                    reasoning_chunks = diagnostics.reasoning_chunks,
+                    reasoning_summary_chunks = diagnostics.reasoning_summary_chunks,
+                    tool_call_chunks = diagnostics.tool_call_chunks,
+                    has_usage = diagnostics.has_usage,
+                    last_finish_reason_shape = diagnostics.finish_reason_shape(),
+                    last_responses_event_type =
+                        diagnostics.last_responses_event_type.unwrap_or("none"),
+                    "model stream completed without output"
+                );
                 fw::ModelError::Indeterminate("model stream completed without output".into())
             })?
         };
@@ -383,4 +423,165 @@ pub fn decode_model_error(value: &str) -> Option<fw::ModelError> {
     value
         .strip_prefix("SDK_MODEL_ERROR:")
         .and_then(|json| serde_json::from_str(json).ok())
+}
+
+#[cfg(test)]
+mod stream_diagnostics_tests {
+    use super::*;
+    use crate::accumulator::{classify_finish_reason, classify_responses_event_type};
+    use crate::transport::{EventSink, SseDecoder};
+    use async_trait::async_trait;
+    use serde_json::{Value, json};
+
+    struct MockSseTransport {
+        raw: Vec<u8>,
+    }
+
+    #[async_trait]
+    impl ModelTransport for MockSseTransport {
+        async fn json(&self, _path: &str, _body: &Value) -> Result<Value, fw::ModelError> {
+            Err(fw::ModelError::Fatal("unused".into()))
+        }
+        async fn probe(&self, _path: &str, _body: &Value) -> Result<Value, fw::ModelError> {
+            Err(fw::ModelError::Fatal("unused".into()))
+        }
+        async fn events(
+            &self,
+            _path: &str,
+            _body: &Value,
+            sink: EventSink<'_>,
+        ) -> Result<(), fw::ModelError> {
+            let mut decoder = SseDecoder::new(256 * 1024);
+            decoder.feed(&self.raw, &sink)?;
+            decoder.finish(&sink)
+        }
+    }
+
+    fn test_config() -> AgentModelConfig {
+        AgentModelConfig {
+            model_code: "test-model".into(),
+            protocol: AgentModelProtocol::ChatCompletions,
+            base_url: "https://example.invalid/v1".into(),
+            api_path: None,
+            api_key: "test".into(),
+            request_headers: Default::default(),
+            model_name: "test-model".into(),
+            thinking_enabled: false,
+            supports_developer_role: false,
+            supports_response_steer: false,
+            reasoning_effort: None,
+            responses_stateful_enabled: false,
+            temperature: None,
+            max_tokens: None,
+            context_window_tokens: None,
+            top_p: None,
+            max_retries: None,
+            max_request_bytes: None,
+        }
+    }
+
+    fn test_request() -> ModelRequest {
+        ModelRequest {
+            messages: vec![AgentMessage::user("hi")],
+            tools: Vec::new(),
+            prepared_tool_schema: None,
+            system_agent_session_id: None,
+            response_input_items: None,
+            previous_response_id: None,
+        }
+    }
+
+    fn assert_indeterminate(err: fw::ModelError, expected: &str) {
+        match err {
+            fw::ModelError::Indeterminate(message) => assert_eq!(message, expected),
+            other => panic!("expected Indeterminate({expected:?}), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn finish_reason_and_responses_type_classifiers_redact_unknown_values() {
+        assert_eq!(classify_finish_reason(None), "Missing");
+        assert_eq!(classify_finish_reason(Some(&Value::Null)), "Null");
+        assert_eq!(classify_finish_reason(Some(&json!(""))), "Empty");
+        assert_eq!(classify_finish_reason(Some(&json!("stop"))), "Stop");
+        assert_eq!(
+            classify_finish_reason(Some(&json!("tool_calls"))),
+            "ToolCalls"
+        );
+        assert_eq!(classify_finish_reason(Some(&json!("length"))), "Length");
+        assert_eq!(
+            classify_finish_reason(Some(&json!("secret-provider-reason"))),
+            "Other"
+        );
+        assert_eq!(
+            classify_responses_event_type(&json!({"type": "response.completed"})),
+            Some("response.completed")
+        );
+        assert_eq!(
+            classify_responses_event_type(&json!({"type": "vendor.secret.event"})),
+            Some("other")
+        );
+    }
+
+    #[test]
+    fn sse_decoder_tracks_frames_bytes_and_done_marker() {
+        let mut decoder = SseDecoder::new(4096);
+        let mut seen = 0usize;
+        let sink: EventSink<'_> = Arc::new(|_| {
+            Ok(())
+        });
+        let raw = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+        decoder.feed(raw, &sink).unwrap();
+        decoder.finish(&sink).unwrap();
+        seen += decoder.frame_count();
+        assert_eq!(seen, 1);
+        assert_eq!(decoder.raw_bytes(), raw.len());
+        assert!(decoder.saw_done());
+    }
+
+    #[tokio::test]
+    async fn empty_and_done_only_sse_return_indeterminate_without_terminal_response() {
+        for raw in [b"".as_slice(), b"data: [DONE]\n\n".as_slice()] {
+            let client = HttpProtocolClient::new(Arc::new(MockSseTransport { raw: raw.to_vec() }));
+            let err = client
+                .generate_stream(&test_config(), &test_request(), Arc::new(|_| {}))
+                .await
+                .unwrap_err();
+            assert_indeterminate(err, "model stream ended without terminal response");
+        }
+    }
+
+    #[tokio::test]
+    async fn reasoning_only_sse_without_finish_reason_returns_unterminated_error() {
+        let raw = b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\n";
+        let client = HttpProtocolClient::new(Arc::new(MockSseTransport { raw: raw.to_vec() }));
+        let err = client
+            .generate_stream(&test_config(), &test_request(), Arc::new(|_| {}))
+            .await
+            .unwrap_err();
+        assert_indeterminate(err, "model stream ended without terminal response");
+    }
+
+    #[tokio::test]
+    async fn stop_finish_reason_without_output_returns_completed_without_output_error() {
+        let raw =
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let client = HttpProtocolClient::new(Arc::new(MockSseTransport { raw: raw.to_vec() }));
+        let err = client
+            .generate_stream(&test_config(), &test_request(), Arc::new(|_| {}))
+            .await
+            .unwrap_err();
+        assert_indeterminate(err, "model stream completed without output");
+    }
+
+    #[tokio::test]
+    async fn normal_stop_stream_succeeds() {
+        let raw = b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let client = HttpProtocolClient::new(Arc::new(MockSseTransport { raw: raw.to_vec() }));
+        let response = client
+            .generate_stream(&test_config(), &test_request(), Arc::new(|_| {}))
+            .await
+            .unwrap();
+        assert_eq!(response.output_text(), "ok");
+    }
 }
