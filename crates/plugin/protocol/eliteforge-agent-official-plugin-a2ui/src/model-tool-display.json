@@ -1,7 +1,7 @@
 {
   "tools": {
     "a2ui.publish": {
-      "description": "Create, update or delete validated A2UI v0.9.1 surfaces. Choose Display for read-only reports or Reusable for repeated actions. Use the negotiated catalog, root component and complete envelopes; follow the a2ui-interface skill."
+      "description": "Create, update or delete validated A2UI v0.9.1 surfaces. Choose Display for read-only reports or Reusable for repeated actions, and set placement to result for deliverables (including filterable dashboards) or process for intermediate cards. Use the negotiated catalog, root component and complete envelopes; follow the a2ui-interface skill."
     },
     "a2ui.request_input": {
       "description": "Publish a schema-validated SubmitOnce form and wait for its response to resume this run. Use the negotiated catalog and bind submit context.response to the response data model. Follow the a2ui-interface skill."

@@ -34,6 +34,12 @@ pub enum SurfaceMode {
     SubmitOnce,
     Reusable,
 }
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SurfacePlacement {
+    Process,
+    Result,
+}
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SurfaceSnapshot {
@@ -50,8 +56,10 @@ pub struct SurfaceRecord {
     pub surface_instance_id: String,
     pub revision: u64,
     pub mode: SurfaceMode,
+    pub placement: SurfacePlacement,
     pub owner_agent_id: String,
     pub run_id: String,
+    pub updated_run_id: String,
     pub message_id: String,
     pub created_at_ms: u64,
     pub snapshot: SurfaceSnapshot,
@@ -153,6 +161,7 @@ pub struct ActionReceipt {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PublishInput {
     mode: SurfaceMode,
+    placement: Option<SurfacePlacement>,
     messages: Vec<Value>,
     response_schema: Option<Value>,
 }
@@ -311,6 +320,9 @@ impl A2uiService {
         if input.mode == SurfaceMode::SubmitOnce {
             return Err(invalid("Use a2ui_request_input for one-shot forms"));
         }
+        let placement = input.placement.ok_or_else(|| {
+            invalid("placement is required for a2ui_publish; use \"result\" or \"process\"")
+        })?;
         if input.messages.is_empty() || input.messages.len() > 128 {
             return Err(invalid("Expected 1-128 A2UI envelopes"));
         }
@@ -375,8 +387,10 @@ impl A2uiService {
                         surface_instance_id: instance.clone(),
                         revision: state.revision + 1,
                         mode: input.mode,
+                        placement,
                         owner_agent_id: owner.to_owned(),
                         run_id: run.to_owned(),
+                        updated_run_id: run.to_owned(),
                         message_id: format!("a2ui:{instance}"),
                         created_at_ms: unix_time_ms(),
                         snapshot: SurfaceSnapshot {
@@ -394,10 +408,16 @@ impl A2uiService {
                     .surfaces
                     .get_mut(surface_id)
                     .ok_or_else(|| invalid("Unknown surface"))?;
-                if surface.owner_agent_id != owner || surface.mode != input.mode {
-                    return Err(invalid("Surface ownership or lifecycle mismatch"));
+                if surface.owner_agent_id != owner
+                    || surface.mode != input.mode
+                    || surface.placement != placement
+                {
+                    return Err(invalid(
+                        "Surface ownership, lifecycle, or placement mismatch",
+                    ));
                 }
                 surface.revision = state.revision + 1;
+                surface.updated_run_id = run.to_owned();
                 match operation {
                     "updateComponents" => {
                         let mut seen = BTreeSet::new();
@@ -832,74 +852,97 @@ fn a2ui_input_schema(input: bool) -> Value {
             "Update a form surface's data model, usually on the surface created by the leading createSurface envelope. Use `value` (never `data`) with an optional `path`. Omitting `value` removes the value at `path`; omitting `path` or using `/` applies to the whole model."
         );
     }
+    let mut properties = serde_json::Map::new();
+    properties.insert(
+        "mode".into(),
+        json!({
+            "enum":if input{vec!["SubmitOnce"]}else{vec!["Display","Reusable"]},
+            "description":if input{
+                "Required. SubmitOnce publishes a validated form and resumes the original run with its answer."
+            }else{
+                "Required. Display publishes read-only content; Reusable lets actions start another run."
+            }
+        }),
+    );
+    if !input {
+        properties.insert(
+            "placement".into(),
+            json!({
+                "enum":["process","result"],
+                "description":"Required. Use \"result\" for deliverables shown in the host result/Canvas view (reports, dashboards, including interactive filterable Reusable dashboards). Use \"process\" for intermediate process cards that fold with the run. Immutable for a surface's lifetime."
+            }),
+        );
+    }
+    properties.insert(
+        "messages".into(),
+        json!({
+            "type":"array",
+            "description":"Complete v0.9.1 envelopes. Each item has exactly `version` and one operation. Put surfaceId and operation fields inside createSurface/updateComponents/updateDataModel/deleteSurface, e.g. {\"version\":\"v0.9.1\",\"updateComponents\":{\"surfaceId\":\"form\",\"components\":[...]}}.",
+            "minItems":1,
+            "maxItems":128,
+            "items":{
+                "type":"object",
+                "required":["version"],
+                "minProperties":2,
+                "maxProperties":2,
+                "additionalProperties":false,
+                "properties":{
+                    "version":{"const":VERSION},
+                    "createSurface":{
+                        "type":"object",
+                        "description":"Create the surface before updating it.",
+                        "additionalProperties":false,
+                        "required":["surfaceId","catalogId"],
+                        "properties":{
+                            "surfaceId":{"type":"string","minLength":1},
+                            "catalogId":{"type":"string","minLength":1},
+                            "theme":{"type":"object","description":"Optional theme parameters from the negotiated catalog."},
+                            "sendDataModel":{"type":"boolean"}
+                        }
+                    },
+                    "updateComponents":{
+                        "type":"object",
+                        "description":"Add or replace components on an existing surface; include a root component.",
+                        "additionalProperties":false,
+                        "required":["surfaceId","components"],
+                        "properties":{
+                            "surfaceId":{"type":"string","minLength":1},
+                            "components":{"type":"array","minItems":1,"items":{"type":"object"}}
+                        }
+                    },
+                    "updateDataModel":update_data_model,
+                    "deleteSurface":{
+                        "type":"object",
+                        "description":"Delete an existing surface.",
+                        "additionalProperties":false,
+                        "required":["surfaceId"],
+                        "properties":{"surfaceId":{"type":"string","minLength":1}}
+                    }
+                }
+            }
+        }),
+    );
+    properties.insert(
+        "responseSchema".into(),
+        json!({
+            "type":"object",
+            "description":if input{
+                "Required JSON Schema for the SubmitOnce response; omit for a2ui_publish."
+            }else{
+                "Unused for a2ui_publish; forms use a2ui_request_input."
+            }
+        }),
+    );
+    let required = if input {
+        vec!["mode", "messages"]
+    } else {
+        vec!["mode", "placement", "messages"]
+    };
     json!({
         "type":"object",
         "additionalProperties":false,
-        "required":["mode","messages"],
-        "properties":{
-            "mode":{
-                "enum":if input{vec!["SubmitOnce"]}else{vec!["Display","Reusable"]},
-                "description":if input{
-                    "Required. SubmitOnce publishes a validated form and resumes the original run with its answer."
-                }else{
-                    "Required. Display publishes read-only content; Reusable lets actions start another run."
-                }
-            },
-            "messages":{
-                "type":"array",
-                "description":"Complete v0.9.1 envelopes. Each item has exactly `version` and one operation. Put surfaceId and operation fields inside createSurface/updateComponents/updateDataModel/deleteSurface, e.g. {\"version\":\"v0.9.1\",\"updateComponents\":{\"surfaceId\":\"form\",\"components\":[...]}}.",
-                "minItems":1,
-                "maxItems":128,
-                "items":{
-                    "type":"object",
-                    "required":["version"],
-                    "minProperties":2,
-                    "maxProperties":2,
-                    "additionalProperties":false,
-                    "properties":{
-                        "version":{"const":VERSION},
-                        "createSurface":{
-                            "type":"object",
-                            "description":"Create the surface before updating it.",
-                            "additionalProperties":false,
-                            "required":["surfaceId","catalogId"],
-                            "properties":{
-                                "surfaceId":{"type":"string","minLength":1},
-                                "catalogId":{"type":"string","minLength":1},
-                                "theme":{"type":"object","description":"Optional theme parameters from the negotiated catalog."},
-                                "sendDataModel":{"type":"boolean"}
-                            }
-                        },
-                        "updateComponents":{
-                            "type":"object",
-                            "description":"Add or replace components on an existing surface; include a root component.",
-                            "additionalProperties":false,
-                            "required":["surfaceId","components"],
-                            "properties":{
-                                "surfaceId":{"type":"string","minLength":1},
-                                "components":{"type":"array","minItems":1,"items":{"type":"object"}}
-                            }
-                        },
-                        "updateDataModel":update_data_model,
-                        "deleteSurface":{
-                            "type":"object",
-                            "description":"Delete an existing surface.",
-                            "additionalProperties":false,
-                            "required":["surfaceId"],
-                            "properties":{"surfaceId":{"type":"string","minLength":1}}
-                        }
-                    }
-                }
-            },
-            "responseSchema":{
-                "type":"object",
-                "description":if input{
-                    "Required JSON Schema for the SubmitOnce response; omit for a2ui_publish."
-                }else{
-                    "Unused for a2ui_publish; forms use a2ui_request_input."
-                }
-            }
-        }
+        "required":required,
+        "properties":properties
     })
 }
 pub fn tool_category() -> eliteforge_agent_core::ToolCategory {
@@ -969,6 +1012,7 @@ impl Tool for A2uiTool {
                 }
                 let input:PublishInput=serde_json::from_value(args.clone()).map_err(|e|invalid(e.to_string()))?;
                 if input.mode!=SurfaceMode::SubmitOnce{return Err(invalid("Expected SubmitOnce"));}
+                if input.placement.is_some(){return Err(invalid("Omit placement for a2ui_request_input; SubmitOnce forms are always process"));}
                 let schema=input.response_schema.ok_or_else(||invalid("Missing responseSchema"))?;
                 let mut request=InteractionRequest::input("Complete the form",schema)?;
                 request.id=RunId::parse_str(&identity.invocation_id).map_err(|_|invalid("Invalid trusted tool invocation identity"))?;

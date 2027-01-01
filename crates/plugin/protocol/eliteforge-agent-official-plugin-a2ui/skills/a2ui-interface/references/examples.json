@@ -1,6 +1,7 @@
 {
   "display": {
     "mode": "Display",
+    "placement": "result",
     "messages": [
       {
         "version": "v0.9.1",
@@ -105,6 +106,7 @@
   },
   "reusable": {
     "mode": "Reusable",
+    "placement": "result",
     "messages": [
       {
         "version": "v0.9.1",
@@ -356,6 +358,7 @@
   },
   "statistics": {
     "mode": "Display",
+    "placement": "result",
     "messages": [
       {
         "version": "v0.9.1",

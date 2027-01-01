@@ -10,8 +10,8 @@ The plugin contributes:
 
 - `ContextContributor`: a short decision guide for text, native clarification, reports, forms and reusable controls.
 - `SkillProvider`: the `a2ui-interface` instructions and progressive resources: examples, a compact negotiated Catalog index, individual component schemas and protocol/common-type schemas.
-- `a2ui_publish`: creates, updates or deletes Display/Reusable surfaces.
-- `a2ui_request_input`: creates a SubmitOnce form backed by the native InteractionStore.
+- `a2ui_publish`: creates, updates or deletes Display/Reusable surfaces with an immutable required `placement` (`"result"` for deliverables including filterable dashboards, `"process"` for intermediate cards).
+- `a2ui_request_input`: creates a SubmitOnce form backed by the native InteractionStore (always process; `placement` is omitted).
 
 Both tools are available in the `a2ui` domain after client capability negotiation and host authorization. Gateway hosts discover them through `tool_search` and call them through `tool_execute`; no separate activation tool is needed.
 

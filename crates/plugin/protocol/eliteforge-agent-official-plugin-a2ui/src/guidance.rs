@@ -46,7 +46,7 @@ impl CapabilityPack for A2uiPack {
             },
         ];
         vec![CapabilitySkillSource::embedded(
-            EmbeddedCapabilitySkills::new(FILES, "a2ui-skill-v1"),
+            EmbeddedCapabilitySkills::new(FILES, "a2ui-skill-v2"),
         )]
     }
     fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
